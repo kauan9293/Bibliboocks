@@ -240,8 +240,13 @@ function publicUser(u) {
   if (!u) return null;
   const { pass_hash, ...rest } = u; return rest;
 }
-function notify(userId, text, link = '') {
-  if (userId) db.prepare('INSERT INTO notifications(user_id,text,link) VALUES(?,?,?)').run(userId, text, link);
+function userPrefs(u) { try { return JSON.parse(u?.prefs || '{}'); } catch { return {}; } }
+function notify(userId, text, link = '', kind = 'sistema') {
+  if (!userId) return;
+  const target = db.prepare('SELECT prefs FROM users WHERE id=?').get(userId);
+  const prefs = userPrefs(target);
+  if (prefs.notifications && prefs.notifications[kind] === false) return;
+  db.prepare('INSERT INTO notifications(user_id,text,link) VALUES(?,?,?)').run(userId, text, link);
 }
 function send(res, status, data, headers = {}) {
   const body = JSON.stringify(data);
@@ -330,9 +335,76 @@ async function api(req, res, url) {
   if (route === 'me' && method === 'GET') return send(res, 200, { user: publicUser(user) });
   if (route === 'me' && method === 'PUT') {
     if (needAuth()) return;
-    db.prepare('UPDATE users SET name=?, bio=?, role=? WHERE id=?')
-      .run(esc(body.name).trim() || user.name, esc(body.bio), ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : user.role, user.id);
+    const username = body.username !== undefined
+      ? esc(body.username).trim().toLowerCase().replace(/[^a-z0-9_.]/g, '') : user.username;
+    const email = body.email !== undefined ? esc(body.email).trim().toLowerCase() : user.email;
+    if (username.length < 3) return send(res, 400, { error: 'Usuário precisa ter pelo menos 3 caracteres.' });
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return send(res, 400, { error: 'E-mail inválido.' });
+    if (db.prepare('SELECT 1 FROM users WHERE (username=? OR email=?) AND id<>?').get(username, email, user.id))
+      return send(res, 409, { error: 'Usuário ou e-mail já está em uso por outra conta.' });
+    db.prepare('UPDATE users SET name=?, bio=?, role=?, username=?, email=? WHERE id=?')
+      .run(esc(body.name).trim() || user.name, body.bio !== undefined ? esc(body.bio) : user.bio,
+        ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : user.role,
+        username, email, user.id);
     return send(res, 200, { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+  }
+  if (route === 'me/password' && method === 'POST') {
+    if (needAuth()) return;
+    if (!verifyPassword(String(body.current_password || ''), user.pass_hash))
+      return send(res, 401, { error: 'Senha atual incorreta.' });
+    const next = String(body.new_password || '');
+    if (next.length < 6) return send(res, 400, { error: 'A nova senha precisa ter pelo menos 6 caracteres.' });
+    db.prepare('UPDATE users SET pass_hash=? WHERE id=?').run(hashPassword(next), user.id);
+    const token = parseCookies(req).bb_session;
+    db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(user.id, token || '');
+    return send(res, 200, { ok: true });
+  }
+  if (route === 'me' && method === 'DELETE') {
+    if (needAuth()) return;
+    if (!verifyPassword(String(body.password || ''), user.pass_hash))
+      return send(res, 401, { error: 'Senha incorreta. A conta não foi excluída.' });
+    const uid = user.id;
+    db.exec('BEGIN');
+    try {
+      for (const sql of [
+        'DELETE FROM likes WHERE user_id=?',
+        'DELETE FROM follows WHERE follower_id=? OR followed_id=?',
+        'DELETE FROM saved_items WHERE user_id=?',
+        'DELETE FROM reports WHERE reporter_id=?',
+        'DELETE FROM blocks WHERE blocker_id=? OR blocked_id=?',
+        'DELETE FROM messages WHERE user_id=?',
+        'DELETE FROM conv_members WHERE user_id=?',
+        'DELETE FROM room_members WHERE user_id=?',
+        'DELETE FROM room_posts WHERE user_id=?',
+        'DELETE FROM poll_votes WHERE user_id=?',
+        'DELETE FROM user_companions WHERE user_id=?',
+        'DELETE FROM shelf_collaborators WHERE user_id=?',
+        'DELETE FROM moods WHERE user_id=?',
+        'DELETE FROM activity_log WHERE user_id=?',
+        'DELETE FROM gallery WHERE user_id=?',
+        'DELETE FROM map_pins WHERE user_id=?',
+        'DELETE FROM catalog_requests WHERE user_id=?',
+        'DELETE FROM verification_requests WHERE user_id=?',
+        'DELETE FROM opportunities WHERE user_id=?',
+        'DELETE FROM extra_materials WHERE user_id=?',
+        'DELETE FROM highlights WHERE user_id=?',
+        'DELETE FROM support_tickets WHERE user_id=?',
+        'DELETE FROM polls WHERE user_id=?',
+        'DELETE FROM rooms WHERE owner_id=?',
+        'UPDATE books SET created_by=NULL WHERE created_by=?',
+        'UPDATE encyclopedia SET author_id=NULL WHERE author_id=?',
+        'UPDATE editions SET created_by=NULL WHERE created_by=?',
+        'UPDATE purchase_links SET added_by=NULL WHERE added_by=?',
+        'UPDATE catalog_history SET user_id=NULL WHERE user_id=?',
+        'UPDATE conversations SET created_by=NULL WHERE created_by=?',
+      ]) {
+        const stmt = db.prepare(sql);
+        if ((sql.match(/\?/g) || []).length === 2) stmt.run(uid, uid); else stmt.run(uid);
+      }
+      db.prepare('DELETE FROM users WHERE id=?').run(uid);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'bb_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax' });
   }
   function ensureOfficialClub(ownerId) {
     if (!db.prepare('SELECT 1 FROM clubs WHERE is_official=1').get()) {
@@ -500,7 +572,7 @@ async function api(req, res, url) {
     const has = db.prepare('SELECT 1 FROM likes WHERE user_id=? AND post_id=?').get(user.id, post.id);
     if (has) db.prepare('DELETE FROM likes WHERE user_id=? AND post_id=?').run(user.id, post.id);
     else { db.prepare('INSERT INTO likes VALUES(?,?)').run(user.id, post.id);
-      if (post.user_id !== user.id) notify(post.user_id, `${user.name} curtiu sua publicação.`, '#/comunidade'); }
+      if (post.user_id !== user.id) notify(post.user_id, `${user.name} curtiu sua publicação.`, '#/comunidade', 'curtidas'); }
     return send(res, 200, { liked: !has });
   }
   const commentMatch = route.match(/^posts\/(\d+)\/comments$/);
@@ -515,7 +587,7 @@ async function api(req, res, url) {
     const text = esc(body.text).trim();
     if (!post || !text) return send(res, 400, { error: 'Comentário inválido.' });
     db.prepare('INSERT INTO comments(post_id,user_id,text) VALUES(?,?,?)').run(post.id, user.id, text);
-    if (post.user_id !== user.id) notify(post.user_id, `${user.name} comentou na sua publicação.`, '#/comunidade');
+    if (post.user_id !== user.id) notify(post.user_id, `${user.name} comentou na sua publicação.`, '#/comunidade', 'comentarios');
     return send(res, 201, { ok: true });
   }
   const postMatch = route.match(/^posts\/(\d+)$/);
@@ -538,21 +610,25 @@ async function api(req, res, url) {
     const has = db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?').get(user.id, target);
     if (has) db.prepare('DELETE FROM follows WHERE follower_id=? AND followed_id=?').run(user.id, target);
     else { db.prepare('INSERT INTO follows VALUES(?,?)').run(user.id, target);
-      notify(target, `${user.name} começou a seguir você.`, '#/comunidade'); }
+      notify(target, `${user.name} começou a seguir você.`, '#/comunidade', 'seguidores'); }
     return send(res, 200, { following: !has });
   }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
-    const u = db.prepare('SELECT id,name,username,bio,role,created_at FROM users WHERE id=?').get(+profileMatch[1]);
+    const u = db.prepare('SELECT id,name,username,bio,role,created_at,prefs FROM users WHERE id=?').get(+profileMatch[1]);
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
+    const isPrivate = !!userPrefs(u).private_profile;
+    const canSee = !isPrivate || (user && (user.id === u.id ||
+      !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?').get(user.id, u.id)));
+    delete u.prefs; u.private_profile = isPrivate;
     const stats = {
       read: db.prepare("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'").get(u.id).c,
       reading: db.prepare("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lendo'").get(u.id).c,
       followers: db.prepare('SELECT COUNT(*) c FROM follows WHERE followed_id=?').get(u.id).c,
       following: db.prepare('SELECT COUNT(*) c FROM follows WHERE follower_id=?').get(u.id).c,
     };
-    const posts = db.prepare(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
-      WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`).all(u.id).map(p => postView(p, user?.id));
+    const posts = canSee ? db.prepare(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
+      WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`).all(u.id).map(p => postView(p, user?.id)) : [];
     return send(res, 200, { profile: u, stats, posts, achievements: achievements(u.id) });
   }
 
@@ -759,6 +835,11 @@ async function api(req, res, url) {
     const ids=[...new Set((body.member_ids||[]).map(Number).filter(i=>i&&i!==user.id))];
     if(!ids.length)return send(res,400,{error:'Escolha ao menos uma pessoa.'});
     for(const i of ids)if(blockedPair(user.id,i))return send(res,403,{error:'Há um bloqueio entre você e um dos participantes.'});
+    for(const i of ids){const t=db.prepare('SELECT name,prefs FROM users WHERE id=?').get(i);if(!t)continue;
+      const tp=userPrefs(t);const rule=tp.messages_from||(tp.allow_messages===false?'ninguem':'todos');
+      if(rule==='ninguem')return send(res,403,{error:`${t.name} não aceita mensagens novas.`});
+      if(rule==='seguidores'&&!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?').get(i,user.id))
+        return send(res,403,{error:`${t.name} só aceita mensagens de quem segue.`});}
     if(ageOf(user)<18)return send(res,403,{error:'Mensagens privadas são apenas para maiores de 18 anos (proteção de menores).'});
     if(ids.length===1){const ex=db.prepare(`SELECT c.id FROM conversations c JOIN conv_members a ON a.conv_id=c.id AND a.user_id=?
       JOIN conv_members b ON b.conv_id=c.id AND b.user_id=? WHERE c.kind='privada'`).get(user.id,ids[0]);
@@ -773,7 +854,7 @@ async function api(req, res, url) {
     if(method==='POST'){const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
       db.prepare('INSERT INTO messages(conv_id,user_id,text) VALUES(?,?,?)').run(cid,user.id,text);
       for(const mem of db.prepare('SELECT user_id FROM conv_members WHERE conv_id=? AND user_id<>?').all(cid,user.id))
-        notify(mem.user_id,`${user.name} enviou uma mensagem para você.`,'#/mensagens');
+        notify(mem.user_id,`${user.name} enviou uma mensagem para você.`,'#/mensagens','mensagens');
       return send(res,201,{ok:true});}
     send(res,405,{error:'Método não permitido.'});}))return;
 

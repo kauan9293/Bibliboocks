@@ -102,6 +102,10 @@ biblibooks-app/
 - Galeria de fãs com envio e moderação, estantes colaborativas com convites
 - Retrospectiva anual, humor de leitura, calendário de atividades, central de itens salvos
 - Oportunidades literárias, materiais extras de autores/editoras, central de suporte e comunicados
+- Configurações completas: tema claro/escuro/automático, cor do tema (azul, roxo, verde,
+  rosa, âmbar, grafite), tamanho da fonte, densidade, trocar de conta (com contas recentes
+  no aparelho), editar perfil/@usuário/e-mail, trocar senha, privacidade (perfil privado,
+  quem pode mandar mensagem), notificações por tipo, backup/exportação e excluir conta
 - Segurança: bloqueios, filtros por faixa etária, privacidade detalhada, histórico de atividades
 - Painel administrativo completo: filas de moderação (galeria, catálogo, suporte, verificações)
 

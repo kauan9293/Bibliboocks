@@ -6,7 +6,11 @@
 <meta name="theme-color" content="#071633">
 <title>Biblibooks — Seu universo literário em um só lugar</title>
 <meta name="description" content="Biblibooks: organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.">
-<link rel="stylesheet" href="/styles.css?v=8">
+<script>try{var a=JSON.parse(localStorage.getItem('biblibooks-appearance')||'{}');
+var t=a.theme==='auto'||!a.theme?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):a.theme;
+var d=document.documentElement;d.dataset.theme=t;d.dataset.color=a.color||'azul';
+d.dataset.font=a.font||'padrao';d.dataset.density=a.density||'confortavel';}catch(e){}</script>
+<link rel="stylesheet" href="/styles.css?v=9">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230284c7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 20s-7-4.3-9-9a5 5 0 0 1 9-3.4A5 5 0 0 1 21 11c-2 4.7-9 9-9 9Z'/></svg>">
 </head>
 <body>
@@ -51,6 +55,6 @@
 </div>
 
 <div id="toast" class="toast" hidden></div>
-<script src="/app.js?v=8"></script>
+<script src="/app.js?v=9"></script>
 </body>
 </html>

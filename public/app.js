@@ -91,6 +91,15 @@ const ICON_PATHS = {
   'face-star':'<circle cx="12" cy="12" r="9"/><path d="m9 8 .7 1.6 1.7.2-1.3 1.2.4 1.7L9 11.8l-1.5.9.4-1.7-1.3-1.2 1.7-.2zM15 8l.7 1.6 1.7.2-1.3 1.2.4 1.7-1.5-.9-1.5.9.4-1.7-1.3-1.2 1.7-.2z"/><path d="M8.5 15.5a5 5 0 0 0 7 0"/>',
   'face-frustrated':'<circle cx="12" cy="12" r="9"/><path d="m8 9.5 2 2M10 9.5l-2 2M14 9.5l2 2M16 9.5l-2 2"/><path d="M9 16.5h6"/>',
   'face-calm':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><path d="M9.5 15a4 4 0 0 0 5 0"/>',
+  user:'<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.4-5.4 7-5.4s6.2 1.8 7 5.4"/>',
+  swap:'<path d="m7 4-3 3 3 3"/><path d="M4 7h13a4 4 0 0 1 4 4M17 20l3-3-3-3"/><path d="M20 17H7a4 4 0 0 1-4-4"/>',
+  logout:'<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="m10 8-4 4 4 4M6 12h10"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/>',
+  moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>',
+  contrast:'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
+  chevron:'<path d="m6 9.5 6 6 6-6"/>',
+  trash:'<path d="M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13h9l1-13"/><path d="M10 10.5v5M14 10.5v5"/>',
+  download:'<path d="M12 4v10M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>',
   'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>'
 
 };
@@ -99,6 +108,64 @@ const icon = (name, cls = 'icon') =>
 
 const COMPANION_ICONS = { '\u{1F989}':'owl','\u{1F98A}':'fox','\u{1F431}':'cat','\u{1F419}':'octopus','\u{1F525}':'flame','\u{1F409}':'dragon','\u{1F436}':'dog','\u{1F98B}':'butterfly', owl:'owl', fox:'fox', cat:'cat', octopus:'octopus', flame:'flame', dragon:'dragon', dog:'dog', butterfly:'butterfly' };
 const companionIcon = (c, cls = 'icon companion-ic') => icon(COMPANION_ICONS[c?.emoji] || 'owl', cls);
+
+/* ---------- aparência: tema, cor, fonte, densidade ---------- */
+const APPEARANCE_KEY = 'biblibooks-appearance';
+const THEME_COLORS = [
+  ['azul','Azul Biblibooks','#0284c7'],['roxo','Roxo','#7c3aed'],['verde','Verde','#059669'],
+  ['rosa','Rosa','#db2777'],['ambar','Âmbar','#d97706'],['grafite','Grafite','#64748b']];
+const DEFAULT_APPEARANCE = { theme:'auto', color:'azul', font:'padrao', density:'confortavel' };
+let appearance = { ...DEFAULT_APPEARANCE };
+try { appearance = { ...DEFAULT_APPEARANCE, ...JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') }; } catch {}
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function resolvedTheme() {
+  return appearance.theme === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : appearance.theme;
+}
+function applyAppearance() {
+  const el = document.documentElement;
+  el.dataset.theme = resolvedTheme();
+  el.dataset.color = appearance.color;
+  el.dataset.font = appearance.font;
+  el.dataset.density = appearance.density;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = resolvedTheme() === 'dark' ? '#0a1120'
+    : (THEME_COLORS.find(([k]) => k === appearance.color)?.[2] || '#0284c7');
+}
+async function setAppearance(patch) {
+  appearance = { ...appearance, ...patch };
+  applyAppearance();
+  try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance)); } catch {}
+  if (me) { try { await api('/me/prefs', { method:'PUT', body:{ appearance } }); } catch {} }
+}
+darkQuery.addEventListener?.('change', () => { if (appearance.theme === 'auto') applyAppearance(); });
+applyAppearance();
+function myPrefs() { try { return JSON.parse(me?.prefs || '{}'); } catch { return {}; } }
+function adoptAccountAppearance(user) {
+  try {
+    const saved = JSON.parse(user?.prefs || '{}').appearance;
+    if (saved) { appearance = { ...DEFAULT_APPEARANCE, ...saved }; applyAppearance();
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance)); }
+  } catch {}
+}
+/* contas recentes neste aparelho (só nome/@usuário, nunca senha) */
+const ACCOUNTS_KEY = 'biblibooks-accounts';
+function recentAccounts() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]'); } catch { return []; } }
+function rememberAccount(user) {
+  if (!user) return;
+  const list = [{ name:user.name, username:user.username },
+    ...recentAccounts().filter(a => a.username !== user.username)].slice(0, 5);
+  try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list)); } catch {}
+}
+async function doLogout(switching = false) {
+  try { await api('/auth/logout', { method:'POST' }); } catch {}
+  me = null; closeProfileMenu();
+  location.hash = switching ? '#/entrar?trocar=1' : '#/inicio';
+  render();
+}
+function closeProfileMenu() { document.getElementById('profileMenu')?.remove(); }
+document.addEventListener('click', e => {
+  if (!e.target.closest('.profile-wrap')) closeProfileMenu();
+});
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
@@ -178,8 +245,26 @@ function nav() {
   if (mobile) mobile.innerHTML = html;
   document.getElementById('userArea').innerHTML = me
     ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">${icon('bell')}<span id="unreadBadge"></span></a>
-       <a class="user-chip" href="#/perfil/${me.id}"><span class="avatar">${initials(me.name)}</span>@${esc(me.username)}</a>`
+       <span class="profile-wrap"><button class="user-chip" id="profileBtn" aria-haspopup="menu" aria-expanded="false">
+         <span class="avatar">${initials(me.name)}</span>@${esc(me.username)} ${icon('chevron','icon icon-sm')}</button></span>`
     : `<a class="btn small" href="#/entrar">Entrar</a>`;
+  const pbtn = document.getElementById('profileBtn');
+  if (pbtn) pbtn.onclick = e => {
+    e.stopPropagation();
+    const wrap = pbtn.parentElement;
+    if (document.getElementById('profileMenu')) { closeProfileMenu(); pbtn.setAttribute('aria-expanded','false'); return; }
+    pbtn.setAttribute('aria-expanded','true');
+    wrap.insertAdjacentHTML('beforeend', `<div class="profile-menu" id="profileMenu" role="menu">
+      <div class="pm-head"><span class="avatar">${initials(me.name)}</span>
+        <div><strong>${esc(me.name)}</strong><span class="muted small">@${esc(me.username)} · ${esc(me.role)}</span></div></div>
+      <a href="#/perfil/${me.id}">${icon('user','icon icon-sm')} Meu perfil</a>
+      <a href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
+      <button id="pmSwitch">${icon('swap','icon icon-sm')} Trocar de conta</button>
+      <button id="pmLogout">${icon('logout','icon icon-sm')} Sair</button></div>`);
+    document.getElementById('pmSwitch').onclick = () => doLogout(true);
+    document.getElementById('pmLogout').onclick = () => doLogout(false);
+    wrap.querySelectorAll('a').forEach(a => a.onclick = closeProfileMenu);
+  };
 }
 document.getElementById('searchForm').onsubmit = e => { e.preventDefault();
   location.hash = '#/busca/' + encodeURIComponent(document.getElementById('searchInput').value.trim()); };
@@ -549,55 +634,159 @@ async function viewProfile(id) {
       ${me.is_admin ? `<a class="btn small secondary" href="#/admin">${icon('shield','icon icon-sm')} Painel administrativo</a>` : ''}
       <button class="btn small secondary" id="logoutBtn">Sair</button></div>` : ''}</div>
     <h2 class="section">Publicações</h2>
-    ${posts.length ? posts.map(postCard).join('') : '<div class="empty">Nenhuma publicação ainda.</div>'}`;
+    ${u.private_profile && !(me && me.id === u.id) && !posts.length
+      ? `<div class="empty">${icon('lock','icon icon-sm')} Este perfil é privado. Siga @${esc(u.username)} para ver as publicações.</div>`
+      : posts.length ? posts.map(postCard).join('') : '<div class="empty">Nenhuma publicação ainda.</div>'}`;
   bindPosts();
   const blk=document.getElementById('blockBtn');
   if(blk)blk.onclick=async()=>{const r=await api(`/users/${u.id}/block`,{method:'POST'});
     toast(r.blocked?'Usuário bloqueado.':'Usuário desbloqueado.');render();};
   const out = document.getElementById('logoutBtn');
-  if (out) out.onclick = async () => { await api('/auth/logout', { method: 'POST' }); me = null; location.hash = '#/inicio'; render(); };
+  if (out) out.onclick = () => doLogout(false);
 }
 async function viewSettings() {
   if (!me) return viewAuth();
-  app.innerHTML = `<h1>${icon('gear','icon icon-sm')} Configurações da conta</h1><div class="card"><form id="settingsForm">
-    <div class="field"><label>Nome</label><input name="name" value="${esc(me.name)}"></div>
-    <div class="field"><label>Bio</label><textarea name="bio">${esc(me.bio)}</textarea></div>
-    <div class="field"><label>Tipo de perfil</label><select name="role">
-      ${['leitor','autor','editora','influenciador'].map(r =>
-        `<option ${me.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
-    <button class="btn">Salvar</button></form></div>
-    <div class="card" style="margin-top:1rem"><h2 style="margin-top:0">${icon('lock','icon icon-sm')} Privacidade e segurança</h2>
-    <form id="privacyForm">
-    <label><input type="checkbox" name="private_profile" style="width:auto"> Perfil privado (só seguidores veem minhas estantes públicas)</label><br>
-    <label><input type="checkbox" name="hide_adult" checked style="width:auto"> Ocultar conteúdo adulto nas recomendações</label><br>
-    <label><input type="checkbox" name="allow_messages" checked style="width:auto"> Permitir mensagens de quem eu sigo</label>
-    <div style="margin-top:.7rem"><button class="btn secondary">Salvar privacidade</button></div></form>
-    <p class="muted small">Menores de 18 anos têm feed e recomendações adaptados à faixa etária e não usam mensagens privadas.
-    Pagamentos, e-mails oficiais e verificação de identidade: estrutura interna, sem integração externa por enquanto.</p>
-    <button class="btn small secondary" id="verifyBtn">${icon('idcard','icon icon-sm')} Solicitar verificação de autor/editora</button>
-    <div id="blocksBox" style="margin-top:.8rem"></div></div>
-    <div class="card" style="margin-top:1rem"><h2 style="margin-top:0">${icon('save','icon icon-sm')} Backup da minha biblioteca</h2>
-    <p class="muted">Baixe um arquivo JSON com sua biblioteca, diário e estantes.</p>
-    <button class="btn secondary" id="backupBtn">Baixar backup</button></div>`;
+  const prefs = myPrefs();
+  const notif = { curtidas:true, comentarios:true, seguidores:true, mensagens:true, sistema:true, ...(prefs.notifications || {}) };
+  const messagesFrom = prefs.messages_from || (prefs.allow_messages === false ? 'ninguem' : 'todos');
+  const seg = (group, options, current) => `<div class="seg" role="group">${options.map(([v, ic, t]) =>
+    `<button type="button" data-seg="${group}" data-value="${v}" class="${current === v ? 'active' : ''}">${ic ? icon(ic,'icon icon-sm') : ''} ${t}</button>`).join('')}</div>`;
+  const switchRow = (key, title, desc, on) => `<div class="switch-row"><div class="sw-text">
+    <strong>${title}</strong><span class="muted small">${desc}</span></div>
+    <button type="button" class="switch" role="switch" aria-checked="${!!on}" data-switch="${key}" aria-label="${title}"></button></div>`;
+  app.innerHTML = `<h1 class="page-title">${icon('gear','icon title-ic')} Configurações</h1>
+  <div class="settings-grid">
+    <section class="card settings-card"><h2>${icon('palette','icon icon-sm')} Aparência</h2>
+      <p class="muted small">Vale na hora e fica salvo neste aparelho e na sua conta.</p>
+      <label style="margin-top:.8rem">Tema</label>
+      ${seg('theme', [['light','sun','Claro'],['dark','moon','Escuro'],['auto','contrast','Automático']], appearance.theme)}
+      <label style="margin-top:1rem">Cor do tema</label>
+      <div class="swatches">${THEME_COLORS.map(([k, t, hex]) =>
+        `<button type="button" class="swatch ${appearance.color === k ? 'active' : ''}" data-color="${k}">
+          <span class="dot" style="background:${hex}">${appearance.color === k ? icon('check','icon icon-sm') : ''}</span>${t}</button>`).join('')}</div>
+      <label style="margin-top:1rem">Tamanho da fonte</label>
+      ${seg('font', [['pequeno','','Pequena'],['padrao','','Padrão'],['grande','','Grande']], appearance.font)}
+      <label style="margin-top:1rem">Densidade</label>
+      ${seg('density', [['confortavel','','Confortável'],['compacta','','Compacta']], appearance.density)}
+    </section>
+
+    <section class="card settings-card"><h2>${icon('user','icon icon-sm')} Conta e perfil</h2>
+      <form id="settingsForm">
+        <div class="field"><label>Nome</label><input name="name" value="${esc(me.name)}"></div>
+        <div class="row"><div class="field"><label>Usuário (@)</label><input name="username" value="${esc(me.username)}" minlength="3"></div>
+        <div class="field"><label>E-mail</label><input name="email" type="email" value="${esc(me.email || '')}"></div></div>
+        <div class="field"><label>Bio</label><textarea name="bio">${esc(me.bio)}</textarea></div>
+        <div class="field"><label>Tipo de perfil</label><select name="role">
+          ${['leitor','autor','editora','influenciador'].map(r =>
+            `<option ${me.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+        <button class="btn">Salvar perfil</button></form>
+      <div class="actions" style="margin-top:1.1rem">
+        <button class="btn secondary" id="switchAccountBtn">${icon('swap','icon icon-sm')} Trocar de conta</button>
+        <button class="btn secondary" id="logoutSettingsBtn">${icon('logout','icon icon-sm')} Sair</button></div>
+      <p class="muted small">Conta atual: <strong>@${esc(me.username)}</strong>${me.is_admin ? ' · administradora' : ''}</p>
+    </section>
+
+    <section class="card settings-card"><h2>${icon('lock','icon icon-sm')} Senha e segurança</h2>
+      <form id="passwordForm">
+        <div class="field"><label>Senha atual</label><input name="current_password" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label>Nova senha (mín. 6)</label><input name="new_password" type="password" required minlength="6" autocomplete="new-password"></div>
+        <button class="btn">Trocar senha</button></form>
+      <p class="muted small">Ao trocar a senha, os outros aparelhos conectados são desconectados.</p>
+      <button class="btn small secondary" id="verifyBtn">${icon('idcard','icon icon-sm')} Solicitar verificação de autor/editora</button>
+      <div id="blocksBox" style="margin-top:.8rem"></div>
+    </section>
+
+    <section class="card settings-card"><h2>${icon('shield','icon icon-sm')} Privacidade</h2>
+      ${switchRow('private_profile','Perfil privado','Só quem segue você vê suas publicações e estantes.', prefs.private_profile)}
+      ${switchRow('hide_adult','Ocultar conteúdo adulto','Não mostrar livros adultos nas recomendações.', prefs.hide_adult !== false)}
+      <label style="margin-top:1rem">Quem pode me mandar mensagem</label>
+      ${seg('messages_from', [['todos','','Todo mundo'],['seguidores','','Só quem eu sigo'],['ninguem','','Ninguém']], messagesFrom)}
+      <p class="muted small">Menores de 18 anos têm feed e recomendações adaptados à faixa etária e não usam mensagens privadas.</p>
+    </section>
+
+    <section class="card settings-card"><h2>${icon('bell','icon icon-sm')} Notificações</h2>
+      ${switchRow('notif_curtidas','Curtidas','Quando alguém curtir sua publicação.', notif.curtidas)}
+      ${switchRow('notif_comentarios','Comentários','Quando comentarem nas suas publicações.', notif.comentarios)}
+      ${switchRow('notif_seguidores','Novos seguidores','Quando alguém começar a seguir você.', notif.seguidores)}
+      ${switchRow('notif_mensagens','Mensagens','Quando receber uma mensagem nova.', notif.mensagens)}
+      ${switchRow('notif_sistema','Avisos do Biblibooks','Moderação, convites e novidades da plataforma.', notif.sistema)}
+    </section>
+
+    <section class="card settings-card"><h2>${icon('save','icon icon-sm')} Meus dados</h2>
+      <p class="muted">Baixe um arquivo JSON com sua biblioteca, diário, estantes e publicações.</p>
+      <button class="btn secondary" id="backupBtn">${icon('download','icon icon-sm')} Baixar backup / exportar dados</button>
+      <div class="danger-zone" style="margin-top:1.4rem;border-top:1px solid var(--border);padding-top:1.1rem">
+        <h3 style="color:var(--danger)">${icon('trash','icon icon-sm')} Excluir minha conta</h3>
+        <p class="muted small">Apaga sua conta e seus dados para sempre. Não dá para desfazer — baixe o backup antes, se quiser guardar.</p>
+        <form id="deleteForm"><div class="field"><label>Digite sua senha para confirmar</label>
+          <input name="password" type="password" required autocomplete="current-password"></div>
+          <button class="btn danger">Excluir conta definitivamente</button></form>
+      </div>
+    </section>
+  </div>`;
+
+  /* aparência */
+  app.querySelectorAll('[data-seg]').forEach(btn => btn.onclick = async () => {
+    const group = btn.dataset.seg, value = btn.dataset.value;
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+    if (group === 'messages_from') {
+      await api('/me/prefs', { method:'PUT', body:{ messages_from:value, allow_messages:value !== 'ninguem' } });
+      me.prefs = JSON.stringify({ ...myPrefs(), messages_from:value, allow_messages:value !== 'ninguem' });
+      toast('Privacidade salva!'); return;
+    }
+    await setAppearance({ [group]: value });
+    toast('Aparência atualizada!');
+  });
+  app.querySelectorAll('[data-color]').forEach(btn => btn.onclick = async () => {
+    await setAppearance({ color: btn.dataset.color });
+    app.querySelectorAll('[data-color]').forEach(b => {
+      b.classList.toggle('active', b === btn);
+      b.querySelector('.dot').innerHTML = b === btn ? icon('check','icon icon-sm') : '';
+    });
+    toast('Cor do tema atualizada!');
+  });
+  /* interruptores (privacidade e notificações) */
+  app.querySelectorAll('[data-switch]').forEach(sw => sw.onclick = async () => {
+    const on = sw.getAttribute('aria-checked') !== 'true';
+    sw.setAttribute('aria-checked', String(on));
+    const key = sw.dataset.switch, current = myPrefs();
+    if (key.startsWith('notif_')) {
+      const notifications = { ...notif, [key.slice(6)]: on };
+      Object.assign(notif, notifications);
+      await api('/me/prefs', { method:'PUT', body:{ notifications } });
+      me.prefs = JSON.stringify({ ...current, notifications });
+    } else {
+      await api('/me/prefs', { method:'PUT', body:{ [key]: on } });
+      me.prefs = JSON.stringify({ ...current, [key]: on });
+    }
+    toast('Configuração salva!');
+  });
+  /* conta */
   document.getElementById('settingsForm').onsubmit = async e => { e.preventDefault();
-    const { user } = await api('/me', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
-    me = user; toast('Configurações salvas!'); nav(); };
-  document.getElementById('privacyForm').onsubmit=async e=>{e.preventDefault();
-    const f=new FormData(e.target);
-    await api('/me/prefs',{method:'PUT',body:{private_profile:!!f.get('private_profile'),
-      hide_adult:!!f.get('hide_adult'),allow_messages:!!f.get('allow_messages')}});
-    toast('Privacidade salva!');};
-  document.getElementById('verifyBtn').onclick=async()=>{
-    const r=await api('/me/verify',{method:'POST',body:{kind:me.role,details:'Verificação solicitada pelo site'}});
-    toast(r.note);};
-  try{const {blocked}=await api('/blocks');
-    if(blocked.length)document.getElementById('blocksBox').innerHTML='<h3>Usuários bloqueados</h3>'+
-     blocked.map(b=>`<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join('');}catch{}
+    try { const { user } = await api('/me', { method:'PUT', body:Object.fromEntries(new FormData(e.target)) });
+      me = user; rememberAccount(me); toast('Perfil salvo!'); nav(); } catch (err) { toast(err.message); } };
+  document.getElementById('switchAccountBtn').onclick = () => doLogout(true);
+  document.getElementById('logoutSettingsBtn').onclick = () => doLogout(false);
+  document.getElementById('passwordForm').onsubmit = async e => { e.preventDefault();
+    try { await api('/me/password', { method:'POST', body:Object.fromEntries(new FormData(e.target)) });
+      e.target.reset(); toast('Senha trocada com sucesso!'); } catch (err) { toast(err.message); } };
+  document.getElementById('verifyBtn').onclick = async () => {
+    const r = await api('/me/verify', { method:'POST', body:{ kind:me.role, details:'Verificação solicitada pelo site' } });
+    toast(r.note); };
+  try { const { blocked } = await api('/blocks');
+    if (blocked.length) document.getElementById('blocksBox').innerHTML = '<h3>Usuários bloqueados</h3>' +
+      blocked.map(b => `<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join(''); } catch {}
   document.getElementById('backupBtn').onclick = async () => {
     const data = await api('/backup');
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type:'application/json' }));
     a.download = 'biblibooks-backup.json'; a.click(); };
+  document.getElementById('deleteForm').onsubmit = async e => { e.preventDefault();
+    if (!confirm('Excluir sua conta para sempre? Todos os seus dados serão apagados e não dá para desfazer.')) return;
+    try { await api('/me', { method:'DELETE', body:Object.fromEntries(new FormData(e.target)) });
+      try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(recentAccounts().filter(a => a.username !== me.username))); } catch {}
+      me = null; toast('Conta excluída. Sentiremos sua falta!');
+      location.hash = '#/inicio'; render(); } catch (err) { toast(err.message); } };
 }
 async function viewWorkspace() {
   if (!me) return viewAuth();
@@ -721,6 +910,8 @@ function viewInstitutional() {
     a qualquer momento em Configurações.</p></div>`;
 }
 function viewAuth() {
+  const switching = location.hash.includes('trocar=1');
+  const recent = recentAccounts();
   app.innerHTML = `<section class="hero"><div class="orbit"></div><h1>Bem-vindo(a) ao Biblibooks ${icon('heart','icon icon-sm')}</h1>
     <p>Seu universo literário em um só lugar: biblioteca, diário de leitura, comunidade e clubes.</p></section>
     <div class="row" style="margin-top:1.2rem;align-items:flex-start">
@@ -734,14 +925,23 @@ function viewAuth() {
         <option value="autor">Autor(a)</option><option value="editora">Editora</option>
         <option value="influenciador">Influenciador(a)</option></select></div></div>
       <button class="btn">Criar minha conta ${icon('heart','icon icon-sm')}</button></form></div>
-    <div class="card"><h2 style="margin-top:0">Entrar</h2><form id="loginForm">
+    <div class="card"><h2 style="margin-top:0">${switching ? 'Trocar de conta' : 'Entrar'}</h2>
+      ${switching ? '<p class="muted small">Você saiu da conta anterior. Entre com outra conta ou crie uma nova.</p>' : ''}
+      ${recent.length ? `<p class="muted small" style="margin-bottom:.2rem">Contas recentes neste aparelho:</p>
+        <div class="account-chips">${recent.map(a =>
+          `<button type="button" class="chip" data-account="${esc(a.username)}"><span class="avatar" style="width:26px;height:26px;font-size:.68rem">${initials(a.name)}</span> @${esc(a.username)}</button>`).join('')}</div>` : ''}
+      <form id="loginForm">
       <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required></div>
       <div class="field"><label>Senha</label><input name="password" type="password" required></div>
       <button class="btn">Entrar</button></form></div></div>`;
-  const after = user => { me = user; toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); };
+  const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); };
   document.getElementById('registerForm').onsubmit = async e => { e.preventDefault();
     try { after((await api('/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
     catch (err) { toast(err.message); } };
+  app.querySelectorAll('[data-account]').forEach(chip => chip.onclick = () => {
+    const input = document.querySelector('#loginForm input[name="identifier"]');
+    input.value = chip.dataset.account;
+    document.querySelector('#loginForm input[name="password"]').focus(); });
   document.getElementById('loginForm').onsubmit = async e => { e.preventDefault();
     try { after((await api('/auth/login', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
     catch (err) { toast(err.message); } };
@@ -1154,5 +1354,5 @@ async function render() {
   } catch (e) { app.innerHTML = `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`; }
   nav(); window.scrollTo(0, 0);
 }
-(async () => { try { me = (await api('/me')).user; } catch { me = null; }
+(async () => { try { me = (await api('/me')).user; if (me) { rememberAccount(me); adoptAccountAppearance(me); } } catch { me = null; }
   window.addEventListener('hashchange', render); render(); })();
