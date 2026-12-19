@@ -3,9 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#071633">
 <title>Biblibooks — Seu universo literário em um só lugar</title>
 <meta name="description" content="Biblibooks: organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.">
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230284c7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 20s-7-4.3-9-9a5 5 0 0 1 9-3.4A5 5 0 0 1 21 11c-2 4.7-9 9-9 9Z'/></svg>">
 </head>
 <body>
@@ -41,7 +42,7 @@
     <nav id="mobileNav" class="nav nav-mobile" aria-label="Navegação"></nav>
   </header>
 
-  <main id="app" class="container"><p class="muted">Carregando seu universo literário…</p></main>
+  <main id="app" class="container"><div class="loading" aria-label="Carregando"><div class="skeleton" style="height:190px"></div><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:120px"></div></div></main>
 
   <footer class="footer">
     <p><strong>Biblibooks <svg class="icon icon-sm footer-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.3-9-9a5 5 0 0 1 9-3.4A5 5 0 0 1 21 11c-2 4.7-9 9-9 9Z"/></svg></strong> — Seu universo literário em um só lugar.</p>
@@ -50,6 +51,6 @@
 </div>
 
 <div id="toast" class="toast" hidden></div>
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>
