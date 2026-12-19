@@ -6,6 +6,33 @@ const STATUS = { 'quero-ler':'Quero ler', 'lendo':'Lendo', 'lidos':'Lidos', 'que
   'em-pausa':'Em pausa', 'abandonados':'Abandonados' };
 const EMOTIONS = ['😊 Felicidade','😢 Tristeza','😡 Raiva','❤️ Amor','😰 Ansiedade','😲 Surpresa','😨 Medo','🥹 Saudade','🤩 Empolgação','😖 Frustração'];
 
+
+/* Ícones minimalistas monocromáticos (SVG de traço, cor única via currentColor) */
+const ICON_PATHS = {
+  home:'<path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v9h12v-9"/><path d="M10 19v-5h4v5"/>',
+  compass:'<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
+  shelf:'<path d="M5 4v16"/><path d="M9.5 4v16"/><path d="m14 5 3.2 14.4"/><path d="M3 20h18"/>',
+  diary:'<path d="M6 3h13v18H6z"/><path d="M6 3v18"/><path d="M10 8h5M10 12h5"/>',
+  users:'<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><path d="M15.5 5.4a3.2 3.2 0 0 1 0 5.9M17.6 14.8c1.7.6 2.6 1.9 2.9 4.2"/>',
+  club:'<path d="M12 6c-1.8-1.4-4.2-2-7-1.8v13.6c2.8-.2 5.2.4 7 1.8 1.8-1.4 4.2-2 7-1.8V4.2C16.2 4 13.8 4.6 12 6Z"/><path d="M12 6v13.6"/>',
+  message:'<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  radar:'<circle cx="12" cy="12" r="2"/><path d="M12 12 18 6"/><path d="M7.5 16.5a6.4 6.4 0 1 1 9 0"/><path d="M4.8 19.2a10.2 10.2 0 1 1 14.4 0"/>',
+  star:'<path d="m12 4 2.2 4.8 5.3.7-3.9 3.6 1 5.2-4.6-2.6-4.6 2.6 1-5.2L4.5 9.5l5.3-.7z"/>',
+  book:'<path d="M5 4h13a1 1 0 0 1 1 1v15H6a1 1 0 0 1-1-1z"/><path d="M5 19a1 1 0 0 1 1-1h13"/><path d="M9 8h6"/>',
+  bell:'<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  heart:'<path d="M12 20s-7-4.3-9-9a5 5 0 0 1 9-3.4A5 5 0 0 1 21 11c-2 4.7-9 9-9 9Z"/>',
+  comment:'<path d="M4 5h16v11H9l-5 4z"/>',
+  repost:'<path d="m17 3 3 3-3 3"/><path d="M20 6H8a4 4 0 0 0-4 4v1"/><path d="m7 21-3-3 3-3"/><path d="M4 18h12a4 4 0 0 0 4-4v-1"/>',
+  bookmark:'<path d="M7 4h10v16l-5-3.5L7 20z"/>',
+  flag:'<path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/>',
+  play:'<path d="M7 5v14l11-7z"/>',
+  flame:'<path d="M12 3c1 3-2 4.5-2 7a2.5 2.5 0 0 0 5 0c0-1-.5-1.8-1-2.5 2 1.2 3.5 3.4 3.5 6A5.5 5.5 0 0 1 6.5 13C6.5 8.5 11 6.5 12 3Z"/>',
+  sparkle:'<path d="M12 4l1.6 4.9L18.5 10l-4.9 1.6L12 16.5l-1.6-4.9L5.5 10l4.9-1.1z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>'
+};
+const icon = (name, cls = 'icon') =>
+  `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
@@ -27,21 +54,21 @@ function bookCard(b) {
   return `<article class="card book-card"><a href="#/livro/${b.id}">${coverImg(b)}</a>
     <h3><a href="#/livro/${b.id}">${esc(b.title)}</a></h3>
     <div class="muted small">${esc(b.author)}</div>
-    <div class="small">${b.avg_rating ? `⭐ ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
-    ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ' ❤️' : ''}</div></article>`;
+    <div class="small">${b.avg_rating ? `${icon('star','icon icon-sm star-ic')} ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
+    ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ` <span class="fav-ic">${icon('heart','icon icon-sm')}</span>` : ''}</div></article>`;
 }
 function postCard(p) {
   return `<article class="card post"><div class="post-head"><div class="avatar">${initials(p.name)}</div>
     <div><strong>${esc(p.name)}</strong> <span class="muted">@${esc(p.username)}</span>
     <div class="muted small">${esc(p.kind)} · ${esc((p.created_at || '').slice(0, 16))}</div></div></div>
     <p>${linkify(p.text)}</p>
-    ${p.book ? `<p class="small">📖 <a href="#/livro/${p.book.id}">${esc(p.book.title)}</a> — ${esc(p.book.author)}</p>` : ''}
+    ${p.book ? `<p class="small book-ref">${icon('book','icon icon-sm')} <a href="#/livro/${p.book.id}">${esc(p.book.title)}</a> — ${esc(p.book.author)}</p>` : ''}
     <div class="actions">
-      <button class="btn small secondary" data-like="${p.id}">${p.liked ? '❤️' : '🤍'} ${p.likes}</button>
-      <button class="btn small secondary" data-comments="${p.id}">💬 ${p.comments_count}</button>
-      ${me ? `<button class="btn small secondary" data-repost="${p.id}">🔁 Repostar</button>
-      <button class="btn small secondary" data-save-post="${p.id}">🔖 Salvar</button>
-      <button class="btn small secondary" data-report="${p.id}">🚩 Denunciar</button>` : ''}
+      <button class="btn small secondary${p.liked ? ' liked' : ''}" data-like="${p.id}">${icon('heart','icon icon-sm')} ${p.likes}</button>
+      <button class="btn small secondary" data-comments="${p.id}">${icon('comment','icon icon-sm')} ${p.comments_count}</button>
+      ${me ? `<button class="btn small secondary" data-repost="${p.id}">${icon('repost','icon icon-sm')} Repostar</button>
+      <button class="btn small secondary" data-save-post="${p.id}">${icon('bookmark','icon icon-sm')} Salvar</button>
+      <button class="btn small secondary" data-report="${p.id}">${icon('flag','icon icon-sm')} Denunciar</button>` : ''}
       ${me && (me.id === p.user_id || me.is_admin) ? `<button class="btn small danger" data-del-post="${p.id}">Excluir</button>` : ''}
     </div><div id="comments-${p.id}"></div></article>`;
 }
@@ -75,16 +102,16 @@ function bindPosts(root = document) {
     await api(`/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); render(); });
 }
 function nav() {
-  const links = [['#/inicio','🏠','Início'],['#/explorar','🔭','Explorar'],['#/biblioteca','📚','Minha Biblioteca'],
-    ['#/diario','📓','Diário'],['#/comunidade','🌌','Comunidade'],['#/clubes','👥','Clubes'],['#/mensagens','💬','Mensagens'],
-    ['#/radar','📡','Radar'],['#/universo','✨','Universo'],['#/enciclopedia','📖','Enciclopédia']];
-  const html = links.map(([h, icon, t]) =>
-    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${icon}</span>${t}</a>`).join('');
+  const links = [['#/inicio','home','Início'],['#/explorar','compass','Explorar'],['#/biblioteca','shelf','Minha Biblioteca'],
+    ['#/diario','diary','Diário'],['#/comunidade','users','Comunidade'],['#/clubes','club','Clubes'],['#/mensagens','message','Mensagens'],
+    ['#/radar','radar','Radar'],['#/universo','star','Universo'],['#/enciclopedia','book','Enciclopédia']];
+  const html = links.map(([h, ic, t]) =>
+    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${icon(ic)}</span><span class="nav-label">${t}</span></a>`).join('');
   document.getElementById('mainNav').innerHTML = html;
   const mobile = document.getElementById('mobileNav');
   if (mobile) mobile.innerHTML = html;
   document.getElementById('userArea').innerHTML = me
-    ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">🔔<span id="unreadBadge"></span></a>
+    ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">${icon('bell')}<span id="unreadBadge"></span></a>
        <a class="user-chip" href="#/perfil/${me.id}"><span class="avatar">${initials(me.name)}</span>@${esc(me.username)}</a>`
     : `<a class="btn small" href="#/entrar">Entrar</a>`;
 }
@@ -100,15 +127,15 @@ async function viewHome() {
     <p class="badge">💙 Biblibooks</p><h1>Seu universo literário em um só lugar.</h1>
     <p>Organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.</p>
     <div class="hero-actions">${me
-      ? '<a class="btn" href="#/biblioteca">📚 Minha Biblioteca</a><a class="btn secondary" href="#/explorar">🔭 Explorar livros</a>'
-      : '<a class="btn" href="#/entrar">Criar minha conta grátis</a><a class="btn secondary" href="#/explorar">🔭 Explorar livros</a>'}</div>
+      ? `<a class="btn" href="#/biblioteca">${icon('shelf','icon icon-sm')} Minha Biblioteca</a><a class="btn secondary" href="#/explorar">${icon('compass','icon icon-sm')} Explorar livros</a>`
+      : `<a class="btn" href="#/entrar">Criar minha conta grátis</a><a class="btn secondary" href="#/explorar">${icon('compass','icon icon-sm')} Explorar livros</a>`}</div>
     </div>
     ${heroCovers.length ? `<div class="hero-covers" aria-hidden="true">${heroCovers.map(b =>
       `<a href="#/livro/${b.id}" tabindex="-1">${coverImg(b)}</a>`).join('')}</div>` : ''}
     </section>
-    ${d.continuing.length ? `<h2 class="section">▶️ Continuar lendo</h2><div class="grid">${d.continuing.map(bookCard).join('')}</div>` : ''}
-    <h2 class="section">🔥 Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
-    <h2 class="section">✨ Atividades recentes da comunidade</h2>
+    ${d.continuing.length ? `<h2 class="section">${icon('play','icon section-ic')} Continuar lendo</h2><div class="grid">${d.continuing.map(bookCard).join('')}</div>` : ''}
+    <h2 class="section">${icon('flame','icon section-ic')} Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
+    <h2 class="section">${icon('sparkle','icon section-ic')} Atividades recentes da comunidade</h2>
     ${d.activity.length ? d.activity.map(postCard).join('') : '<div class="empty">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! 💙</div>'}`;
   bindPosts();
   const badge = document.getElementById('unreadBadge');
@@ -118,7 +145,7 @@ async function viewExplore(params) {
   const genre = params.get('genre') || '';
   const { books } = await api('/books' + (genre ? '?genre=' + encodeURIComponent(genre) : ''));
   const genres = [...new Set(books.map(b => b.genre).filter(Boolean))];
-  app.innerHTML = `<h1>🔭 Explorar livros</h1>
+  app.innerHTML = `<h1 class="page-title">${icon('compass','icon title-ic')} Explorar livros</h1>
     <div class="chips"><button class="chip ${!genre ? 'active' : ''}" data-genre="">Todos</button>
     ${genres.map(g => `<button class="chip ${genre === g ? 'active' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
     <div class="grid">${books.map(bookCard).join('') || '<div class="empty">Nenhum livro encontrado.</div>'}</div>
@@ -534,7 +561,7 @@ async function viewWorkspace() {
 async function viewNotifications() {
   if (!me) return viewAuth();
   const { notifications } = await api('/notifications');
-  app.innerHTML = `<h1>🔔 Notificações</h1>
+  app.innerHTML = `<h1 class="page-title">${icon('bell','icon title-ic')} Notificações</h1>
     ${notifications.length ? notifications.map(n => `<div class="card" style="margin-bottom:.6rem;${n.is_read ? 'opacity:.65' : ''}">
       ${esc(n.text)} <span class="muted small">${esc((n.created_at || '').slice(0, 16))}</span>
       ${n.link ? `<a href="${esc(n.link)}">abrir</a>` : ''}</div>`).join('')
@@ -598,7 +625,7 @@ async function viewAdmin() {
 }
 async function viewSearch(q) {
   const d = await api('/search?q=' + encodeURIComponent(q));
-  app.innerHTML = `<h1>🔎 Busca por “${esc(q)}”</h1>
+  app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Busca por “${esc(q)}”</h1>
     <h2 class="section">📚 Livros</h2>${d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>` : '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">👥 Leitores</h2>${d.users.map(u =>
       `<p><a href="#/perfil/${u.id}">${esc(u.name)}</a> <span class="muted">@${esc(u.username)} · ${esc(u.role)}</span></p>`).join('') || '<p class="muted">Nada encontrado.</p>'}
