@@ -75,14 +75,17 @@ function bindPosts(root = document) {
     await api(`/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); render(); });
 }
 function nav() {
-  const links = [['#/inicio','Início'],['#/explorar','Explorar'],['#/biblioteca','Biblioteca'],
-    ['#/diario','Diário'],['#/comunidade','Comunidade'],['#/clubes','Clubes'],['#/mensagens','Mensagens'],
-    ['#/radar','Radar'],['#/universo','Universo'],['#/enciclopedia','Enciclopédia']];
-  document.getElementById('mainNav').innerHTML = links.map(([h, t]) =>
-    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}">${t}</a>`).join('');
+  const links = [['#/inicio','🏠','Início'],['#/explorar','🔭','Explorar'],['#/biblioteca','📚','Minha Biblioteca'],
+    ['#/diario','📓','Diário'],['#/comunidade','🌌','Comunidade'],['#/clubes','👥','Clubes'],['#/mensagens','💬','Mensagens'],
+    ['#/radar','📡','Radar'],['#/universo','✨','Universo'],['#/enciclopedia','📖','Enciclopédia']];
+  const html = links.map(([h, icon, t]) =>
+    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${icon}</span>${t}</a>`).join('');
+  document.getElementById('mainNav').innerHTML = html;
+  const mobile = document.getElementById('mobileNav');
+  if (mobile) mobile.innerHTML = html;
   document.getElementById('userArea').innerHTML = me
-    ? `<a class="btn small secondary" href="#/notificacoes">🔔<span id="unreadBadge"></span></a>
-       <a class="btn small" href="#/perfil/${me.id}">@${esc(me.username)}</a>`
+    ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">🔔<span id="unreadBadge"></span></a>
+       <a class="user-chip" href="#/perfil/${me.id}"><span class="avatar">${initials(me.name)}</span>@${esc(me.username)}</a>`
     : `<a class="btn small" href="#/entrar">Entrar</a>`;
 }
 document.getElementById('searchForm').onsubmit = e => { e.preventDefault();
@@ -91,10 +94,17 @@ document.getElementById('searchForm').onsubmit = e => { e.preventDefault();
 /* ---------- telas ---------- */
 async function viewHome() {
   const d = await api('/home');
+  const heroCovers = d.trending.filter(b => b.cover_url).slice(0, 3);
   app.innerHTML = `<section class="hero"><div class="orbit"></div>
+    <div class="hero-text">
     <p class="badge">💙 Biblibooks</p><h1>Seu universo literário em um só lugar.</h1>
     <p>Organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.</p>
-    ${me ? '<a class="btn" href="#/biblioteca">Minha Biblioteca</a>' : '<a class="btn" href="#/entrar">Criar minha conta grátis</a>'}
+    <div class="hero-actions">${me
+      ? '<a class="btn" href="#/biblioteca">📚 Minha Biblioteca</a><a class="btn secondary" href="#/explorar">🔭 Explorar livros</a>'
+      : '<a class="btn" href="#/entrar">Criar minha conta grátis</a><a class="btn secondary" href="#/explorar">🔭 Explorar livros</a>'}</div>
+    </div>
+    ${heroCovers.length ? `<div class="hero-covers" aria-hidden="true">${heroCovers.map(b =>
+      `<a href="#/livro/${b.id}" tabindex="-1">${coverImg(b)}</a>`).join('')}</div>` : ''}
     </section>
     ${d.continuing.length ? `<h2 class="section">▶️ Continuar lendo</h2><div class="grid">${d.continuing.map(bookCard).join('')}</div>` : ''}
     <h2 class="section">🔥 Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
@@ -312,6 +322,7 @@ async function viewDiary(params) {
 async function viewCommunity() {
   const [{ posts }, { books }, { users }] = await Promise.all([api('/posts'), api('/books'), api('/users')]);
   app.innerHTML = `<h1>🌌 Comunidade</h1>${subnav()}
+    <div class="community-layout"><div class="community-main">
     ${me ? `<div class="card"><h2 style="margin-top:0">Compartilhar com a comunidade</h2><form id="postForm">
       <div class="row"><div class="field"><label>Tipo</label><select name="kind">
         <option value="post">Publicação</option><option value="resenha">Resenha</option>
@@ -323,12 +334,15 @@ async function viewCommunity() {
     : '<div class="empty"><a href="#/entrar">Entre</a> para publicar, curtir e comentar.</div>'}
     <h2 class="section">📰 Feed</h2>
     ${posts.length ? posts.map(postCard).join('') : '<div class="empty">O feed está quietinho. Publique a primeira leitura!</div>'}
-    <h2 class="section">👥 Leitores do Biblibooks</h2>
+    </div>
+    <aside class="community-aside">
+    <h2 class="section" style="margin-top:0">👥 Leitores do Biblibooks</h2>
     <div class="grid">${users.map(u => `<div class="card"><div class="avatar">${initials(u.name)}</div>
       <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
       <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div><p class="small">${esc(u.bio)}</p>
       ${me && me.id !== u.id ? `<button class="btn small ${u.following ? 'secondary' : ''}" data-follow="${u.id}">
-        ${u.following ? 'Seguindo' : 'Seguir'}</button>` : ''}</div>`).join('')}</div>`;
+        ${u.following ? 'Seguindo' : 'Seguir'}</button>` : ''}</div>`).join('')}</div>
+    </aside></div>`;
   bindPosts();
   const form = document.getElementById('postForm');
   if (form) form.onsubmit = async e => { e.preventDefault();
@@ -341,7 +355,7 @@ async function viewCommunity() {
 async function viewClubs() {
   const [{ clubs }, { books }] = await Promise.all([api('/clubs'), api('/books')]);
   app.innerHTML = `<h1>👥 Clubes de Leitura</h1>
-    ${clubs.length ? clubs.map(c => `<div class="card" style="margin-bottom:1rem">
+    ${clubs.length ? `<div class="clubs-grid">${clubs.map(c => `<div class="card">
       <strong>${esc(c.name)}</strong> ${c.is_official ? '<span class="badge gold">⭐ Clube oficial</span>' : ''}
       <span class="muted small">· ${c.members} membros · criado por ${esc(c.owner_name)}</span>
       <p>${esc(c.description)}</p>
@@ -350,7 +364,7 @@ async function viewClubs() {
       <div class="actions">${me ? `<button class="btn small ${c.joined ? 'secondary' : ''}" data-join="${c.id}">
         ${c.joined ? 'Sair do clube' : 'Entrar no clube'}</button>` : ''}
       <button class="btn small secondary" data-club-talk="${c.id}">💬 Conversa do clube</button></div>
-      <div id="club-talk-${c.id}"></div></div>`).join('')
+      <div id="club-talk-${c.id}"></div></div>`).join('')}</div>`
     : '<div class="empty">Nenhum clube ainda. Crie o primeiro!</div>'}
     ${me ? `<div class="card"><h2 style="margin-top:0">➕ Criar clube</h2><form id="clubForm">
       <div class="field"><label>Nome*</label><input name="name" required></div>

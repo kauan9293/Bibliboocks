@@ -5,25 +5,51 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Biblibooks 💙 Seu universo literário em um só lugar</title>
 <meta name="description" content="Biblibooks: organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.">
-<link rel="stylesheet" href="/styles.css?v=3">
+<link rel="stylesheet" href="/styles.css?v=4">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💙</text></svg>">
 </head>
 <body>
 <div class="stars" aria-hidden="true"></div>
-<header class="topbar">
-  <a class="logo" href="#/inicio">📖 Biblibooks <span>💙</span></a>
+
+<aside class="sidebar" aria-label="Navegação principal">
+  <a class="logo" href="#/inicio" aria-label="Biblibooks — início">
+    <svg class="logo-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <ellipse cx="32" cy="32" rx="29" ry="11" transform="rotate(-18 32 32)" stroke="#38bdf8" stroke-width="2" stroke-dasharray="3 4" opacity=".85"/>
+      <path d="M32 20c-4-3.2-9.5-4.6-15-4.2v25c5.5-.4 11 1 15 4.2 4-3.2 9.5-4.6 15-4.2v-25c-5.5-.4-11 1-15 4.2Z" fill="#0b2150" stroke="#7dd3fc" stroke-width="2.4" stroke-linejoin="round"/>
+      <path d="M32 20v25" stroke="#7dd3fc" stroke-width="2.4"/>
+      <path d="M50 7l1.7 4.3L56 13l-4.3 1.7L50 19l-1.7-4.3L44 13l4.3-1.7L50 7Z" fill="#fbbf24"/>
+    </svg>
+    <span class="logo-text">Bibli<em>books</em><small>seu universo literário</small></span>
+  </a>
   <nav id="mainNav" class="nav"></nav>
-  <div class="top-actions">
-    <form id="searchForm" class="search"><input id="searchInput" type="search" placeholder="Buscar livros, leitores, clubes…" aria-label="Buscar"></form>
-    <span id="userArea"></span>
+  <div class="sidebar-card">
+    <p class="sidebar-card-title">✨ Cada livro,<br>um universo.</p>
+    <p>Organize suas estantes, registre emoções e encontre sua próxima leitura.</p>
+    <a class="btn small" href="#/explorar">Explorar livros</a>
   </div>
-</header>
-<main id="app" class="container"><p class="muted">Carregando seu universo literário…</p></main>
-<footer class="footer">
-  <p><strong>Biblibooks 💙</strong> — Seu universo literário em um só lugar.</p>
-  <p class="muted"><a href="#/institucional">Sobre</a> · <a href="#/institucional">Termos e privacidade</a> · <a href="#/suporte">Suporte</a> · <a href="#/enciclopedia">Enciclopédia</a> · <a href="#/radar">Radar literário</a> · <a href="#/galeria">Galeria</a></p>
-</footer>
+  <p class="sidebar-foot">Biblibooks 💙<br>Feito para quem ama ler.</p>
+</aside>
+
+<div class="shell">
+  <header class="topbar">
+    <a class="logo logo-mobile" href="#/inicio">📖 Biblibooks <span>💙</span></a>
+    <form id="searchForm" class="search" role="search">
+      <span class="search-icon" aria-hidden="true">🔎</span>
+      <input id="searchInput" type="search" placeholder="Buscar livros, leitores, clubes…" aria-label="Buscar">
+    </form>
+    <div class="top-actions"><span id="userArea"></span></div>
+    <nav id="mobileNav" class="nav nav-mobile" aria-label="Navegação"></nav>
+  </header>
+
+  <main id="app" class="container"><p class="muted">Carregando seu universo literário…</p></main>
+
+  <footer class="footer">
+    <p><strong>Biblibooks 💙</strong> — Seu universo literário em um só lugar.</p>
+    <p class="muted"><a href="#/institucional">Sobre</a> · <a href="#/institucional">Termos e privacidade</a> · <a href="#/suporte">Suporte</a> · <a href="#/enciclopedia">Enciclopédia</a> · <a href="#/radar">Radar literário</a> · <a href="#/galeria">Galeria</a></p>
+  </footer>
+</div>
+
 <div id="toast" class="toast" hidden></div>
-<script src="/app.js?v=3"></script>
+<script src="/app.js?v=4"></script>
 </body>
 </html>
