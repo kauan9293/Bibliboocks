@@ -1,0 +1,9 @@
+{
+  "name": "biblibooks",
+  "version": "1.0.0",
+  "description": "Biblibooks 💙 Seu universo literário em um só lugar — plataforma literária standalone (Node.js + SQLite, sem dependências).",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.5" },
+  "license": "MIT"
+}
