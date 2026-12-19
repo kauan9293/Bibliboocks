@@ -125,6 +125,40 @@ function blockedPair(a,b){return !!db.prepare('SELECT 1 FROM blocks WHERE (block
 
 /* ---------- seed: catálogo inicial com capas oficiais (Open Library, por ISBN) ---------- */
 const cover = isbn => `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`;
+/* Capas oficiais verificadas dos livros do catálogo inicial (edição brasileira;
+   a Open Library não tem capa para a maioria desses ISBNs, por isso as URLs
+   verificadas uma a uma). Livros novos seguem usando cover(isbn) + fallback. */
+const SEED_COVERS = {
+  '9788572322648': 'https://m.media-amazon.com/images/P/8572322647.01.LZZZZZZZ.jpg', // Dom Casmurro
+  '9788572322556': 'https://m.media-amazon.com/images/P/8572322558.01.LZZZZZZZ.jpg', // Memórias Póstumas de Brás Cubas
+  '9788520924429': 'https://m.media-amazon.com/images/P/8520924425.01.LZZZZZZZ.jpg', // Grande Sertão: Veredas
+  '9788535914064': 'https://m.media-amazon.com/images/P/8535914064.01.LZZZZZZZ.jpg', // Capitães da Areia
+  '9788503009494': 'https://m.media-amazon.com/images/P/8503009498.01.LZZZZZZZ.jpg', // Vidas Secas
+  '9788572322624': 'https://covers.openlibrary.org/b/id/11818299-L.jpg?default=false', // Iracema
+  '9788535914842': 'https://m.media-amazon.com/images/P/8535914846.01.LZZZZZZZ.jpg', // 1984
+  '9788572328824': 'https://m.media-amazon.com/images/P/8572328823.01.LZZZZZZZ.jpg', // Orgulho e Preconceito
+  '9788532511010': 'https://m.media-amazon.com/images/P/8532511015.01.LZZZZZZZ.jpg', // Harry Potter e a Pedra Filosofal
+  '9788595084742': 'https://m.media-amazon.com/images/P/8595084742.01.LZZZZZZZ.jpg', // O Hobbit
+  '9788595084759': 'https://m.media-amazon.com/images/P/8595084750.01.LZZZZZZZ.jpg', // O Senhor dos Anéis: A Sociedade do Anel
+  '9788598078359': 'https://m.media-amazon.com/images/P/8598078352.01.LZZZZZZZ.jpg', // Percy Jackson e o Ladrão de Raios
+  '9788579800248': 'https://m.media-amazon.com/images/P/8579800242.01.LZZZZZZZ.jpg', // Jogos Vorazes
+  '9788580572264': 'https://m.media-amazon.com/images/P/8580572266.01.LZZZZZZZ.jpg', // A Culpa é das Estrelas
+  '9788522005231': 'https://m.media-amazon.com/images/P/8522005230.01.LZZZZZZZ.jpg', // O Pequeno Príncipe
+  '9788576653721': 'https://m.media-amazon.com/images/P/8576653729.01.LZZZZZZZ.jpg', // O Alquimista
+  '9788501010836': 'https://covers.openlibrary.org/b/id/12627383-L.jpg?default=false', // Cem Anos de Solidão
+  '9788573265368': 'https://m.media-amazon.com/images/P/8573265361.01.LZZZZZZZ.jpg', // Crime e Castigo
+  '9788594541475': 'https://m.media-amazon.com/images/P/8594541473.01.LZZZZZZZ.jpg', // Drácula
+  '9788525056101': 'https://covers.openlibrary.org/b/id/12460373-L.jpg?default=false', // Alice no País das Maravilhas
+  '9788572328381': 'https://m.media-amazon.com/images/P/8572328386.01.LZZZZZZZ.jpg', // Um Estudo em Vermelho
+  '9788575421133': 'https://m.media-amazon.com/images/P/8575421131.01.LZZZZZZZ.jpg', // O Código Da Vinci
+  '9788580573469': 'https://m.media-amazon.com/images/P/8580573467.01.LZZZZZZZ.jpg', // A Menina que Roubava Livros
+  '9788580573018': 'https://m.media-amazon.com/images/P/8580573017.01.LZZZZZZZ.jpg', // Extraordinário
+  '9788501112516': 'https://m.media-amazon.com/images/P/8501112518.01.LZZZZZZZ.jpg', // É Assim que Acaba
+  '9786580309313': 'https://m.media-amazon.com/images/P/6580309318.01.LZZZZZZZ.jpg', // Torto Arado
+  '9786558380543': 'https://m.media-amazon.com/images/P/6558380544.01.LZZZZZZZ.jpg', // A Biblioteca da Meia-Noite
+  '9788572328411': 'https://m.media-amazon.com/images/P/8572328416.01.LZZZZZZZ.jpg', // O Morro dos Ventos Uivantes
+};
+const seedCover = isbn => SEED_COVERS[isbn] || cover(isbn);
 const SEED_BOOKS = [
  ['Dom Casmurro','Machado de Assis','Romance','9788572322648',256,1899,'O ciúme de Bentinho por Capitu, narrado por ele mesmo, em um dos maiores clássicos da literatura brasileira.'],
  ['Memórias Póstumas de Brás Cubas','Machado de Assis','Romance','9788572322556',368,1881,'Um defunto autor conta sua vida com ironia afiada. Marco do realismo no Brasil.'],
@@ -159,8 +193,12 @@ function seed() {
   const n = db.prepare('SELECT COUNT(*) c FROM books').get().c;
   if (!n) {
     const ins = db.prepare('INSERT INTO books(title,author,genre,isbn,pages,year,synopsis,cover_url) VALUES(?,?,?,?,?,?,?,?)');
-    for (const [t,a,g,isbn,p,y,s] of SEED_BOOKS) ins.run(t,a,g,isbn,p,y,s,cover(isbn));
+    for (const [t,a,g,isbn,p,y,s] of SEED_BOOKS) ins.run(t,a,g,isbn,p,y,s,seedCover(isbn));
   }
+  // Corrige capas do catálogo inicial em bancos já semeados (URLs antigas da
+  // Open Library retornavam 404 para a maioria dos ISBNs brasileiros).
+  const fixCover = db.prepare('UPDATE books SET cover_url=? WHERE isbn=? AND cover_url<>?');
+  for (const [isbn, url] of Object.entries(SEED_COVERS)) fixCover.run(url, isbn, url);
   if (!db.prepare('SELECT COUNT(*) c FROM releases').get().c) {
     const ins = db.prepare('INSERT INTO releases(title,author,kind,description,link) VALUES(?,?,?,?,?)');
     ins.run('Domínio público brasileiro','Vários autores','e-book gratuito','Clássicos brasileiros em domínio público para ler de graça.','https://www.dominiopublico.gov.br');
@@ -1037,10 +1075,13 @@ const server = http.createServer(async (req, res) => {
     if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
       // SPA: qualquer rota desconhecida devolve o index
       const index = path.join(PUBLIC_DIR, 'index.html');
-      res.writeHead(200, { 'Content-Type': MIME['.html'] }); return res.end(fs.readFileSync(index));
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' }); return res.end(fs.readFileSync(index));
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
-      'Cache-Control': 'public, max-age=3600' });
+    const ext = path.extname(full);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream',
+      // HTML nunca em cache; JS/CSS revalidam sempre, para atualizações
+      // aparecerem sem o usuário precisar limpar o cache do navegador.
+      'Cache-Control': ext === '.html' ? 'no-store' : 'no-cache' });
     res.end(fs.readFileSync(full));
   } catch (err) {
     console.error(err);
