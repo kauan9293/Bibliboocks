@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS room_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, room
 CREATE TABLE IF NOT EXISTS polls(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL, kind TEXT DEFAULT 'enquete', ends_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS poll_options(id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE, label TEXT NOT NULL, book_id INTEGER);
 CREATE TABLE IF NOT EXISTS poll_votes(poll_id INTEGER NOT NULL, user_id INTEGER NOT NULL, option_id INTEGER NOT NULL, PRIMARY KEY(poll_id,user_id));
-CREATE TABLE IF NOT EXISTS companions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, species TEXT DEFAULT '', emoji TEXT DEFAULT '🦉', rarity TEXT DEFAULT 'comum', description TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS companions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, species TEXT DEFAULT '', emoji TEXT DEFAULT 'owl', rarity TEXT DEFAULT 'comum', description TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS user_companions(user_id INTEGER NOT NULL, companion_id INTEGER NOT NULL, nickname TEXT DEFAULT '', level INTEGER DEFAULT 1, xp INTEGER DEFAULT 0, is_active INTEGER DEFAULT 0, acquired_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,companion_id));
 CREATE TABLE IF NOT EXISTS map_pins(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, place TEXT NOT NULL, city TEXT DEFAULT '', country TEXT DEFAULT 'Brasil', note TEXT DEFAULT '', book_id INTEGER, is_public INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS encyclopedia(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, kind TEXT DEFAULT 'verbete', body TEXT DEFAULT '', author_id INTEGER, status TEXT DEFAULT 'publicado', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
@@ -113,7 +113,10 @@ CREATE TABLE IF NOT EXISTS extra_materials(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS verification_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, details TEXT DEFAULT '', status TEXT DEFAULT 'pendente', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
 `);
-const COMPANION_SEED=[['Luna','Coruja leitora','🦉','comum','Guardiã das madrugadas de leitura.'],['Atlas','Raposa viajante','🦊','comum','Conhece todos os mundos dos livros.'],['Nebulosa','Gata estelar','🐱','raro','Dorme sobre pilhas de livros e sonha com galáxias.'],['Capitão Maré','Polvo bibliófilo','🐙','raro','Lê oito livros ao mesmo tempo, um por tentáculo.'],['Aurora','Fênix de papel','🔥','épico','Renasce a cada releitura.'],['O Guardião','Dragão de biblioteca','🐉','lendário','Protege os livros raros do universo Biblibooks.'],['Bento','Cachorro marcador','🐶','comum','Sempre sabe em que página você parou.'],['Íris','Borboleta de quotes','🦋','raro','Coleciona frases bonitas pelo caminho.']];
+const COMPANION_SEED=[['Luna','Coruja leitora','owl','comum','Guardiã das madrugadas de leitura.'],['Atlas','Raposa viajante','fox','comum','Conhece todos os mundos dos livros.'],['Nebulosa','Gata estelar','cat','raro','Dorme sobre pilhas de livros e sonha com galáxias.'],['Capitão Maré','Polvo bibliófilo','octopus','raro','Lê oito livros ao mesmo tempo, um por tentáculo.'],['Aurora','Fênix de papel','flame','épico','Renasce a cada releitura.'],['O Guardião','Dragão de biblioteca','dragon','lendário','Protege os livros raros do universo Biblibooks.'],['Bento','Cachorro marcador','dog','comum','Sempre sabe em que página você parou.'],['Íris','Borboleta de quotes','butterfly','raro','Coleciona frases bonitas pelo caminho.']];
+/* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
+for(const [e,n] of [['\u{1F989}','owl'],['\u{1F98A}','fox'],['\u{1F431}','cat'],['\u{1F419}','octopus'],['\u{1F525}','flame'],['\u{1F409}','dragon'],['\u{1F436}','dog'],['\u{1F98B}','butterfly']])
+  db.prepare('UPDATE companions SET emoji=? WHERE emoji=?').run(n,e);
 if(!db.prepare('SELECT COUNT(*) c FROM companions').get().c){const ins=db.prepare('INSERT INTO companions(name,species,emoji,rarity,description) VALUES(?,?,?,?,?)');for(const c of COMPANION_SEED)ins.run(...c);}
 if(!db.prepare('SELECT COUNT(*) c FROM encyclopedia').get().c){const ins=db.prepare('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)');
  ins.run('Realismo mágico','gênero','Gênero em que elementos fantásticos aparecem na realidade cotidiana com naturalidade. Expoente: Gabriel García Márquez, Cem Anos de Solidão.');
@@ -843,7 +846,7 @@ async function api(req, res, url) {
     const owned=new Set(db.prepare('SELECT companion_id FROM user_companions WHERE user_id=?').all(user.id).map(x=>x.companion_id));
     const weights={comum:60,raro:28,'épico':9,'lendário':3};
     const pool=db.prepare('SELECT * FROM companions').all().filter(c=>!owned.has(c.id));
-    if(!pool.length)return send(res,200,{ok:false,note:'Você já tem todos os companheiros! 🏆'});
+    if(!pool.length)return send(res,200,{ok:false,note:'Você já tem todos os companheiros!'});
     let total=pool.reduce((s,c)=>s+(weights[c.rarity]||10),0),roll=Math.random()*total,pick=pool[0];
     for(const c of pool){roll-=weights[c.rarity]||10;if(roll<=0){pick=c;break;}}
     db.prepare('INSERT INTO user_companions(user_id,companion_id) VALUES(?,?)').run(user.id,pick.id);
@@ -1088,4 +1091,4 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, 500, { error: 'Erro interno do servidor.' });
   }
 });
-server.listen(PORT, () => console.log(`💙 Biblibooks rodando em http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Biblibooks rodando em http://localhost:${PORT}`));
