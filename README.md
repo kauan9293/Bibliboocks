@@ -92,6 +92,21 @@ biblibooks-app/
 - Universo: conquistas/passaporte, estatísticas e resumo do mapa emocional
 - Escritório do autor: ideias, projetos, tarefas e cronogramas
 - Notificações, busca geral, backup da biblioteca (JSON), painel administrativo com moderação
+- Mensagens privadas e chats em grupo (18+), salas de leitura com página atual, match literário
+- Premiações, enquetes e batalhas de livros com votação
+- Meu Amigo Literário: companheiros com raridade (comum/raro/épico/lendário), XP e níveis
+- Museu literário, mapa literário, passaporte com carimbos por gênero/ano
+- Enciclopédia colaborativa e catálogo colaborativo: solicitações, histórico de alterações,
+  edições e importação de livros por ISBN (Open Library)
+- Destaques patrocinados identificados e links de compra/afiliados identificados, com cliques
+- Galeria de fãs com envio e moderação, estantes colaborativas com convites
+- Retrospectiva anual, humor de leitura, calendário de atividades, central de itens salvos
+- Oportunidades literárias, materiais extras de autores/editoras, central de suporte e comunicados
+- Segurança: bloqueios, filtros por faixa etária, privacidade detalhada, histórico de atividades
+- Painel administrativo completo: filas de moderação (galeria, catálogo, suporte, verificações)
+
+> Pagamentos de campanhas, e-mails oficiais e verificação de identidade estão como
+> estrutura interna sinalizada na interface, sem integração externa por enquanto.
 
 ## Segurança
 

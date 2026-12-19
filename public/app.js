@@ -75,8 +75,9 @@ function bindPosts(root = document) {
     await api(`/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); render(); });
 }
 function nav() {
-  const links = [['#/inicio','Início'],['#/explorar','Explorar'],['#/biblioteca','Minha Biblioteca'],
-    ['#/diario','Diário'],['#/comunidade','Comunidade'],['#/clubes','Clubes'],['#/radar','Radar'],['#/universo','Universo']];
+  const links = [['#/inicio','Início'],['#/explorar','Explorar'],['#/biblioteca','Biblioteca'],
+    ['#/diario','Diário'],['#/comunidade','Comunidade'],['#/clubes','Clubes'],['#/mensagens','Mensagens'],
+    ['#/radar','Radar'],['#/universo','Universo'],['#/enciclopedia','Enciclopédia']];
   document.getElementById('mainNav').innerHTML = links.map(([h, t]) =>
     `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}">${t}</a>`).join('');
   document.getElementById('userArea').innerHTML = me
@@ -132,6 +133,10 @@ async function viewExplore(params) {
 }
 async function viewBook(id) {
   const { book: b, reviews, similar } = await api('/books/' + id);
+  const [{links:buyLinks},{editions},{history}] = await Promise.all([
+    api(`/books/${id}/purchase-links`).catch(()=>({links:[]})),
+    api(`/books/${id}/editions`).catch(()=>({editions:[]})),
+    api(`/books/${id}/history`).catch(()=>({history:[]}))]);
   app.innerHTML = `<div class="detail"><div>${coverImg(b)}
     ${me ? `<div class="card" style="margin-top:1rem"><label>Minha estante</label>
       <select id="statusSel"><option value="">— não está na minha biblioteca —</option>
@@ -150,8 +155,33 @@ async function viewBook(id) {
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
       <strong>${esc(r.name)}</strong> <span class="muted">@${esc(r.username)}</span> ${r.rating ? '⭐ ' + r.rating : ''}
       <p>${linkify(r.review)}</p></div>`).join('') : '<div class="empty">Nenhuma resenha ainda.</div>'}
+    <h2 class="section">🛒 Onde comprar</h2>
+    ${buyLinks.length?buyLinks.map(l=>`<p><a class="btn small secondary" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer ${l.is_affiliate?'sponsored':''}" data-buy-click="${l.id}">${esc(l.store)}${l.price?' · '+esc(l.price):''} ↗</a>
+      ${l.is_affiliate?'<span class="badge gold">link afiliado</span>':''}</p>`).join('')
+      :'<p class="muted small">Nenhum link de compra cadastrado. Links afiliados são sempre identificados.</p>'}
+    ${me?`<form id="buyForm" class="row"><input name="store" placeholder="Loja" required>
+      <input name="url" placeholder="https://…" required><input name="price" placeholder="R$">
+      <label style="flex:none"><input type="checkbox" name="is_affiliate" style="width:auto"> afiliado</label>
+      <button class="btn small" style="flex:none">Adicionar link</button></form>`:''}
+    <h2 class="section">📚 Edições</h2>
+    ${editions.length?editions.map(e=>`<p class="small">${esc(e.publisher||'Editora')} ${e.year?'· '+e.year:''} · ${esc(e.format)}${e.pages?' · '+e.pages+' págs':''}${e.isbn?' · ISBN '+esc(e.isbn):''}</p>`).join('')
+      :'<p class="muted small">Nenhuma edição cadastrada além da principal.</p>'}
+    ${me?`<form id="edForm" class="row"><input name="publisher" placeholder="Editora">
+      <input name="year" type="number" placeholder="Ano" style="flex:none;width:90px">
+      <input name="isbn" placeholder="ISBN da edição">
+      <button class="btn small secondary" style="flex:none">Adicionar edição</button></form>`:''}
+    ${history.length?`<h2 class="section">🕘 Histórico do catálogo</h2>${history.map(h=>
+      `<p class="small muted">${esc((h.created_at||'').slice(0,16))} · ${esc(h.action)} ${esc(h.details)} ${h.username?'por @'+esc(h.username):''}</p>`).join('')}`:''}
     ${similar.length ? `<h2 class="section">🌌 Livros semelhantes</h2><div class="grid">${similar.map(bookCard).join('')}</div>` : ''}
     </div></div>`;
+  app.querySelectorAll('[data-buy-click]').forEach(a=>a.onclick=()=>{fetch('/api/purchase-links/'+a.dataset.buyClick+'/click',{method:'POST'}).catch(()=>{});});
+  const bf=document.getElementById('buyForm');if(bf)bf.onsubmit=async e=>{e.preventDefault();
+    const body=Object.fromEntries(new FormData(bf));body.is_affiliate=!!body.is_affiliate;
+    try{await api(`/books/${b.id}/purchase-links`,{method:'POST',body});toast('Link adicionado! 🛒');render();}
+    catch(err){toast(err.message);}};
+  const ef2=document.getElementById('edForm');if(ef2)ef2.onsubmit=async e=>{e.preventDefault();
+    try{await api(`/books/${b.id}/editions`,{method:'POST',body:Object.fromEntries(new FormData(ef2))});
+     toast('Edição cadastrada! 📚');render();}catch(err){toast(err.message);}};
   const save = document.getElementById('saveLib');
   if (save) save.onclick = async () => {
     const status = document.getElementById('statusSel').value;
@@ -189,7 +219,11 @@ async function viewLibrary() {
       <div class="row"><select id="shelf-add-${s.id}">${library.map(b =>
         `<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select>
       <button class="btn small" data-shelf-add="${s.id}" style="flex:none">Adicionar livro</button>
-      <button class="btn small danger" data-shelf-del="${s.id}" style="flex:none">Excluir estante</button></div></div>`).join('')}
+      <button class="btn small danger" data-shelf-del="${s.id}" style="flex:none">Excluir estante</button></div>
+      <form data-shelf-collab="${s.id}" class="row" style="margin-top:.5rem">
+      <input name="username" placeholder="Convidar colaborador (@usuário)">
+      <button class="btn small secondary" style="flex:none">👥 Convidar para estante colaborativa</button></form>
+      </div>`).join('')}
     <div class="card"><h3>➕ Nova estante</h3><form id="newShelf">
       <div class="row"><div class="field"><label>Nome*</label><input name="name" required placeholder="Meus encalhados"></div>
       <div class="field"><label>Cor</label><input name="color" type="color" value="#38bdf8"></div></div>
@@ -209,6 +243,10 @@ async function viewLibrary() {
   app.querySelectorAll('[data-shelf-del]').forEach(btn => btn.onclick = async () => {
     if (!confirm('Excluir esta estante?')) return;
     await api('/shelves/' + btn.dataset.shelfDel, { method: 'DELETE' }); render(); });
+  app.querySelectorAll('[data-shelf-collab]').forEach(f=>f.onsubmit=async e=>{e.preventDefault();
+    try{await api(`/shelves/${f.dataset.shelfCollab}/collaborators`,{method:'POST',
+     body:{username:f.username.value.replace(/^@/,'')}});toast('Colaborador convidado! 👥');}
+    catch(err){toast(err.message);}});
   document.getElementById('newShelf').onsubmit = async e => { e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target)); body.is_public = !!body.is_public;
     try { await api('/shelves', { method: 'POST', body }); toast('Estante criada! 🗂️'); render(); }
@@ -273,7 +311,7 @@ async function viewDiary(params) {
 }
 async function viewCommunity() {
   const [{ posts }, { books }, { users }] = await Promise.all([api('/posts'), api('/books'), api('/users')]);
-  app.innerHTML = `<h1>🌌 Comunidade</h1>
+  app.innerHTML = `<h1>🌌 Comunidade</h1>${subnav()}
     ${me ? `<div class="card"><h2 style="margin-top:0">Compartilhar com a comunidade</h2><form id="postForm">
       <div class="row"><div class="field"><label>Tipo</label><select name="kind">
         <option value="post">Publicação</option><option value="resenha">Resenha</option>
@@ -372,7 +410,7 @@ async function viewUniverso() {
   if (!me) return viewAuth();
   const d = await api('/universo');
   const maxEmotion = Math.max(1, ...d.emotions.map(e => e.count));
-  app.innerHTML = `<h1>🌌 Meu Universo Literário</h1>
+  app.innerHTML = `<h1>🌌 Meu Universo Literário</h1>${subnav()}
     <div class="grid">
       <div class="card"><h3>📄 Páginas lidas</h3><p style="font-size:1.8rem;margin:.2rem 0">${d.stats.pages_read}</p></div>
       <div class="card"><h3>✅ Livros concluídos</h3><p style="font-size:1.8rem;margin:.2rem 0">${d.stats.books_finished}</p></div>
@@ -396,6 +434,9 @@ async function viewProfile(id) {
     <p>${esc(u.bio || 'Sem bio ainda.')}</p>
     <p class="small">✅ ${stats.read} lidos · 📖 ${stats.reading} lendo · 👥 ${stats.followers} seguidores · seguindo ${stats.following}</p>
     ${achievements.filter(a => a.earned).map(a => `<span class="badge gold">🏆 ${esc(a.name)}</span>`).join(' ')}
+    ${me && me.id !== u.id ? `<div class="actions">
+      <a class="btn small" href="#/mensagens">💬 Enviar mensagem</a>
+      <button class="btn small danger" id="blockBtn">🚫 Bloquear / desbloquear</button></div>` : ''}
     ${me && me.id === u.id ? `<div class="actions"><a class="btn small" href="#/configuracoes">⚙️ Configurações</a>
       ${['autor','editora'].includes(me.role) ? '<a class="btn small secondary" href="#/escritorio">✍️ Meu escritório</a>' : ''}
       ${me.is_admin ? '<a class="btn small secondary" href="#/admin">🛡️ Painel administrativo</a>' : ''}
@@ -403,6 +444,9 @@ async function viewProfile(id) {
     <h2 class="section">Publicações</h2>
     ${posts.length ? posts.map(postCard).join('') : '<div class="empty">Nenhuma publicação ainda.</div>'}`;
   bindPosts();
+  const blk=document.getElementById('blockBtn');
+  if(blk)blk.onclick=async()=>{const r=await api(`/users/${u.id}/block`,{method:'POST'});
+    toast(r.blocked?'Usuário bloqueado.':'Usuário desbloqueado.');render();};
   const out = document.getElementById('logoutBtn');
   if (out) out.onclick = async () => { await api('/auth/logout', { method: 'POST' }); me = null; location.hash = '#/inicio'; render(); };
 }
@@ -415,12 +459,33 @@ async function viewSettings() {
       ${['leitor','autor','editora','influenciador'].map(r =>
         `<option ${me.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
     <button class="btn">Salvar</button></form></div>
+    <div class="card" style="margin-top:1rem"><h2 style="margin-top:0">🔒 Privacidade e segurança</h2>
+    <form id="privacyForm">
+    <label><input type="checkbox" name="private_profile" style="width:auto"> Perfil privado (só seguidores veem minhas estantes públicas)</label><br>
+    <label><input type="checkbox" name="hide_adult" checked style="width:auto"> Ocultar conteúdo adulto nas recomendações</label><br>
+    <label><input type="checkbox" name="allow_messages" checked style="width:auto"> Permitir mensagens de quem eu sigo</label>
+    <div style="margin-top:.7rem"><button class="btn secondary">Salvar privacidade</button></div></form>
+    <p class="muted small">Menores de 18 anos têm feed e recomendações adaptados à faixa etária e não usam mensagens privadas.
+    Pagamentos, e-mails oficiais e verificação de identidade: estrutura interna, sem integração externa por enquanto.</p>
+    <button class="btn small secondary" id="verifyBtn">🪪 Solicitar verificação de autor/editora</button>
+    <div id="blocksBox" style="margin-top:.8rem"></div></div>
     <div class="card" style="margin-top:1rem"><h2 style="margin-top:0">💾 Backup da minha biblioteca</h2>
     <p class="muted">Baixe um arquivo JSON com sua biblioteca, diário e estantes.</p>
     <button class="btn secondary" id="backupBtn">Baixar backup</button></div>`;
   document.getElementById('settingsForm').onsubmit = async e => { e.preventDefault();
     const { user } = await api('/me', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
     me = user; toast('Configurações salvas! ⚙️'); nav(); };
+  document.getElementById('privacyForm').onsubmit=async e=>{e.preventDefault();
+    const f=new FormData(e.target);
+    await api('/me/prefs',{method:'PUT',body:{private_profile:!!f.get('private_profile'),
+      hide_adult:!!f.get('hide_adult'),allow_messages:!!f.get('allow_messages')}});
+    toast('Privacidade salva! 🔒');};
+  document.getElementById('verifyBtn').onclick=async()=>{
+    const r=await api('/me/verify',{method:'POST',body:{kind:me.role,details:'Verificação solicitada pelo site'}});
+    toast(r.note);};
+  try{const {blocked}=await api('/blocks');
+    if(blocked.length)document.getElementById('blocksBox').innerHTML='<h3>Usuários bloqueados</h3>'+
+     blocked.map(b=>`<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join('');}catch{}
   document.getElementById('backupBtn').onclick = async () => {
     const data = await api('/backup');
     const a = document.createElement('a');
@@ -480,6 +545,39 @@ async function viewAdmin() {
         <tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Admin</th><th>Cadastro</th></tr>
         ${d.users.map(u => `<tr><td>${esc(u.name)}</td><td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
           <td>${u.is_admin ? 'sim' : 'não'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td></tr>`).join('')}</table></div>`;
+    try{const full=await api('/admin/full');
+      app.innerHTML+=`<h2 class="section">🛡️ Filas de moderação</h2>
+      <div class="grid">${Object.entries(full.counts).map(([k,v])=>`<div class="card"><h3>${esc(k.replace(/_/g,' '))}</h3>
+       <p style="font-size:1.5rem;margin:.2rem 0">${v}</p></div>`).join('')}</div>
+      ${full.gallery.length?'<h3>🎨 Galeria pendente</h3>'+full.gallery.map(g=>`<div class="card" style="margin-bottom:.6rem">
+       <strong>${esc(g.title)}</strong> por @${esc(g.username)}
+       <div class="actions"><button class="btn small" data-gmod="${g.id}:aprovada">Aprovar</button>
+       <button class="btn small danger" data-gmod="${g.id}:recusada">Recusar</button></div></div>`).join(''):''}
+      ${full.catalog_requests.length?'<h3>📥 Solicitações de catálogo</h3>'+full.catalog_requests.map(r=>`<div class="card" style="margin-bottom:.6rem">
+       <strong>${esc(r.title)}</strong> por @${esc(r.username)} <span class="muted">${esc(r.details)}</span>
+       <div class="actions"><button class="btn small" data-catreq="${r.id}:aprovada">Aprovar e incluir</button>
+       <button class="btn small danger" data-catreq="${r.id}:recusada">Recusar</button></div></div>`).join(''):''}
+      ${full.support.length?'<h3>🆘 Suporte aberto</h3>'+full.support.map(t=>`<div class="card" style="margin-bottom:.6rem">
+       <strong>${esc(t.subject)}</strong> @${esc(t.username||'visitante')}<p>${esc(t.message)}</p>
+       <a class="btn small secondary" href="#/suporte">Responder no suporte</a></div>`).join(''):''}
+      ${full.verifications.length?'<h3>🪪 Verificações pendentes</h3>'+full.verifications.map(v=>`<div class="card" style="margin-bottom:.6rem">
+       @${esc(v.username)} · ${esc(v.kind)}
+       <div class="actions"><button class="btn small" data-verif="${v.id}:aprovada">Aprovar</button>
+       <button class="btn small danger" data-verif="${v.id}:recusada">Recusar</button></div></div>`).join(''):''}
+      <div class="card" style="margin-top:1rem"><h3>📢 Novo comunicado oficial</h3>
+       <form id="annForm"><div class="field"><input name="title" placeholder="Título" required></div>
+       <div class="field"><textarea name="body" placeholder="Texto do comunicado"></textarea></div>
+       <button class="btn small">Publicar comunicado</button></form></div>`;
+      app.querySelectorAll('[data-gmod]').forEach(b=>b.onclick=async()=>{const [id,st]=b.dataset.gmod.split(':');
+       await api(`/gallery/${id}/moderate`,{method:'POST',body:{status:st}});render();});
+      app.querySelectorAll('[data-catreq]').forEach(b=>b.onclick=async()=>{const [id,st]=b.dataset.catreq.split(':');
+       await api(`/catalog/requests/${id}`,{method:'PUT',body:{status:st}});render();});
+      app.querySelectorAll('[data-verif]').forEach(b=>b.onclick=async()=>{const [id,st]=b.dataset.verif.split(':');
+       await api(`/admin/verifications/${id}`,{method:'PUT',body:{status:st}});render();});
+      const af=document.getElementById('annForm');if(af)af.onsubmit=async e=>{e.preventDefault();
+       await api('/announcements',{method:'POST',body:Object.fromEntries(new FormData(af))});
+       toast('Comunicado publicado! 📢');render();};
+    }catch(e){}
     app.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
       await api('/admin/reports/' + b.dataset.resolve, { method: 'PUT', body: { status: 'resolvida' } }); render(); });
   } catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -504,6 +602,13 @@ function viewInstitutional() {
     <p>Respeite os outros leitores; nada de spam, golpes ou links maliciosos; use avisos de gatilhos ao
     falar de conteúdo sensível; conteúdos adultos devem respeitar a classificação etária. Denúncias são
     analisadas pela moderação no painel administrativo.</p>
+    <h2>Termos de uso e direitos autorais</h2>
+    <p>Você mantém os direitos sobre o que publica; ao publicar, autoriza o Biblibooks a exibir o conteúdo na plataforma.
+    Não publique obras protegidas integralmente nem ilustrações de terceiros sem crédito e permissão. Links afiliados e
+    destaques patrocinados são sempre identificados. Pagamentos, e-mails oficiais e verificação de identidade estão em
+    estrutura interna e serão anunciados nos comunicados quando ativados.</p>
+    <h2>Transparência e comunicados</h2>
+    <p>Novidades, manutenções e decisões de moderação relevantes são publicadas na <a href="#/suporte">Central de Suporte</a>.</p>
     <h2>Privacidade</h2>
     <p>Suas anotações pessoais do diário são privadas. Você pode baixar um backup completo dos seus dados
     a qualquer momento em Configurações.</p></div>`;
@@ -534,6 +639,371 @@ function viewAuth() {
     try { after((await api('/auth/login', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
     catch (err) { toast(err.message); } };
 }
+
+/* ===== telas dos módulos completos ===== */
+function subnav(){return `<div class="chips" style="margin:.6rem 0 1rem">
+ ${[['#/salas','📖 Salas de leitura'],['#/match','💘 Match literário'],['#/premios','🏆 Premiações e batalhas'],
+ ['#/galeria','🎨 Galeria de fãs'],['#/amigo','🦉 Meu Amigo Literário'],['#/museu','🏛️ Museu'],
+ ['#/mapa','🗺️ Mapa literário'],['#/passaporte','🛂 Passaporte'],['#/retrospectiva','✨ Retrospectiva'],
+ ['#/calendario','🗓️ Calendário'],['#/salvos','🔖 Salvos'],['#/destaques','📣 Destaques'],
+ ['#/oportunidades','💼 Oportunidades'],['#/materiais','🎁 Materiais extras'],['#/suporte','🆘 Suporte']]
+ .map(([h,t])=>`<a class="chip" href="${h}">${t}</a>`).join('')}</div>`;}
+async function viewMessages(){if(!me)return viewAuth();
+ const [{conversations},{users}]=await Promise.all([api('/conversations'),api('/users')]);
+ app.innerHTML=`<h1>💬 Mensagens</h1>${subnav()}
+ <div class="card"><h2 style="margin-top:0">Nova conversa</h2><form id="convForm">
+ <div class="field"><label>Com quem? (marque uma pessoa = privada; várias = grupo)</label>
+ <select name="members" multiple size="5">${users.filter(u=>u.id!==me.id).map(u=>`<option value="${u.id}">${esc(u.name)} @${esc(u.username)}</option>`).join('')}</select></div>
+ <div class="field"><label>Nome do grupo (opcional)</label><input name="name"></div>
+ <button class="btn">Iniciar conversa</button>
+ <p class="muted small">Mensagens privadas são apenas para maiores de 18 anos. Você pode bloquear usuários no perfil deles.</p></form></div>
+ ${conversations.length?conversations.map(c=>`<div class="card" style="margin-bottom:.7rem">
+  <strong>${c.kind==='grupo'?'👥 '+(esc(c.name)||'Grupo'):'💬 '+esc(c.members.filter(m=>m.id!==me.id).map(m=>m.name).join(', ')||'Conversa')}</strong>
+  <span class="muted small">${c.members.map(m=>'@'+esc(m.username)).join(' ')}</span>
+  ${c.last_text?`<p class="muted">${esc(c.last_text)}</p>`:''}
+  <button class="btn small secondary" data-open-conv="${c.id}">Abrir conversa</button>
+  <div id="conv-${c.id}"></div></div>`).join(''):'<div class="empty">Nenhuma conversa ainda.</div>'}`;
+ document.getElementById('convForm').onsubmit=async e=>{e.preventDefault();
+  const ids=[...e.target.members.selectedOptions].map(o=>+o.value);
+  try{await api('/conversations',{method:'POST',body:{member_ids:ids,name:e.target.name.value}});render();}
+  catch(err){toast(err.message);}};
+ app.querySelectorAll('[data-open-conv]').forEach(btn=>btn.onclick=async()=>{
+  const box=document.getElementById('conv-'+btn.dataset.openConv);
+  const {messages}=await api(`/conversations/${btn.dataset.openConv}/messages`);
+  box.innerHTML=`<div style="margin-top:.7rem">${messages.map(m=>`<p class="small" style="${m.user_id===me.id?'text-align:right':''}">
+   <strong>${esc(m.name)}</strong>: ${linkify(m.text)} <span class="muted">${esc((m.created_at||'').slice(5,16))}</span></p>`).join('')||'<p class="muted small">Sem mensagens ainda.</p>'}</div>
+   <form data-msg-form="${btn.dataset.openConv}" class="row"><input name="text" placeholder="Escreva uma mensagem…" required>
+   <button class="btn small" style="flex:none">Enviar</button></form>`;
+  const f=box.querySelector('form');f.onsubmit=async ev=>{ev.preventDefault();
+   await api(`/conversations/${btn.dataset.openConv}/messages`,{method:'POST',body:{text:f.text.value}});render();};});}
+async function viewRooms(){const [{rooms},{books}]=await Promise.all([api('/rooms'),api('/books')]);
+ app.innerHTML=`<h1>📖 Salas de Leitura</h1>${subnav()}
+ ${rooms.map(r=>`<div class="card" style="margin-bottom:1rem"><strong>${esc(r.name)}</strong>
+  <span class="muted small">· ${r.members} membros · por ${esc(r.owner_name)}</span>
+  <p>${esc(r.description)}</p>${r.book_title?`<p class="small">📖 ${esc(r.book_title)}</p>`:''}
+  ${r.goal?`<p class="small muted">🎯 ${esc(r.goal)}</p>`:''}
+  <div class="actions">${me?`<button class="btn small ${r.joined?'secondary':''}" data-room-join="${r.id}">${r.joined?'Sair da sala':'Entrar na sala'}</button>`:''}
+  <button class="btn small secondary" data-room-talk="${r.id}">💬 Conversa da sala</button></div>
+  <div id="room-${r.id}"></div></div>`).join('')||'<div class="empty">Nenhuma sala ainda.</div>'}
+ ${me?`<div class="card"><h2 style="margin-top:0">➕ Criar sala</h2><form id="roomForm">
+  <div class="field"><label>Nome*</label><input name="name" required></div>
+  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
+  <div class="row"><div class="field"><label>Livro da sala</label><select name="book_id"><option value="">—</option>
+  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div>
+  <div class="field"><label>Meta</label><input name="goal" placeholder="ex.: 30 páginas por dia"></div></div>
+  <button class="btn">Criar sala</button></form></div>`:''}`;
+ app.querySelectorAll('[data-room-join]').forEach(b=>b.onclick=async()=>{await api(`/rooms/${b.dataset.roomJoin}/join`,{method:'POST'});render();});
+ app.querySelectorAll('[data-room-talk]').forEach(btn=>btn.onclick=async()=>{
+  const box=document.getElementById('room-'+btn.dataset.roomTalk);
+  const {posts}=await api(`/rooms/${btn.dataset.roomTalk}/posts`);
+  box.innerHTML=posts.map(p=>`<p class="small"><strong>${esc(p.name)}</strong>${p.page?' <span class="badge">pág. '+p.page+'</span>':''}: ${linkify(p.text)}</p>`).join('')
+   +(me?`<form data-room-form="${btn.dataset.roomTalk}" class="row" style="margin-top:.5rem">
+     <input name="text" placeholder="Mensagem (sem spoilers além da sua página!)" required>
+     <input name="page" type="number" placeholder="Página" style="flex:none;width:90px">
+     <button class="btn small" style="flex:none">Enviar</button></form>`:'');
+  const f=box.querySelector('form');if(f)f.onsubmit=async ev=>{ev.preventDefault();
+   try{await api(`/rooms/${btn.dataset.roomTalk}/posts`,{method:'POST',body:{text:f.text.value,page:+f.page.value||0}});render();}
+   catch(err){toast(err.message);}};});
+ const f=document.getElementById('roomForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
+  try{await api('/rooms',{method:'POST',body});toast('Sala criada! 📖');render();}catch(err){toast(err.message);}};}
+async function viewMatch(){if(!me)return viewAuth();const {matches}=await api('/match');
+ app.innerHTML=`<h1>💘 Match Literário</h1>${subnav()}
+ <p class="muted">Leitores com gostos parecidos com os seus, pela biblioteca e gêneros em comum.</p>
+ ${matches.length?`<div class="grid">${matches.map(u=>`<div class="card"><div class="avatar">${initials(u.name)}</div>
+  <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
+  <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div>
+  <p><span class="badge gold">💘 ${u.score} pontos de afinidade</span></p>
+  <p class="small">${u.common_books} livros em comum${u.common_titles.length?': '+esc(u.common_titles.join(', ')):''}</p>
+  ${u.common_genres.length?`<p class="small muted">Gêneros: ${esc(u.common_genres.join(', '))}</p>`:''}
+  <div class="actions"><button class="btn small ${u.following?'secondary':''}" data-follow="${u.id}">${u.following?'Seguindo':'Seguir'}</button>
+  <a class="btn small secondary" href="#/mensagens">💬 Mensagem</a></div></div>`).join('')}</div>`
+ :'<div class="empty">Adicione livros à sua biblioteca para encontrarmos seus matches. 💙</div>'}`;
+ app.querySelectorAll('[data-follow]').forEach(b=>b.onclick=async()=>{await api(`/users/${b.dataset.follow}/follow`,{method:'POST'});render();});}
+async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/polls'),api('/books')]);
+ app.innerHTML=`<h1>🏆 Premiações, Enquetes e Batalhas</h1>${subnav()}
+ ${polls.map(p=>{const total=p.options.reduce((s,o)=>s+o.votes,0);return `<div class="card" style="margin-bottom:1rem">
+  <span class="badge">${esc(p.kind)}</span> <strong>${esc(p.title)}</strong>
+  <span class="muted small">por @${esc(p.username)}${p.ends_at?' · até '+esc(p.ends_at):''} · ${total} votos</span>
+  ${p.options.map(o=>`<div class="row" style="align-items:center;margin:.5rem 0">
+   <div style="flex:none;width:200px">${o.cover_url?`<img src="${esc(o.cover_url)}" style="width:28px;vertical-align:middle" onerror="this.remove()"> `:''}${esc(o.label)}</div>
+   <div class="progress"><div style="width:${total?Math.round(o.votes/total*100):0}%"></div></div>
+   <div style="flex:none">${o.votes} (${total?Math.round(o.votes/total*100):0}%)</div>
+   ${me?`<button class="btn small ${p.my_vote===o.id?'':'secondary'}" data-vote="${p.id}:${o.id}" style="flex:none">${p.my_vote===o.id?'✓ seu voto':'Votar'}</button>`:''}
+  </div>`).join('')}</div>`;}).join('')||'<div class="empty">Nenhuma enquete ainda.</div>'}
+ ${me?`<div class="card"><h2 style="margin-top:0">➕ Criar enquete / premiação / batalha</h2><form id="pollForm">
+  <div class="row"><div class="field"><label>Tipo</label><select name="kind"><option value="enquete">Enquete</option>
+  <option value="premiacao">Premiação literária</option><option value="batalha">Batalha de livros</option></select></div>
+  <div class="field"><label>Título*</label><input name="title" required placeholder="Melhor romance do ano?"></div>
+  <div class="field"><label>Encerra em</label><input name="ends_at" type="date"></div></div>
+  <div class="field"><label>Opções (uma por linha; pode ser título de livro do catálogo)</label>
+  <textarea name="options" required placeholder="Dom Casmurro&#10;Capitães da Areia"></textarea></div>
+  <button class="btn">Publicar</button></form></div>`:''}`;
+ app.querySelectorAll('[data-vote]').forEach(b=>b.onclick=async()=>{const [pid,oid]=b.dataset.vote.split(':');
+  await api(`/polls/${pid}/vote`,{method:'POST',body:{option_id:+oid}});render();});
+ const f=document.getElementById('pollForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));
+  body.options=body.options.split('\n').map(x=>x.trim()).filter(Boolean)
+   .map(label=>({label,book_id:(books.find(b=>b.title.toLowerCase()===label.toLowerCase())||{}).id||null}));
+  try{await api('/polls',{method:'POST',body});toast('Publicado! 🏆');render();}catch(err){toast(err.message);}};}
+async function viewCompanion(){if(!me)return viewAuth();const {mine,catalog}=await api('/companions');
+ const active=mine.find(c=>c.is_active)||mine[0];
+ app.innerHTML=`<h1>🦉 Meu Amigo Literário</h1>${subnav()}
+ ${active?`<div class="card" style="text-align:center"><div style="font-size:4.5rem">${esc(active.emoji)}</div>
+  <h2 style="margin:.2rem 0">${esc(active.nickname||active.name)}</h2>
+  <p class="muted">${esc(active.species)} · <span class="badge gold">${esc(active.rarity)}</span> · nível ${active.level}</p>
+  <div class="progress" style="max-width:320px;margin:.6rem auto"><div style="width:${Math.min(100,Math.round(active.xp/(active.level*100)*100))}%"></div></div>
+  <p class="small muted">${active.xp}/${active.level*100} XP — leia, registre no diário e cuide do seu companheiro.</p>
+  <p>${esc(active.description)}</p>
+  <div class="actions" style="justify-content:center"><button class="btn" id="feedBtn">🍪 Alimentar (+10 XP)</button>
+  <button class="btn secondary" id="claimBtn">🎁 Tentar conquistar novo companheiro</button></div>
+  <p class="muted small">Raridades: comum, raro, épico e lendário. Quanto mais você lê, mais chances de companheiros raros aparecerem.</p></div>`:''}
+ <h2 class="section">Minha coleção (${mine.length}/${catalog.length})</h2>
+ <div class="grid">${catalog.map(c=>{const owned=mine.find(m=>m.id===c.id);return `<div class="card" style="${owned?'':'opacity:.45'}">
+  <div style="font-size:2.4rem">${esc(c.emoji)}</div><h3 style="margin:.3rem 0">${esc(c.name)}</h3>
+  <div class="muted small">${esc(c.species)}</div><span class="badge ${c.rarity==='lendário'||c.rarity==='épico'?'gold':''}">${esc(c.rarity)}</span>
+  <p class="small">${esc(c.description)}</p>
+  ${owned?`<p class="small">Nível ${owned.level} ${owned.is_active?'· ⭐ ativo':''}</p>
+   ${owned.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}`
+  :'<p class="small muted">🔒 Ainda não conquistado</p>'}</div>`;}).join('')}</div>`;
+ document.getElementById('feedBtn').onclick=async()=>{const r=await api('/companions/feed',{method:'POST'});
+  toast('Seu companheiro ganhou XP! Nível '+r.level);render();};
+ document.getElementById('claimBtn').onclick=async()=>{const r=await api('/companions/claim',{method:'POST'});
+  toast(r.companion?`Novo companheiro: ${r.companion.emoji} ${r.companion.name} (${r.companion.rarity})!`:r.note);render();};
+ app.querySelectorAll('[data-activate]').forEach(b=>b.onclick=async()=>{
+  await api(`/companions/${b.dataset.activate}/activate`,{method:'POST',body:{}});render();});}
+async function viewMuseum(){if(!me)return viewAuth();const {exhibits,favorites}=await api('/museum');
+ app.innerHTML=`<h1>🏛️ Museu Literário</h1>${subnav()}
+ <p class="muted">Sua galeria pessoal: cada livro concluído vira uma peça do seu museu.</p>
+ ${exhibits.length?`<div class="grid">${exhibits.map(d=>`<div class="card">${coverImg(d)}
+  <h3 style="margin:.4rem 0"><a href="#/livro/${d.book_id}">${esc(d.title)}</a></h3>
+  <div class="muted small">${esc(d.author)} · concluído em ${esc(d.finished_at)} ${d.rating?'· ⭐ '+d.rating:''}</div>
+  ${d.emotions.length?`<p>${d.emotions.map(e=>`<span class="badge">${esc(e)}</span>`).join(' ')}</p>`:''}
+  ${d.favorite_moment?`<p class="small">✨ ${esc(d.favorite_moment)}</p>`:''}</div>`).join('')}</div>`
+ :'<div class="empty">Conclua leituras no Diário para inaugurar seu museu. 🏛️</div>'}
+ ${favorites.length?`<h2 class="section">❤️ Sala dos favoritos</h2><div class="grid">${favorites.map(bookCard).join('')}</div>`:''}`;}
+async function viewMap(){const [{pins},{books}]=await Promise.all([api('/map-pins'),api('/books')]);
+ app.innerHTML=`<h1>🗺️ Mapa Literário</h1>${subnav()}
+ <p class="muted">Lugares de livros, livrarias, bibliotecas e cenários literários marcados pela comunidade.</p>
+ ${pins.map(p=>`<div class="card" style="margin-bottom:.7rem">📍 <strong>${esc(p.place)}</strong>
+  <span class="muted small">${esc(p.city)}${p.city?', ':''}${esc(p.country)} · por @${esc(p.username)}</span>
+  ${p.book_title?`<div class="small">📖 ${esc(p.book_title)}</div>`:''}<p>${esc(p.note)}</p>
+  ${me&&me.id===p.user_id?`<button class="btn small danger" data-pin-del="${p.id}">Remover</button>`:''}</div>`).join('')
+  ||'<div class="empty">Nenhum lugar marcado ainda.</div>'}
+ ${me?`<div class="card"><h2 style="margin-top:0">📍 Marcar um lugar</h2><form id="pinForm">
+  <div class="row"><div class="field"><label>Lugar*</label><input name="place" required placeholder="Livraria, biblioteca, cenário do livro…"></div>
+  <div class="field"><label>Cidade</label><input name="city"></div>
+  <div class="field"><label>País</label><input name="country" value="Brasil"></div></div>
+  <div class="field"><label>Livro relacionado</label><select name="book_id"><option value="">—</option>
+  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div>
+  <div class="field"><label>Nota</label><textarea name="note"></textarea></div>
+  <button class="btn">Marcar no mapa</button></form></div>`:''}`;
+ app.querySelectorAll('[data-pin-del]').forEach(b=>b.onclick=async()=>{await api('/map-pins/'+b.dataset.pinDel,{method:'DELETE'});render();});
+ const f=document.getElementById('pinForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
+  try{await api('/map-pins',{method:'POST',body});toast('Lugar marcado! 🗺️');render();}catch(err){toast(err.message);}};}
+async function viewPassport(){if(!me)return viewAuth();const d=await api('/passport');
+ app.innerHTML=`<h1>🛂 Passaporte Literário</h1>${subnav()}
+ <div class="card"><p style="font-size:1.2rem">📘 <strong>${esc(me.name)}</strong> @${esc(me.username)}</p>
+ <p>${d.total_read} livros concluídos na sua jornada pelo universo literário.</p>
+ <h3>Carimbos por gênero</h3>${d.genre_stamps.length?d.genre_stamps.map(g=>
+  `<span class="badge gold" style="margin:.2rem">✈️ ${esc(g.genre||'Outro')} × ${g.c}</span>`).join(''):'<p class="muted">Conclua livros para colecionar carimbos.</p>'}
+ <h3>Carimbos por ano</h3>${d.year_stamps.map(y=>`<span class="badge" style="margin:.2rem">📅 ${esc(y.y)}: ${y.c} livros</span>`).join('')||'<p class="muted">—</p>'}</div>
+ <h2 class="section">🏆 Conquistas</h2><div class="grid">${d.achievements.map(a=>`<div class="card">
+  <span class="badge ${a.earned?'gold':'off'}">${a.earned?'🏆 conquistada':'🔒 a conquistar'}</span>
+  <h3 style="margin:.4rem 0">${esc(a.name)}</h3><p class="muted small">${esc(a.desc)}</p></div>`).join('')}</div>`;}
+async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.split('?')[1]||'').get('q')||'';
+ const {entries}=await api('/encyclopedia'+(q?'?q='+encodeURIComponent(q):''));
+ app.innerHTML=`<h1>📚 Enciclopédia Literária</h1>${subnav()}
+ <form id="encSearch" class="row"><input name="q" placeholder="Buscar verbete, gênero, trope…" value="${esc(q)}">
+ <button class="btn" style="flex:none">Buscar</button></form>
+ ${entries.map(e=>`<div class="card" style="margin:.8rem 0"><span class="badge">${esc(e.kind)}</span>
+  <h3 style="margin:.4rem 0">${esc(e.title)}</h3><p>${linkify(e.body)}</p>
+  ${e.author_name?`<p class="muted small">por ${esc(e.author_name)}</p>`:''}</div>`).join('')
+  ||'<div class="empty">Nenhum verbete encontrado.</div>'}
+ ${me?`<div class="row" style="align-items:flex-start;margin-top:1rem">
+  <div class="card"><h2 style="margin-top:0">✍️ Novo verbete colaborativo</h2><form id="encForm">
+   <div class="field"><label>Título*</label><input name="title" required></div>
+   <div class="field"><label>Tipo</label><select name="kind"><option>verbete</option><option>gênero</option>
+   <option>trope</option><option>autor</option><option>conceito</option></select></div>
+   <div class="field"><label>Texto</label><textarea name="body"></textarea></div>
+   <button class="btn">Publicar verbete</button></form></div>
+  <div class="card"><h2 style="margin-top:0">📥 Catálogo colaborativo</h2>
+   <form id="isbnForm"><div class="field"><label>Importar livro por ISBN (Open Library)</label>
+   <input name="isbn" placeholder="978…" required></div><button class="btn secondary">Importar por ISBN</button></form>
+   <form id="reqForm" style="margin-top:1rem"><div class="field"><label>Solicitar inclusão/correção no catálogo</label>
+   <input name="title" placeholder="Título do livro" required></div>
+   <div class="field"><input name="details" placeholder="Detalhes (autor, edição, correção…)"></div>
+   <button class="btn secondary">Enviar solicitação</button></form>
+   <div id="myRequests"></div></div></div>`:''}`;
+ document.getElementById('encSearch').onsubmit=e=>{e.preventDefault();
+  location.hash='#/enciclopedia?q='+encodeURIComponent(e.target.q.value);};
+ const ef=document.getElementById('encForm');if(ef)ef.onsubmit=async e=>{e.preventDefault();
+  try{await api('/encyclopedia',{method:'POST',body:Object.fromEntries(new FormData(ef))});toast('Verbete publicado! 📚');render();}
+  catch(err){toast(err.message);}};
+ const isf=document.getElementById('isbnForm');if(isf)isf.onsubmit=async e=>{e.preventDefault();
+  try{const r=await api('/catalog/import-isbn',{method:'POST',body:{isbn:isf.isbn.value}});
+   toast(r.already?'Esse livro já está no catálogo.':'Livro importado! 📥');location.hash='#/livro/'+r.book.id;}
+  catch(err){toast(err.message);}};
+ const rf=document.getElementById('reqForm');if(rf)rf.onsubmit=async e=>{e.preventDefault();
+  try{await api('/catalog/requests',{method:'POST',body:Object.fromEntries(new FormData(rf))});
+   toast('Solicitação enviada para a equipe.');render();}catch(err){toast(err.message);}};
+ if(me){const {requests}=await api('/catalog/requests');
+  const box=document.getElementById('myRequests');
+  if(box&&requests.length)box.innerHTML='<h3>Minhas solicitações</h3>'+requests.map(r=>
+   `<p class="small">${esc(r.title)} — <span class="badge">${esc(r.status)}</span></p>`).join('');}}
+async function viewGallery(){const [{items},{books}]=await Promise.all([api('/gallery'),api('/books')]);
+ app.innerHTML=`<h1>🎨 Galeria Literária e de Fãs</h1>${subnav()}
+ ${items.length?`<div class="grid">${items.map(g=>`<div class="card">
+  ${g.image_url?`<img src="${esc(g.image_url)}" alt="${esc(g.title)}" style="width:100%;border-radius:10px" onerror="this.remove()">`:'<div style="font-size:3rem">🎨</div>'}
+  <h3 style="margin:.4rem 0">${esc(g.title)}</h3>
+  <div class="muted small">por ${esc(g.name)} @${esc(g.username)}${g.book_title?' · 📖 '+esc(g.book_title):''}
+  ${g.status!=='aprovada'?' · <span class="badge gold">'+esc(g.status)+'</span>':''}</div>
+  <p class="small">${esc(g.description)}</p><p class="muted small">Créditos: ${esc(g.credit)}</p>
+  ${me&&me.is_admin&&g.status==='pendente'?`<div class="actions">
+   <button class="btn small" data-mod="${g.id}:aprovada">Aprovar</button>
+   <button class="btn small danger" data-mod="${g.id}:recusada">Recusar</button></div>`:''}
+  </div>`).join('')}</div>`:'<div class="empty">A galeria está vazia. Envie sua ilustração! 🎨</div>'}
+ ${me?`<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">🖼️ Enviar ilustração</h2><form id="galForm">
+  <div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
+  <div class="field"><label>Livro</label><select name="book_id"><option value="">—</option>
+  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div></div>
+  <div class="field"><label>URL da imagem</label><input name="image_url" placeholder="https://…"></div>
+  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
+  <div class="field"><label>Créditos (quem fez)</label><input name="credit" placeholder="Seu nome ou @"></div>
+  <button class="btn">Enviar para análise</button>
+  <p class="muted small">Toda ilustração passa pela análise da equipe antes de aparecer publicamente.</p></form></div>`:''}`;
+ app.querySelectorAll('[data-mod]').forEach(b=>b.onclick=async()=>{const [id,status]=b.dataset.mod.split(':');
+  await api(`/gallery/${id}/moderate`,{method:'POST',body:{status}});render();});
+ const f=document.getElementById('galForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
+  try{await api('/gallery',{method:'POST',body});toast('Ilustração enviada para análise! 🎨');render();}
+  catch(err){toast(err.message);}};}
+async function viewHighlights(){const [{highlights},{books}]=await Promise.all([api('/highlights'),api('/books')]);
+ const canPost=me&&(['autor','editora','influenciador'].includes(me.role)||me.is_admin);
+ app.innerHTML=`<h1>📣 Central de Divulgação e Destaques</h1>${subnav()}
+ ${highlights.map(h=>`<div class="card" style="margin-bottom:.8rem">
+  <span class="badge gold">📣 Patrocinado</span> <strong>${esc(h.title)}</strong>
+  <span class="muted small">por ${esc(h.name)} @${esc(h.username)}</span>
+  ${h.book_title?`<div class="small">📖 ${esc(h.book_title)}</div>`:''}<p>${esc(h.description)}</p>
+  ${h.link?`<a class="btn small secondary" href="${esc(h.link)}" target="_blank" rel="noopener noreferrer sponsored">Abrir ↗</a>`:''}
+  </div>`).join('')||'<div class="empty">Nenhum destaque ativo.</div>'}
+ ${canPost?`<div class="card"><h2 style="margin-top:0">Criar destaque patrocinado</h2><form id="hlForm">
+  <div class="field"><label>Título*</label><input name="title" required></div>
+  <div class="field"><label>Livro</label><select name="book_id"><option value="">—</option>
+  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div>
+  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
+  <div class="field"><label>Link</label><input name="link" placeholder="https://…"></div>
+  <button class="btn">Publicar destaque</button>
+  <p class="muted small">Destaques são sempre identificados como patrocinados (transparência). Cobrança de campanhas: estrutura interna, sem pagamento externo por enquanto.</p>
+  </form></div>`:'<p class="muted small">Autores, editoras e influenciadores podem criar destaques patrocinados identificados.</p>'}`;
+ const f=document.getElementById('hlForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
+  try{await api('/highlights',{method:'POST',body});toast('Destaque publicado! 📣');render();}
+  catch(err){toast(err.message);}};}
+async function viewRetrospective(){if(!me)return viewAuth();
+ const year=new URLSearchParams(location.hash.split('?')[1]||'').get('year')||new Date().getFullYear();
+ const [d,{moods}]=await Promise.all([api('/retrospective?year='+year),api('/moods')]);
+ const maxM=Math.max(1,...Object.values(d.by_month));
+ app.innerHTML=`<h1>✨ Retrospectiva Literária ${esc(String(d.year))}</h1>${subnav()}
+ <form id="yearForm" class="row"><input name="year" type="number" value="${esc(String(d.year))}" style="flex:none;width:130px">
+ <button class="btn secondary" style="flex:none">Ver ano</button></form>
+ <div class="grid" style="margin-top:1rem">
+  <div class="card"><h3>📚 Livros concluídos</h3><p style="font-size:1.8rem;margin:.2rem 0">${d.books.length}</p></div>
+  <div class="card"><h3>📄 Páginas</h3><p style="font-size:1.8rem;margin:.2rem 0">${d.pages}</p></div>
+  <div class="card"><h3>⭐ Nota média</h3><p style="font-size:1.8rem;margin:.2rem 0">${d.avg_rating||'—'}</p></div>
+  ${d.best?`<div class="card"><h3>🏆 Melhor leitura</h3><p><strong>${esc(d.best.title)}</strong> ⭐ ${d.best.rating}</p></div>`:''}
+ </div>
+ <h2 class="section">📅 Leituras por mês</h2><div class="card">
+ ${Array.from({length:12},(_,i)=>{const m=String(i+1).padStart(2,'0');const c=d.by_month[m]||0;
+  return `<div class="row" style="align-items:center;margin-bottom:.4rem"><div style="flex:none;width:90px">${['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'][i]}</div>
+  <div class="progress"><div style="width:${Math.round(c/maxM*100)}%"></div></div><div style="flex:none">${c}</div></div>`;}).join('')}</div>
+ ${d.genres.length?`<h2 class="section">🎭 Gêneros do ano</h2><p>${d.genres.map(g=>`<span class="badge" style="margin:.2rem">${esc(g.name)} × ${g.count}</span>`).join('')}</p>`:''}
+ ${d.emotions.length?`<h2 class="section">💭 Emoções do ano</h2><p>${d.emotions.map(e=>`<span class="badge gold" style="margin:.2rem">${esc(e.name)} × ${e.count}</span>`).join('')}</p>`:''}
+ ${d.books.length?`<h2 class="section">📖 Livros do ano</h2><div class="grid">${d.books.map(b=>`<div class="card">${coverImg(b)}
+  <h3 style="margin:.4rem 0"><a href="#/livro/${b.book_id}">${esc(b.title)}</a></h3>
+  <div class="muted small">${esc(b.author)} ${b.rating?'· ⭐ '+b.rating:''}</div></div>`).join('')}</div>`:''}
+ <h2 class="section">🌈 Humor de leitura</h2><div class="card">
+  <div class="chips">${['😌 Tranquilo','🤩 Empolgado','🥹 Emocionado','😰 Ansioso','😴 Cansado','🔥 Viciado na leitura','💭 Reflexivo']
+   .map(m=>`<button class="chip" data-mood="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+  ${moods.length?moods.slice(0,10).map(m=>`<p class="small">${esc(m.mood)} <span class="muted">${esc((m.created_at||'').slice(0,16))}</span></p>`).join(''):'<p class="muted small">Registre seu humor de leitura de hoje.</p>'}
+ </div>`;
+ document.getElementById('yearForm').onsubmit=e=>{e.preventDefault();location.hash='#/retrospectiva?year='+e.target.year.value;};
+ app.querySelectorAll('[data-mood]').forEach(b=>b.onclick=async()=>{
+  await api('/moods',{method:'POST',body:{mood:b.dataset.mood}});toast('Humor registrado! 🌈');render();});}
+async function viewCalendar(){if(!me)return viewAuth();const {events}=await api('/calendar');
+ app.innerHTML=`<h1>🗓️ Calendário de Atividades Literárias</h1>${subnav()}
+ ${events.length?events.map(e=>`<div class="card" style="margin-bottom:.5rem">
+  <span class="badge">${esc(e.date)}</span> <span class="badge gold">${esc(e.kind)}</span> ${esc(e.title)}</div>`).join('')
+ :'<div class="empty">Sem atividades ainda. Leia, publique e registre seu humor! 💙</div>'}`;}
+async function viewSaved(){if(!me)return viewAuth();const {posts,books}=await api('/saved');
+ app.innerHTML=`<h1>🔖 Itens Salvos</h1>${subnav()}
+ <h2 class="section">📚 Livros salvos</h2>${books.length?`<div class="grid">${books.map(bookCard).join('')}</div>`:'<p class="muted">Nenhum livro salvo.</p>'}
+ <h2 class="section">💬 Publicações salvas</h2>${posts.length?posts.map(postCard).join(''):'<p class="muted">Nenhuma publicação salva.</p>'}`;
+ bindPosts();}
+async function viewOpportunities(){const {opportunities}=await api('/opportunities');
+ app.innerHTML=`<h1>💼 Oportunidades Literárias</h1>${subnav()}
+ <p class="muted">Parcerias, leituras beta, vagas, editais e chamadas do mundo literário.</p>
+ ${opportunities.map(o=>`<div class="card" style="margin-bottom:.8rem"><span class="badge">${esc(o.kind)}</span>
+  <strong>${esc(o.title)}</strong> <span class="muted small">por @${esc(o.username)}${o.deadline?' · até '+esc(o.deadline):''}</span>
+  <p>${esc(o.description)}</p>${o.link?`<a class="btn small secondary" href="${esc(o.link)}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>`:''}</div>`).join('')
+  ||'<div class="empty">Nenhuma oportunidade no momento.</div>'}
+ ${me?`<div class="card"><h2 style="margin-top:0">📣 Publicar oportunidade</h2><form id="oppForm">
+  <div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
+  <div class="field"><label>Tipo</label><select name="kind"><option>oportunidade</option><option>parceria</option>
+  <option>leitura beta</option><option>vaga</option><option>edital</option><option>evento</option></select></div>
+  <div class="field"><label>Prazo</label><input name="deadline" type="date"></div></div>
+  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
+  <div class="field"><label>Link</label><input name="link" placeholder="https://…"></div>
+  <button class="btn">Publicar</button></form></div>`:''}`;
+ const f=document.getElementById('oppForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  try{await api('/opportunities',{method:'POST',body:Object.fromEntries(new FormData(f))});toast('Oportunidade publicada! 💼');render();}
+  catch(err){toast(err.message);}};}
+async function viewMaterials(){const [{materials},{books}]=await Promise.all([api('/materials'),api('/books')]);
+ const canPost=me&&(['autor','editora','influenciador'].includes(me.role)||me.is_admin);
+ app.innerHTML=`<h1>🎁 Biblioteca de Materiais Extras</h1>${subnav()}
+ ${materials.map(m=>`<div class="card" style="margin-bottom:.8rem"><span class="badge">${esc(m.kind)}</span>
+  <strong>${esc(m.title)}</strong> <span class="muted small">por ${esc(m.name)}${m.book_title?' · 📖 '+esc(m.book_title):''}</span>
+  <p>${esc(m.description)}</p>${m.url?`<a class="btn small secondary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Acessar material ↗</a>`:''}</div>`).join('')
+  ||'<div class="empty">Nenhum material extra ainda.</div>'}
+ ${canPost?`<div class="card"><h2 style="margin-top:0">Adicionar material</h2><form id="matForm">
+  <div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
+  <div class="field"><label>Tipo</label><select name="kind"><option>material</option><option>capítulo extra</option>
+  <option>playlist</option><option>mapa</option><option>ilustração</option><option>guia de leitura</option></select></div></div>
+  <div class="field"><label>Livro</label><select name="book_id"><option value="">—</option>
+  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div>
+  <div class="field"><label>URL</label><input name="url" placeholder="https://…"></div>
+  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
+  <button class="btn">Publicar material</button></form></div>`
+ :'<p class="muted small">Autores e editoras publicam materiais extras aqui.</p>'}`;
+ const f=document.getElementById('matForm');if(f)f.onsubmit=async e=>{e.preventDefault();
+  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
+  try{await api('/materials',{method:'POST',body});toast('Material publicado! 🎁');render();}
+  catch(err){toast(err.message);}};}
+async function viewSupport(){let tickets=[];
+ if(me){try{tickets=(await api('/support')).tickets;}catch{}}
+ const {announcements}=await api('/announcements').catch(()=>({announcements:[]}));
+ app.innerHTML=`<h1>🆘 Central de Suporte</h1>${subnav()}
+ ${announcements.length?`<h2 class="section">📢 Comunicados oficiais</h2>${announcements.map(a=>
+  `<div class="card" style="margin-bottom:.7rem"><strong>${esc(a.title)}</strong>
+  <span class="muted small">${esc((a.created_at||'').slice(0,10))}</span><p>${esc(a.body)}</p></div>`).join('')}`:''}
+ <div class="card"><h2 style="margin-top:0">Falar com a equipe</h2><form id="supForm">
+  <div class="field"><label>Assunto*</label><input name="subject" required></div>
+  <div class="field"><label>Mensagem*</label><textarea name="message" required></textarea></div>
+  <button class="btn">Enviar</button>
+  <p class="muted small">E-mails oficiais e redes sociais do Biblibooks serão divulgados aqui quando forem criados (estrutura interna por enquanto).</p>
+ </form></div>
+ ${tickets.length?`<h2 class="section">Meus chamados</h2>${tickets.map(t=>`<div class="card" style="margin-bottom:.7rem">
+  <strong>${esc(t.subject)}</strong> <span class="badge">${esc(t.status)}</span>
+  <p>${esc(t.message)}</p>${t.reply?`<p><strong>Resposta da equipe:</strong> ${esc(t.reply)}</p>`:''}
+  ${me&&me.is_admin?`<form data-sup-reply="${t.id}" class="row"><input name="reply" placeholder="Responder…">
+   <button class="btn small" style="flex:none">Responder</button></form>`:''}</div>`).join('')}`:''}`;
+ document.getElementById('supForm').onsubmit=async e=>{e.preventDefault();
+  try{await api('/support',{method:'POST',body:Object.fromEntries(new FormData(e.target))});
+   toast('Chamado enviado! 🆘');render();}catch(err){toast(err.message);}};
+ app.querySelectorAll('[data-sup-reply]').forEach(f=>f.onsubmit=async e=>{e.preventDefault();
+  await api('/support/'+f.dataset.supReply,{method:'PUT',body:{reply:f.reply.value,status:'respondido'}});render();});}
+
 async function render() {
   nav();
   const [path, query] = location.hash.replace(/^#/, '').split('?');
@@ -556,6 +1026,23 @@ async function render() {
     else if (seg[0] === 'admin') await viewAdmin();
     else if (seg[0] === 'busca') await viewSearch(decodeURIComponent(seg.slice(1).join('/') || ''));
     else if (seg[0] === 'institucional') viewInstitutional();
+    else if (seg[0] === 'mensagens') await viewMessages();
+    else if (seg[0] === 'salas') await viewRooms();
+    else if (seg[0] === 'match') await viewMatch();
+    else if (seg[0] === 'premios') await viewPolls();
+    else if (seg[0] === 'amigo') await viewCompanion();
+    else if (seg[0] === 'museu') await viewMuseum();
+    else if (seg[0] === 'mapa') await viewMap();
+    else if (seg[0] === 'passaporte') await viewPassport();
+    else if (seg[0] === 'enciclopedia') await viewEncyclopedia();
+    else if (seg[0] === 'galeria') await viewGallery();
+    else if (seg[0] === 'destaques') await viewHighlights();
+    else if (seg[0] === 'retrospectiva') await viewRetrospective();
+    else if (seg[0] === 'calendario') await viewCalendar();
+    else if (seg[0] === 'salvos') await viewSaved();
+    else if (seg[0] === 'oportunidades') await viewOpportunities();
+    else if (seg[0] === 'suporte') await viewSupport();
+    else if (seg[0] === 'materiais') await viewMaterials();
     else if (seg[0] === 'entrar') viewAuth();
     else await viewHome();
   } catch (e) { app.innerHTML = `<div class="empty">😕 ${esc(e.message)}</div>`; }
