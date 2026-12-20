@@ -585,12 +585,30 @@ function readerPages(d) {
     <h3>De ${esc(b.author)} no catálogo</h3>
     <ul class="rp-list rp-books">${d.otherBooks.map(o =>
       `<li><strong>${esc(o.title)}</strong>${o.year ? ' · ' + o.year : ''}${o.genre ? '<br><span>' + esc(o.genre) + (o.pages ? ' · ' + o.pages + ' páginas' : '') + '</span>' : ''}</li>`).join('')}</ul>`));
-  if (d.quotes.length) pages.push(pg('rp-quotes', `
-    <h3>Citações dos leitores</h3>
-    ${d.quotes.slice(0, 4).map(q => `<blockquote>“${esc(q.text)}”<cite>${esc(q.name)} · @${esc(q.username)}</cite></blockquote>`).join('')}`));
-  if (d.reviews.length) pages.push(pg('rp-reviews', `
-    <h3>O que dizem os leitores</h3>
-    ${d.reviews.slice(0, 3).map(r => `<div class="rp-review"><strong>${esc(r.name)}</strong> <span>@${esc(r.username)}</span>${r.rating ? ' · ★ ' + r.rating : ''}<p>${esc(r.review)}</p></div>`).join('')}`));
+  // Paginação por tamanho do texto: quanto mais registros, mais folhas.
+  const paginate = (items, weight, budget = 720) => {
+    const groups = []; let cur = [], used = 0;
+    for (const item of items) {
+      const w = Math.max(140, weight(item));
+      if (cur.length && used + w > budget) { groups.push(cur); cur = []; used = 0; }
+      cur.push(item); used += w;
+    }
+    if (cur.length) groups.push(cur);
+    return groups;
+  };
+  const contTitle = (title, i, total) => total > 1 ? `${title} <span class="rp-cont">${i + 1}/${total}</span>` : title;
+  if (d.quotes.length) {
+    const groups = paginate(d.quotes, q => 110 + (q.text || '').length);
+    groups.forEach((g, i) => pages.push(pg('rp-quotes', `
+      <h3>${contTitle('Citações dos leitores', i, groups.length)}</h3>
+      ${g.map(q => `<blockquote>“${esc(q.text)}”<cite>${esc(q.name)} · @${esc(q.username)}</cite></blockquote>`).join('')}`)));
+  }
+  if (d.reviews.length) {
+    const groups = paginate(d.reviews, r => 120 + (r.review || '').length);
+    groups.forEach((g, i) => pages.push(pg('rp-reviews', `
+      <h3>${contTitle('O que dizem os leitores', i, groups.length)}</h3>
+      ${g.map(r => `<div class="rp-review"><strong>${esc(r.name)}</strong> <span>@${esc(r.username)}</span>${r.rating ? ' · ★ ' + r.rating : ''}<p>${esc(r.review)}</p></div>`).join('')}`)));
+  }
   const diary = d.myDiary || [], lib = d.myLibrary;
   const latest = diary[0];
   const progress = latest && b.pages ? Math.min(100, Math.round((latest.progress_pages || 0) / b.pages * 100)) : 0;
@@ -608,11 +626,43 @@ function readerPages(d) {
       ${latest.favorite_moment ? `<p>Momento favorito: ${esc(latest.favorite_moment)}</p>` : ''}
       ${latest.song ? `<p>Trilha da leitura: ${esc(latest.song)}</p>` : ''}`
     : '<p>Registre esta leitura no seu diário para ver progresso, avaliação e emoções aqui.</p>'}`));
-  const notes = diary.filter(e => e.notes || e.review);
-  pages.push(pg('rp-notes', `
-    <h3>Minhas anotações</h3>
-    ${notes.length ? notes.slice(0, 3).map(e => `<div class="rp-note">${e.review ? `<p><strong>Resenha:</strong> ${esc(e.review)}</p>` : ''}${e.notes ? `<p>${esc(e.notes)}</p>` : ''}</div>`).join('')
-      : '<p class="rp-empty-note">Página em branco, esperando suas anotações do diário de leitura.</p><div class="rp-lines" aria-hidden="true"></div>'}`));
+  // Todos os registros do diário entram, do mais antigo ao mais novo:
+  // cada novo registro faz o livro ganhar páginas.
+  const records = [...diary].reverse();
+  if (!records.length) {
+    pages.push(pg('rp-notes', `
+      <h3>Minhas anotações</h3>
+      <p class="rp-empty-note">Página em branco, esperando suas anotações do diário de leitura.</p><div class="rp-lines" aria-hidden="true"></div>`));
+  } else {
+    const fmtDate = v => {
+      if (!v) return '';
+      const dt = new Date(String(v).replace(' ', 'T'));
+      return isNaN(dt) ? String(v).slice(0, 10) : dt.toLocaleDateString('pt-BR');
+    };
+    const recordHtml = e => {
+      const metaBits = [
+        fmtDate(e.created_at || e.finished_at || e.started_at),
+        e.progress_pages ? `página ${e.progress_pages}${b.pages ? ' de ' + b.pages : ''}` : '',
+        e.rating ? '★ ' + e.rating : '',
+        e.emotions && e.emotions.length ? e.emotions.join(', ') : ''
+      ].filter(Boolean).join(' · ');
+      return `<div class="rp-note">
+        ${metaBits ? `<p class="rp-note-meta">${esc(metaBits)}</p>` : ''}
+        ${e.review ? `<p><strong>Resenha:</strong> ${esc(e.review)}</p>` : ''}
+        ${e.notes ? `<p>${esc(e.notes)}</p>` : ''}
+        ${e.favorite_character ? `<p>Personagem favorito: ${esc(e.favorite_character)}</p>` : ''}
+        ${e.favorite_moment ? `<p>Momento favorito: ${esc(e.favorite_moment)}</p>` : ''}
+        ${e.song ? `<p>Trilha da leitura: ${esc(e.song)}</p>` : ''}
+        ${!e.review && !e.notes && !e.favorite_character && !e.favorite_moment && !e.song ? '<p class="rp-empty-note">Registro de leitura salvo no diário.</p>' : ''}
+      </div>`;
+    };
+    const groups = paginate(records, e =>
+      150 + (e.notes || '').length + (e.review || '').length +
+      (e.favorite_moment || '').length + (e.favorite_character || '').length + (e.song || '').length);
+    groups.forEach((g, i) => pages.push(pg('rp-notes', `
+      <h3>${contTitle('Minhas anotações', i, groups.length)}</h3>
+      ${g.map(recordHtml).join('')}`)));
+  }
   if (pages.length % 2) pages.push(pg('rp-blank', `<div class="rp-ornament rp-center" aria-hidden="true">✦</div>`));
   pages.push(pg('rp-back-inside', `
     <img class="logo-img rp-logo" alt="">

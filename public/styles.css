@@ -523,6 +523,8 @@ textarea{min-height:104px;resize:vertical}
 .rp-quotes cite{display:block;margin-top:.4rem;font-size:.82rem;font-style:normal;color:#6d5a3c}
 .rp-review,.rp-note{border-bottom:1px dotted rgba(122,94,52,.45);padding-bottom:.55rem}
 .rp-review span{color:#6d5a3c;font-size:.88rem}
+.rp-note-meta{font-size:.82rem;font-weight:700;letter-spacing:.02em;color:#6b532f;text-transform:uppercase}
+.rp-cont{font-size:.72em;font-weight:600;color:#6b532f}
 .rp-status{font-size:1.15rem;font-weight:700;text-align:center}
 .rp-progress{height:9px;border-radius:99px;background:rgba(122,94,52,.22);overflow:hidden}
 .rp-progress i{display:block;height:100%;background:linear-gradient(90deg,#a5854f,#c9a86a);border-radius:99px}
