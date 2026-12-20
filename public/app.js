@@ -274,7 +274,7 @@ async function viewHome() {
   const d = await api('/home');
   const heroCovers = d.trending.filter(b => b.cover_url).slice(0, 3);
   app.innerHTML = `<section class="hero"><div class="orbit"></div>
-    <div class="hero-text">
+    <div class="hero-text"><img class="logo-img hero-logo" alt="Logo do Biblibooks">
     <p class="badge">${icon('heart','icon icon-sm')} Biblibooks</p><h1>Seu universo literário em um só lugar.</h1>
     <p>Organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.</p>
     <div class="hero-actions">${me
@@ -287,7 +287,7 @@ async function viewHome() {
     ${d.continuing.length ? `<h2 class="section">${icon('play','icon section-ic')} Continuar lendo</h2><div class="grid">${d.continuing.map(bookCard).join('')}</div>` : ''}
     <h2 class="section">${icon('flame','icon section-ic')} Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
     <h2 class="section">${icon('sparkle','icon section-ic')} Atividades recentes da comunidade</h2>
-    ${d.activity.length ? d.activity.map(postCard).join('') : `<div class="empty">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! ${icon('heart','icon icon-sm')}</div>`}`;
+    ${d.activity.length ? d.activity.map(postCard).join('') : `<div class="empty"><img class="logo-img empty-logo" alt="">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! ${icon('heart','icon icon-sm')}</div>`}`;
   bindPosts();
   const badge = document.getElementById('unreadBadge');
   if (badge && d.unread) badge.textContent = ' ' + d.unread;
@@ -390,7 +390,7 @@ async function viewLibrary() {
       `<button class="chip ${filter === k ? 'active' : ''}" data-filter="${k}">${v} (${k === 'todas' ? library.length :
         k === 'favoritos' ? library.filter(b => b.favorite).length : library.filter(b => b.status === k).length})</button>`).join('')}</div>
     ${shown.length ? `<div class="grid">${shown.map(bookCard).join('')}</div>`
-      : `<div class="empty">Nenhum livro aqui ainda. Explore o catálogo e adicione suas leituras! ${icon('heart','icon icon-sm')}</div>`}
+      : `<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum livro aqui ainda. Explore o catálogo e adicione suas leituras! ${icon('heart','icon icon-sm')}</div>`}
     ${library.length ? `<h2 class="section">${icon('museum','icon icon-sm')} Estante 3D</h2>
       <div class="shelf-3d">${library.slice(0, 14).map(b => b.cover_url
         ? `<a href="#/livro/${b.id}"><img src="${esc(b.cover_url)}" alt="${esc(b.title)}" onerror="this.remove()"></a>` : '').join('')}</div>` : ''}
@@ -511,7 +511,7 @@ async function viewCommunity() {
       <button class="btn">Publicar ${icon('heart','icon icon-sm')}</button></form></div>`
     : '<div class="empty"><a href="#/entrar">Entre</a> para publicar, curtir e comentar.</div>'}
     <h2 class="section">${icon('newspaper','icon icon-sm')} Feed</h2>
-    ${posts.length ? posts.map(postCard).join('') : '<div class="empty">O feed está quietinho. Publique a primeira leitura!</div>'}
+    ${posts.length ? posts.map(postCard).join('') : '<div class="empty"><img class="logo-img empty-logo" alt="">O feed está quietinho. Publique a primeira leitura!</div>'}
     </div>
     <aside class="community-aside">
     <h2 class="section" style="margin-top:0">${icon('users','icon icon-sm')} Leitores do Biblibooks</h2>
@@ -543,7 +543,7 @@ async function viewClubs() {
         ${c.joined ? 'Sair do clube' : 'Entrar no clube'}</button>` : ''}
       <button class="btn small secondary" data-club-talk="${c.id}">${icon('message','icon icon-sm')} Conversa do clube</button></div>
       <div id="club-talk-${c.id}"></div></div>`).join('')}</div>`
-    : '<div class="empty">Nenhum clube ainda. Crie o primeiro!</div>'}
+    : '<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum clube ainda. Crie o primeiro!</div>'}
     ${me ? `<div class="card"><h2 style="margin-top:0">${icon('plus','icon icon-sm')} Criar clube</h2><form id="clubForm">
       <div class="field"><label>Nome*</label><input name="name" required></div>
       <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
@@ -912,7 +912,7 @@ function viewInstitutional() {
 function viewAuth() {
   const switching = location.hash.includes('trocar=1');
   const recent = recentAccounts();
-  app.innerHTML = `<section class="hero"><div class="orbit"></div><h1>Bem-vindo(a) ao Biblibooks ${icon('heart','icon icon-sm')}</h1>
+  app.innerHTML = `<section class="hero"><div class="orbit"></div><img class="logo-img auth-logo" alt="Logo do Biblibooks"><h1 style="text-align:center;max-width:none">Bem-vindo(a) ao Biblibooks ${icon('heart','icon icon-sm')}</h1>
     <p>Seu universo literário em um só lugar: biblioteca, diário de leitura, comunidade e clubes.</p></section>
     <div class="row" style="margin-top:1.2rem;align-items:flex-start">
     <div class="card"><h2 style="margin-top:0">Criar conta</h2><form id="registerForm">
