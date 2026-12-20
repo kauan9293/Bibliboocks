@@ -907,7 +907,7 @@ async function viewLibrary() {
     : filter === 'favoritos' ? 'Favoritos' : STATUS[filter];
   app.innerHTML = `<h1>${icon('shelf','icon icon-sm')} Minha Biblioteca</h1>
     <div class="lib-filters" role="group" aria-label="Filtrar livros por status">
-      <p class="lib-filters-label">${icon('bookmark','icon icon-sm')} Filtrar por status — toque em um botão para ver só os livros dele:</p>
+      <p class="lib-filters-label">${icon('bookmark','icon icon-sm')} Filtrar por status</p>
       <div class="lib-filter-btns">${filters.map(([k, v, ic]) =>
         `<button type="button" class="chip lib-filter-btn ${filter === k ? 'active' : ''}" data-filter="${k}"
           aria-pressed="${filter === k}">${icon(ic, 'icon icon-sm')} ${esc(v)}
