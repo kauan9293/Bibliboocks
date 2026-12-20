@@ -503,10 +503,6 @@ function barcodeHtml(isbn) {
 function book360Html(b) {
   const depth = Math.max(34, Math.min(72, Math.round(26 + (b.pages || 280) / 11)));
   const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
-  const infoRows = [
-    ['Editora', b.publisher], ['Ano', b.year || ''], ['Páginas', b.pages || ''],
-    ['Gênero', b.genre], ['ISBN', b.isbn], ['Classificação', b.age_rating || 'Livre']
-  ].filter(([, v]) => v !== '' && v != null);
   /* Sem cartão/página: o livro fica SOLTO, flutuando sobre a biblioteca
      desfocada atrás, só com controles discretos flutuando. */
   return `<div class="book360-overlay" id="book360Overlay" role="dialog" aria-modal="true"
@@ -544,25 +540,6 @@ function book360Html(b) {
           <div class="b360-face b360-pages" aria-hidden="true"></div>
           <div class="b360-face b360-top" aria-hidden="true"></div>
           <div class="b360-face b360-bottom" aria-hidden="true"></div>
-          <div class="b360-open-page" aria-hidden="true">
-            <h3>Sinopse</h3>
-            <p class="b360-open-synopsis">${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
-            ${meta ? `<p class="b360-open-meta">${esc(meta)}</p>` : ''}
-          </div>
-          <div class="b360-open-cover" aria-hidden="true">
-            <div class="b360-open-cover-front">
-              <span class="book3d-fallback"><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small></span>
-              ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" onerror="this.remove()">` : ''}
-            </div>
-            <div class="b360-open-cover-back">
-              <div class="b360-open-info">
-                <span class="b360-open-author">${esc(b.author)}</span>
-                <strong>${esc(b.title)}</strong>
-                <small aria-hidden="true">✦ ✦ ✦</small>
-                <dl>${infoRows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
       <div class="book360-controls">
@@ -591,7 +568,14 @@ function openBook360(b, opts = {}) {
   // que saiu da prateleira) e só se acomoda com um giro leve — sem troca de página
   let rx = opts.fromShelf && !reduced ? -12 : -8;
   let ry = opts.fromShelf && !reduced ? -10 : -24;
-  let drag = null, vel = 0, raf = null, bookScale = 1, bookX = 0, bookY = 0, opening = false, readerRevealed = false;
+  let drag = null, vel = 0, raf = null, bookScale = 1, bookX = 0, bookY = 0, opening = false;
+  /* Pré-carrega o folheio enquanto o livro gira: ao tocar, o livro aberto
+     final já nasce com as páginas certas, sem trocar de visual depois. */
+  let readerData = null, readerDataError = null;
+  const readerDataPromise = api(`/books/${b.id}/folhear`)
+    .then(d => { readerData = d; return d; })
+    .catch(err => { readerDataError = err; throw err; });
+  readerDataPromise.catch(() => {});
   const lightCache = {};
   const shadow = overlay.querySelector('.book360-shadow');
   const apply = () => {
@@ -630,101 +614,54 @@ function openBook360(b, opts = {}) {
   }
   const close = () => { if (opening) return; cancelAnimationFrame(raf); overlay.remove();
     document.removeEventListener('keydown', onKey); };
-  /* Fechar o folheio devolve o livro solto: a capa fecha e ele se acomoda
-     de volta na posição de giro, sem corte. */
+  /* Geometria atual do livro solto, para o folheio nascer exatamente
+     sobre ele e, ao fechar, pousar de volta no mesmo lugar. */
+  const looseGeometry = () => {
+    const r = book.getBoundingClientRect();
+    return { centerX: r.left + r.width / 2, centerY: r.top + r.height / 2,
+      width: book.offsetWidth || r.width, height: book.offsetHeight || r.height, rx, ry };
+  };
+  /* Fechar o folheio devolve o livro solto já fechado e alinhado: a capa
+     fecha dentro do próprio folheio, então aqui só reaparece o 360°. */
   function restoreAfterReader() {
     if (!opening) return;
-    readerRevealed = false;
+    opening = false;
     overlay.classList.remove('book360-handoff');
     stage.removeAttribute('aria-busy');
-    if (reduced) {
-      overlay.classList.remove('book360-opening', 'book360-closing-cover');
-      bookScale = 1; bookX = 0; bookY = 0; apply(); opening = false; stage.focus(); return;
-    }
-    overlay.classList.add('book360-closing-cover');
-    cancelAnimationFrame(raf);
-    const from = { rx, ry, scale: bookScale, x: bookX, y: bookY };
-    const targetRy = Math.round(ry / 360) * 360 - 24;
-    const t0 = performance.now();
-    requestAnimationFrame(() => overlay.classList.remove('book360-opening'));
-    const step = now => {
-      const p = Math.min(1, (now - t0) / 1250), e = p * p * (3 - 2 * p);
-      ry = from.ry + (targetRy - from.ry) * e;
-      rx = from.rx + (-8 - from.rx) * e;
-      bookScale = from.scale + (1 - from.scale) * e;
-      bookX = from.x * (1 - e);
-      bookY = from.y * (1 - e);
-      apply();
-      if (p < 1) raf = requestAnimationFrame(step);
-      else { opening = false; overlay.classList.remove('book360-closing-cover'); stage.focus(); }
-    };
-    raf = requestAnimationFrame(step);
+    bookScale = 1; bookX = 0; bookY = 0;
+    rx = -8; ry = Math.round(ry / 360) * 360 - 24;
+    apply(); stage.focus();
   }
-  /* Ao tocar, o PRÓPRIO livro solto abre ali mesmo: ele se ajeita de frente,
-     cresce e a capa gira abrindo, enquanto o folheio carrega por trás; a
-     troca acontece em crossfade com a capa já aberta — uma animação só. */
+  function prepareCloseGeometry() {
+    bookScale = 1; bookX = 0; bookY = 0;
+    rx = -8; ry = Math.round(ry / 360) * 360 - 24;
+    apply();
+    return looseGeometry();
+  }
+  /* Ao tocar, quem abre é o PRÓPRIO livro do folheio, já no tamanho,
+     posição, mesa e controles finais. Não existe um livro "da animação"
+     para trocar depois: a capa gira sobre as páginas reais e, ao pousar,
+     já está no jeito certo para folhear. */
   function startOpening() {
     if (opening) return;
-    if (reduced) {
-      opening = true;
-      openBookReader(b, { onClosed: () => { opening = false; stage.focus(); } });
-      return;
-    }
-    opening = true; readerRevealed = false;
+    opening = true;
     cancelAnimationFrame(raf); vel = 0;
     book.classList.remove('book360-anim');
-    overlay.classList.add('book360-opening');
     stage.setAttribute('aria-busy', 'true');
-    const started = performance.now();
-    const DURATION = 1650;
-    let readerReady = false, failed = false, animDone = false;
-    const controller = openBookReader(b, {
-      continuous: true,
-      onReady: () => { readerReady = true; maybeReveal(); },
+    openBookReader(b, {
+      fromLoose: reduced ? null : looseGeometry(),
+      data: readerData,
+      dataPromise: readerData || readerDataError ? null : readerDataPromise,
+      prepareCloseGeometry,
       onError: err => {
-        failed = true; restoreAfterReader();
+        restoreAfterReader();
         toast('Não foi possível abrir o livro agora. ' + (err.message || ''));
       },
       onCloseStart: () => restoreAfterReader()
     });
-    function maybeReveal() {
-      // troca seca no instante em que a geometria já coincide com o livro
-      // aberto do folheio: sem crossfade, sem salto de tamanho/posição
-      if (failed || readerRevealed || !readerReady || !animDone) return;
-      readerRevealed = true;
-      overlay.classList.add('book360-handoff');
-      stage.removeAttribute('aria-busy');
-      controller.reveal();
-    }
-    /* Geometria do destino: no folheio, cada página tem metade da largura
-       do livro aberto. O livro fechado encolhe/cresce até a página da
-       direita ter exatamente esse tamanho e desliza para a direita o
-       equivalente a meia página, para a lombada terminar no centro —
-       como abrir um livro de verdade sobre a mesa. */
-    const bookW = book.offsetWidth || 212;
-    const vh = innerHeight, vw = innerWidth;
-    const readerW = vw < 768
-      ? Math.min(vw * 0.90, Math.max(260, vh - 285) * 1.35)
-      : Math.min(1120, vw * 0.92, Math.max(300, vh - 270) * 1.35);
-    const targetScale = (readerW / 2) / bookW;
-    const targetX = readerW / 4;
-    const from = { rx, ry };
-    const targetRy = Math.round(ry / 360) * 360;
-    // um easing só, suave nas duas pontas (acelera e desacelera como a mão),
-    // governando giro, deslize, escala e — via classe — a capa abrindo
-    const step = now => {
-      const p = Math.min(1, (now - started) / DURATION);
-      const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-      ry = from.ry + (targetRy - from.ry) * e;
-      rx = from.rx + (16 - from.rx) * e;
-      bookScale = 1 + (targetScale - 1) * e;
-      bookX = targetX * e;
-      bookY = 10 * e;
-      apply();
-      if (p < 1 && opening && !readerRevealed) raf = requestAnimationFrame(step);
-      else { animDone = true; maybeReveal(); }
-    };
-    raf = requestAnimationFrame(step);
+    /* O folheio já foi inserido e pintado no estado inicial alinhado;
+       esconder o 360° no mesmo quadro não muda o que está na tela. */
+    overlay.classList.add('book360-handoff');
   }
   const onKey = e => {
     if (document.getElementById('readerOverlay')) return;
@@ -804,9 +741,14 @@ function readerPages(d) {
   pages.push(pg('rp-info-right rp-synopsis', `
     <h3>Sinopse</h3>
     <p class="rp-dropcap">${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
-    ${d.editions.length ? `<h4>Outras edições no catálogo</h4><ul class="rp-list">${d.editions.map(e =>
-      `<li>${esc(e.publisher || 'Editora')}${e.year ? ' · ' + e.year : ''} · ${esc(e.format || 'físico')}${e.pages ? ' · ' + e.pages + ' págs' : ''}${e.isbn ? ' · ISBN ' + esc(e.isbn) : ''}</li>`).join('')}</ul>` : ''}
     ${meta ? `<p class="rp-meta">${esc(meta)}</p>` : ''}`));
+  /* Outras edições ficam depois da primeira abertura: assim as duas
+     páginas reveladas pela capa já nascem definitivas, sem mudar quando
+     os dados completos chegam. */
+  if (d.editions.length) pages.push(pg('rp-editions', `
+    <h3>Outras edições no catálogo</h3>
+    <ul class="rp-list">${d.editions.map(e =>
+      `<li>${esc(e.publisher || 'Editora')}${e.year ? ' · ' + e.year : ''} · ${esc(e.format || 'físico')}${e.pages ? ' · ' + e.pages + ' págs' : ''}${e.isbn ? ' · ISBN ' + esc(e.isbn) : ''}</li>`).join('')}</ul>`));
   if (d.otherBooks.length) pages.push(pg('rp-author', `
     <h3>De ${esc(b.author)} no catálogo</h3>
     <ul class="rp-list rp-books">${d.otherBooks.map(o =>
@@ -904,16 +846,14 @@ function readerPages(d) {
 function openBookReader(b, opts = {}) {
   document.getElementById('readerOverlay')?.remove();
   document.body.insertAdjacentHTML('beforeend', `
-  <div class="reader-overlay${opts.continuous ? ' reader-continuous' : ''}" id="readerOverlay" role="dialog" aria-modal="true" aria-label="Folhear ${esc(b.title)}">
+  <div class="reader-overlay${opts.fromLoose ? ' reader-from-loose' : ''}" id="readerOverlay" role="dialog" aria-modal="true" aria-label="Folhear ${esc(b.title)}">
     <div class="reader-card">
       <div class="reader-head">
         <div><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
         <button type="button" class="btn small secondary" id="readerClose" aria-label="Fechar o livro">✕</button>
       </div>
       <div class="reader-stage" id="readerStage" tabindex="0"
-        aria-label="Livro aberto. Arraste ou toque nas bordas para virar as páginas.">
-        <div class="reader-loading">Abrindo o livro…</div>
-      </div>
+        aria-label="Livro aberto. Arraste ou toque nas bordas para virar as páginas."></div>
       <p class="reader-hint">Arraste a página ou toque nas bordas para folhear<span class="reader-rotate-hint"> · vire o celular para ver o livro maior</span></p>
       <div class="reader-controls">
         <button type="button" class="btn small secondary" id="readerPrev">← Página anterior</button>
@@ -929,33 +869,37 @@ function openBookReader(b, opts = {}) {
   const indicator = document.getElementById('readerIndicator');
   const prevBtn = document.getElementById('readerPrev');
   const nextBtn = document.getElementById('readerNext');
-  let pages = [], spread = 0, flipping = false, closing = false, revealed = !opts.continuous;
+  const closeBtn = document.getElementById('readerClose');
+  const backBtn = document.getElementById('readerBack');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const close = () => {
-    if (closing) return; closing = true;
-    overlay.classList.add('reader-closing');
-    opts.onCloseStart?.();
-    setTimeout(() => {
-      overlay.remove(); document.removeEventListener('keydown', onKey, true);
-      opts.onClosed?.();
-    }, reducedMotion ? 0 : 650);
-  };
-  const onKey = e => {
-    if (!revealed || closing) return;
-    if (e.key === 'Escape') { e.stopPropagation(); close(); }
-    else if (e.key === 'ArrowRight') turn(1);
-    else if (e.key === 'ArrowLeft') turn(-1);
-  };
-  document.addEventListener('keydown', onKey, true);
-  document.getElementById('readerClose').onclick = close;
-  document.getElementById('readerBack').onclick = close;
-  overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
+  const fromLoose = !reducedMotion && opts.fromLoose ? opts.fromLoose : null;
+  /* A primeira abertura só depende dos dados do próprio livro. Ela nasce
+     definitiva; quando o restante chega, só entram as páginas seguintes
+     e o total do indicador — nada do que já está aberto muda. */
+  const firstData = opts.data || { book: b, editions: [], quotes: [], reviews: [],
+    otherBooks: [], myDiary: [], myLibrary: null };
+  let pages = readerPages(firstData);
+  let spread = 0, flipping = false, closing = false;
+  let openingLive = !!fromLoose, closingLive = false, dataReady = !!opts.data, cancelled = false;
   const totalSpreads = () => Math.ceil(pages.length / 2);
   const pageHtml = i => pages[i] != null
     ? pages[i] + `<span class="reader-pagenum">${i + 1}</span>` : '';
-  function render(leafFront, leafBack, dir, opening) {
+  const updateIndicator = () => {
     const left = spread * 2, right = left + 1;
-    stage.innerHTML = `<div class="reader-book${opening ? ' reader-opening' : ''}" id="readerBook">
+    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}`;
+  };
+  const setControls = () => {
+    const busy = openingLive || closingLive || closing;
+    prevBtn.disabled = busy || spread <= 0;
+    nextBtn.disabled = busy || spread >= totalSpreads() - 1;
+    closeBtn.disabled = busy;
+    backBtn.disabled = busy;
+    overlay.setAttribute('aria-busy', busy ? 'true' : 'false');
+  };
+  function render(leafFront, leafBack, dir) {
+    const left = spread * 2, right = left + 1;
+    const coverLeft = dir < 0 && leafBack != null ? left - 2 : left;
+    stage.innerHTML = `<div class="reader-book" id="readerBook">
       <div class="reader-floor-shadow" aria-hidden="true"></div>
       <div class="reader-cover" aria-hidden="true"></div>
       <div class="reader-block reader-block-left" aria-hidden="true"></div>
@@ -963,30 +907,28 @@ function openBookReader(b, opts = {}) {
       <div class="reader-bottom-block reader-bottom-left" aria-hidden="true"></div>
       <div class="reader-bottom-block reader-bottom-right" aria-hidden="true"></div>
       <div class="reader-gutter" aria-hidden="true"></div>
-      <div class="reader-page reader-left">${pageHtml(dir < 0 && leafBack != null ? left - 2 : left)}</div>
+      <div class="reader-page reader-left">${pageHtml(left)}</div>
       <div class="reader-page reader-right">${pageHtml(dir > 0 && leafFront != null ? right + 2 : right)}</div>
       ${leafFront != null ? `<div class="reader-leaf" id="readerLeaf">
         <div class="reader-leaf-face reader-leaf-front">${pageHtml(leafFront)}</div>
         <div class="reader-leaf-face reader-leaf-back">${pageHtml(leafBack)}</div></div>` : ''}
-      ${opening ? `<div class="reader-open-cover" aria-hidden="true">
+      <div class="reader-open-cover" id="readerOpenCover" aria-hidden="true">
         <div class="reader-open-face reader-open-front">
           ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" onerror="this.remove()">` : ''}
-          <div class="reader-open-title"><strong>${esc(b.title)}</strong><span>${esc(b.author)}</span></div>
         </div>
-        <div class="reader-open-face reader-open-back"></div>
-      </div>` : ''}
+        <div class="reader-open-face reader-open-back reader-page reader-left">${pageHtml(coverLeft)}</div>
+      </div>
       <div class="reader-spine-shadow" aria-hidden="true"></div>
       <button type="button" class="reader-edge reader-edge-left" id="readerEdgePrev" aria-label="Página anterior"></button>
       <button type="button" class="reader-edge reader-edge-right" id="readerEdgeNext" aria-label="Próxima página"></button>
     </div>`;
-    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}`;
-    prevBtn.disabled = spread <= 0; nextBtn.disabled = spread >= totalSpreads() - 1;
+    updateIndicator(); setControls();
     document.getElementById('readerEdgePrev').onclick = () => turn(-1);
     document.getElementById('readerEdgeNext').onclick = () => turn(1);
     bindDrag();
   }
   function turn(dir) {
-    if (flipping || !pages.length) return;
+    if (flipping || openingLive || closingLive || closing || !pages.length) return;
     const target = spread + dir;
     if (target < 0 || target >= totalSpreads()) return;
     flipping = true;
@@ -999,8 +941,7 @@ function openBookReader(b, opts = {}) {
       leaf.classList.add(dir > 0 ? 'turn-next' : 'go');
     }));
     // virada lenta (~1,05s) para dar tempo de ver a folha passando
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    setTimeout(() => { spread = target; flipping = false; render(); }, reduced ? 0 : 1080);
+    setTimeout(() => { spread = target; flipping = false; render(); }, reducedMotion ? 0 : 1080);
   }
   function bindDrag() {
     const book = document.getElementById('readerBook');
@@ -1017,40 +958,125 @@ function openBookReader(b, opts = {}) {
     });
     book.addEventListener('pointercancel', () => { drag = null; });
   }
+  /* Um único livro do começo ao fim: a capa gira sobre as páginas reais,
+     já com mesa, tamanho, posição e controles finais. O recorte do palco
+     acompanha a borda da capa, escondendo só o lado ainda fechado; ao
+     pousar, recorte e capa saem no mesmo quadro em que a página esquerda
+     idêntica aparece — sem troca de visual depois de abrir. */
+  function animateCover(opening, loose, done) {
+    const bookEl = document.getElementById('readerBook');
+    const cover = document.getElementById('readerOpenCover');
+    if (!bookEl || !cover || !loose) { done?.(); return; }
+    const W = bookEl.offsetWidth, H = bookEl.offsetHeight;
+    const rect = bookEl.getBoundingClientRect();
+    const finalCenterX = rect.left + rect.width / 2;
+    const finalCenterY = rect.top + rect.height / 2;
+    const startScale = loose.width / (W / 2);
+    const startX = loose.centerX - (finalCenterX + (W / 4) * startScale);
+    const startY = loose.centerY - finalCenterY;
+    const targetRy = Math.round(loose.ry / 360) * 360;
+    const DURATION = opening ? 1650 : 1250;
+    const started = performance.now();
+    const startVW = innerWidth, startVH = innerHeight;
+    bookEl.classList.add('cover-live');
+    const ease = p => p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    const frame = now => {
+      if (cancelled) return;
+      const resized = innerWidth !== startVW || innerHeight !== startVH;
+      const raw = resized ? 1 : Math.min(1, (now - started) / DURATION);
+      const p = opening ? ease(raw) : 1 - ease(raw); // 0 fechado → 1 aberto
+      const angle = -180 * p;
+      const scale = startScale + (1 - startScale) * p;
+      const tx = startX * (1 - p), ty = startY * (1 - p);
+      const rx = loose.rx + (16 - loose.rx) * p;
+      const ry = loose.ry + (targetRy - loose.ry) * p;
+      bookEl.style.transform =
+        `translate(${tx.toFixed(1)}px,${ty.toFixed(1)}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+      cover.style.transform = `rotateY(${angle.toFixed(2)}deg)`;
+      const stageRect = stage.getBoundingClientRect();
+      const spineX = finalCenterX + tx;
+      const edgeX = spineX + (W / 2) * scale *
+        Math.cos(angle * Math.PI / 180) * Math.cos(ry * Math.PI / 180);
+      const reveal = 110 * Math.max(0, Math.min(1, (Math.abs(angle) - 142) / 38));
+      const clipX = Math.max(0, Math.min(spineX, edgeX) - reveal - stageRect.left);
+      stage.style.clipPath = `inset(-180px -180px -180px ${clipX.toFixed(1)}px)`;
+      if (raw < 1) { requestAnimationFrame(frame); return; }
+      /* Estado final exato do folheio: sem transform inline, sem recorte
+         e sem a capa sobre a página esquerda idêntica. */
+      bookEl.style.transform = '';
+      cover.style.transform = '';
+      stage.style.clipPath = '';
+      bookEl.classList.remove('cover-live');
+      done?.();
+    };
+    /* Primeiro quadro já alinhado ao livro solto, antes de qualquer pintura. */
+    frame(started);
+    requestAnimationFrame(frame);
+  }
+  function finishClose() {
+    document.removeEventListener('keydown', onKey, true);
+    opts.onCloseStart?.();
+    overlay.remove();
+    opts.onClosed?.();
+  }
+  const close = () => {
+    if (closing || openingLive || closingLive || flipping) return;
+    closing = true; setControls();
+    if (!fromLoose) {
+      overlay.classList.add('reader-closing');
+      setTimeout(finishClose, reducedMotion ? 0 : 300);
+      return;
+    }
+    closingLive = true; setControls();
+    render();
+    const loose = opts.prepareCloseGeometry?.() || fromLoose;
+    animateCover(false, loose, () => {
+      closingLive = false;
+      finishClose();
+    });
+  };
+  const onKey = e => {
+    if (closing || openingLive || closingLive) return;
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowRight') turn(1);
+    else if (e.key === 'ArrowLeft') turn(-1);
+  };
+  document.addEventListener('keydown', onKey, true);
+  closeBtn.onclick = close;
+  backBtn.onclick = close;
+  overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
   prevBtn.onclick = () => turn(-1);
   nextBtn.onclick = () => turn(1);
-  (async () => {
-    try {
-      const data = await api(`/books/${b.id}/folhear`);
-      if (!document.getElementById('readerOverlay') || closing) return;
-      pages = readerPages(data);
-      render(null, null, 0, true);
-      if (opts.continuous) {
-        // a capa já abriu no livro solto: aqui só as páginas se acomodam
-        document.getElementById('readerBook')?.classList.add('reader-from-tap');
-      } else {
-        setTimeout(() => document.querySelector('.reader-open-cover')?.remove(), 1850);
-        stage.focus();
-      }
-      opts.onReady?.();
-    } catch (err) {
-      if (opts.continuous && !revealed) {
-        overlay.remove(); document.removeEventListener('keydown', onKey, true);
-        opts.onError?.(err);
-        return;
-      }
-      stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
+  render();
+  if (fromLoose) {
+    animateCover(true, fromLoose, () => {
+      openingLive = false; setControls(); stage.focus();
+    });
+  } else {
+    openingLive = false; setControls(); stage.focus();
+  }
+  const dataPromise = opts.data ? Promise.resolve(opts.data)
+    : (opts.dataPromise || api(`/books/${b.id}/folhear`));
+  dataPromise.then(data => {
+    if (!document.getElementById('readerOverlay') || closing) return;
+    dataReady = true;
+    pages = readerPages(data);
+    /* Não re-renderiza a abertura: a primeira página já é a definitiva.
+       Só o total de folhas e os botões passam a refletir o livro inteiro. */
+    updateIndicator(); setControls();
+    opts.onReady?.();
+  }).catch(err => {
+    if (!document.getElementById('readerOverlay') || closing) return;
+    if (opts.onError) {
+      cancelled = true;
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      opts.onError(err);
+      return;
     }
-  })();
-  return {
-    reveal() {
-      if (revealed) return; revealed = true;
-      overlay.classList.add('reader-reveal');
-      stage.focus();
-      setTimeout(() => document.querySelector('.reader-open-cover')?.remove(), 1850);
-    },
-    close
-  };
+    stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
+  });
+  return { close };
 }
 
 /* Ao selecionar na estante, o livro SAI da prateleira animado: desliza para

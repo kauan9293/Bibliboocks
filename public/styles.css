@@ -1606,3 +1606,32 @@ button.user-chip{font:inherit;cursor:pointer}
 @media(prefers-reduced-motion:reduce){
   .b360-open-cover{transition:none}
 }
+
+/* ---------- v33: abrir já no visual final, sem transição depois ----------
+   Antes existiam dois livros: um falso durante a abertura e o do folheio
+   revelado no fim, com tamanho/posição/páginas/controles diferentes.
+   Agora a capa gira sobre as páginas reais do folheio, já com a mesma
+   mesa, tamanho, posição e controles do estado final. Ao pousar, capa e
+   recorte saem no mesmo quadro em que a página esquerda idêntica fica. */
+/* mesma mesa do começo ao fim, sem luz extra surgindo no folheio */
+.book360-stage::before,.book360-stage::after{display:none}
+.reader-stage{background:none}
+/* controles finais presentes desde o início da abertura */
+.reader-from-loose .reader-head,.reader-from-loose .reader-hint,
+.reader-from-loose .reader-controls,.reader-from-loose .reader-actions{
+  opacity:1;transform:none;transition:none}
+.reader-book{will-change:transform}
+/* capa exatamente sobre a página direita; verso exatamente a esquerda */
+.reader-open-cover{top:0;bottom:0;left:50%;width:50%;z-index:9;
+  transform-origin:left center;transform-style:preserve-3d;pointer-events:none;
+  opacity:0;animation:none;will-change:transform}
+.reader-book.cover-live .reader-open-cover{opacity:1}
+.reader-book.cover-live > .reader-left{visibility:hidden}
+.reader-open-cover .reader-open-front{border-radius:4px 9px 9px 4px;
+  box-shadow:inset 10px 0 18px rgba(0,0,0,.48),inset 2px 0 3px rgba(255,255,255,.32),
+    inset 0 0 0 1px rgba(255,255,255,.14)}
+.reader-open-cover .reader-open-back{left:0;width:100%;overflow:hidden;
+  transform:rotateY(180deg)}
+@media(prefers-reduced-motion:reduce){
+  .reader-open-cover{display:none}
+}
