@@ -670,9 +670,13 @@ async function openBookReader(b) {
   function render(leafFront, leafBack, dir, opening) {
     const left = spread * 2, right = left + 1;
     stage.innerHTML = `<div class="reader-book${opening ? ' reader-opening' : ''}" id="readerBook">
+      <div class="reader-floor-shadow" aria-hidden="true"></div>
       <div class="reader-cover" aria-hidden="true"></div>
       <div class="reader-block reader-block-left" aria-hidden="true"></div>
       <div class="reader-block reader-block-right" aria-hidden="true"></div>
+      <div class="reader-bottom-block reader-bottom-left" aria-hidden="true"></div>
+      <div class="reader-bottom-block reader-bottom-right" aria-hidden="true"></div>
+      <div class="reader-gutter" aria-hidden="true"></div>
       <div class="reader-page reader-left">${pageHtml(dir < 0 && leafBack != null ? left - 2 : left)}</div>
       <div class="reader-page reader-right">${pageHtml(dir > 0 && leafFront != null ? right + 2 : right)}</div>
       ${leafFront != null ? `<div class="reader-leaf" id="readerLeaf">

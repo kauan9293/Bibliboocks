@@ -859,3 +859,105 @@ button.user-chip{font:inherit;cursor:pointer}
 .empty-logo{width:64px;height:64px;display:block;margin:0 auto .7rem;opacity:.95}
 .sidebar-card .logo-img{width:64px;height:64px;margin-bottom:.6rem}
 @media (max-width:767px){.sidebar .logo .logo-img{width:46px;height:46px}}
+
+/* ---------- folheio realista: livro aberto igual à referência ---------- */
+/* vista de frente/cima, páginas creme curvando para a dobra, bloco de folhas visível */
+.reader-stage{perspective:1800px;perspective-origin:50% 30%}
+.reader-book{width:min(1120px,94vw);height:min(680px,calc(100dvh - 235px));min-height:360px;
+  transform:rotateX(10deg);filter:none}
+.reader-book.reader-opening{animation-name:readerBookInReal}
+@keyframes readerBookInReal{from{transform:rotateX(20deg) scale(.94);opacity:.35}
+  to{transform:rotateX(10deg) scale(1);opacity:1}}
+/* sombra suave e larga embaixo, como na foto */
+.reader-floor-shadow{position:absolute;left:4%;right:4%;bottom:-58px;height:84px;z-index:-2;
+  background:radial-gradient(50% 50% at 50% 50%,rgba(0,0,0,.62),rgba(0,0,0,.28) 55%,transparent 75%);
+  filter:blur(14px);border-radius:50%}
+/* capa dura discreta, só um pouco maior que as páginas, mais visível embaixo */
+.reader-cover{inset:6px -14px -26px;border-radius:10px 16px 20px 10px/26px 30px 34px 26px;
+  background:
+    linear-gradient(90deg,rgba(255,255,255,.12),transparent 5%,transparent 45%,rgba(0,0,0,.8) 50%,transparent 55%,transparent 95%,rgba(255,255,255,.12)),
+    linear-gradient(180deg,var(--navy-700),var(--navy-900) 55%,var(--navy-950));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),inset 0 -18px 30px rgba(0,0,0,.65),0 26px 44px rgba(0,0,0,.5)}
+/* bloco de páginas nas laterais: folhas empilhadas com linhas finas */
+.reader-block{top:26px;bottom:-18px;width:34px;z-index:0;
+  background:
+    linear-gradient(180deg,rgba(255,252,240,.9),rgba(214,192,150,.55) 70%,rgba(146,118,76,.75)),
+    repeating-linear-gradient(0deg,#f4ead2 0 2px,#cbb489 2px 3px,#e9dcbc 3px 5px);
+  box-shadow:inset 0 -14px 18px rgba(101,76,40,.45),0 10px 18px rgba(0,0,0,.35)}
+.reader-block-left{left:-26px;border-radius:16px 3px 6px 18px/44px 6px 10px 30px;
+  transform:skewY(1.2deg);transform-origin:bottom right}
+.reader-block-right{right:-26px;border-radius:3px 16px 18px 6px/6px 44px 30px 10px;
+  transform:skewY(-1.2deg);transform-origin:bottom left}
+/* bloco de páginas embaixo: a pilha de folhas da base, bem visível */
+.reader-bottom-block{position:absolute;bottom:-22px;height:30px;width:calc(50% - 6px);z-index:0;
+  background:
+    linear-gradient(180deg,rgba(255,250,232,.95),rgba(203,178,132,.5) 45%,rgba(120,94,56,.8)),
+    repeating-linear-gradient(0deg,#f6ecd4 0 2px,#c3a97c 2px 3px,#ead9b4 3px 5px);
+  box-shadow:inset 0 -10px 14px rgba(101,76,40,.5)}
+.reader-bottom-left{left:-12px;border-radius:4px 2px 26px 18px/4px 2px 18px 14px;
+  transform:rotate(-.7deg);transform-origin:right top}
+.reader-bottom-right{right:-12px;border-radius:2px 4px 18px 26px/2px 4px 14px 18px;
+  transform:rotate(.7deg);transform-origin:left top}
+/* costura/lombada aparecendo no centro da base */
+.reader-gutter{position:absolute;left:50%;bottom:-30px;width:74px;height:22px;z-index:1;
+  transform:translateX(-50%);
+  background:radial-gradient(50% 100% at 50% 0%,#3a2c1c,#17100a 75%);
+  border-radius:0 0 40px 40px/0 0 20px 20px;box-shadow:inset 0 3px 5px rgba(255,240,210,.35)}
+/* páginas creme com curvatura: topo arqueado, descendo para a dobra central */
+.reader-page,.reader-leaf-face{color:#3a2f20;
+  background:
+    radial-gradient(115% 80% at 50% -6%,rgba(255,255,255,.92),transparent 52%),
+    radial-gradient(90% 70% at 50% 112%,rgba(178,144,92,.34),transparent 60%),
+    repeating-linear-gradient(0deg,rgba(140,110,64,.03) 0 2px,transparent 2px 5px),
+    linear-gradient(180deg,#fffaf0,#fbf2dc 58%,#f3e5c6)}
+.reader-left{border-radius:26px 4px 30px 14px/58px 8px 34px 18px;
+  background:
+    linear-gradient(90deg,rgba(255,255,255,.75),transparent 14%,transparent 58%,rgba(160,128,78,.2) 86%,rgba(96,72,38,.5) 99%),
+    radial-gradient(120% 85% at 34% -4%,rgba(255,255,255,.95),transparent 55%),
+    radial-gradient(80% 60% at 88% 108%,rgba(150,116,70,.38),transparent 62%),
+    linear-gradient(180deg,#fffaf0,#fbf2dc 58%,#f1e2bf);
+  box-shadow:inset -56px 0 52px -30px rgba(96,72,38,.68),inset 14px 0 22px -12px rgba(255,255,255,.95),
+    inset 0 -26px 30px -18px rgba(150,116,70,.55),inset 0 18px 24px -16px rgba(255,255,255,.9)}
+.reader-right{border-radius:4px 26px 14px 30px/8px 58px 18px 34px;
+  background:
+    linear-gradient(-90deg,rgba(255,255,255,.75),transparent 14%,transparent 58%,rgba(160,128,78,.2) 86%,rgba(96,72,38,.5) 99%),
+    radial-gradient(120% 85% at 66% -4%,rgba(255,255,255,.95),transparent 55%),
+    radial-gradient(80% 60% at 12% 108%,rgba(150,116,70,.38),transparent 62%),
+    linear-gradient(180deg,#fffaf0,#fbf2dc 58%,#f1e2bf);
+  box-shadow:inset 56px 0 52px -30px rgba(96,72,38,.68),inset -14px 0 22px -12px rgba(255,255,255,.95),
+    inset 0 -26px 30px -18px rgba(150,116,70,.55),inset 0 18px 24px -16px rgba(255,255,255,.9)}
+/* brilho de curvatura sobre cada página, sem cobrir o texto */
+.reader-page::before,.reader-leaf-face::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none}
+.reader-left::before,.reader-leaf-back::before{
+  background:linear-gradient(90deg,transparent 30%,rgba(255,255,255,.34) 62%,transparent 82%,rgba(96,72,38,.22))}
+.reader-right::before,.reader-leaf-front::before{
+  background:linear-gradient(-90deg,transparent 30%,rgba(255,255,255,.34) 62%,transparent 82%,rgba(96,72,38,.22))}
+.reader-page-inner{position:relative;z-index:1;padding:3rem 3.4rem 3.1rem 2.7rem}
+.reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:3rem 2.7rem 3.1rem 3.4rem}
+/* dobra central profunda */
+.reader-spine-shadow{top:2px;bottom:-14px;width:104px;z-index:6;
+  background:linear-gradient(90deg,transparent,rgba(120,92,52,.18) 30%,rgba(84,62,32,.46) 43%,
+    rgba(46,34,18,.78) 49.4%,rgba(255,250,235,.4) 50%,rgba(46,34,18,.78) 50.6%,
+    rgba(84,62,32,.46) 57%,rgba(120,92,52,.18) 70%,transparent)}
+.reader-leaf-front{border-radius:4px 26px 14px 30px/8px 58px 18px 34px;
+  box-shadow:inset 56px 0 52px -30px rgba(96,72,38,.68),inset 0 -26px 30px -18px rgba(150,116,70,.55)}
+.reader-leaf-back{border-radius:26px 4px 30px 14px/58px 8px 34px 18px;
+  box-shadow:inset -56px 0 52px -30px rgba(96,72,38,.68),inset 0 -26px 30px -18px rgba(150,116,70,.55)}
+@media(max-width:767px){
+  .reader-book{width:92vw;height:min(600px,calc(100dvh - 225px));min-height:330px}
+  .reader-cover{inset:4px -9px -20px}
+  .reader-block{width:20px;top:20px;bottom:-14px}
+  .reader-block-left{left:-15px}.reader-block-right{right:-15px}
+  .reader-bottom-block{bottom:-17px;height:23px}
+  .reader-bottom-left{left:-7px}.reader-bottom-right{right:-7px}
+  .reader-gutter{bottom:-23px;width:54px;height:17px}
+  .reader-floor-shadow{bottom:-44px;height:62px}
+  .reader-left,.reader-leaf-back{border-radius:16px 3px 20px 10px/38px 6px 24px 14px}
+  .reader-right,.reader-leaf-front{border-radius:3px 16px 10px 20px/6px 38px 14px 24px}
+  .reader-page-inner{padding:1.7rem 1.15rem 2.1rem .85rem}
+  .reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:1.7rem .85rem 2.1rem 1.15rem}
+  .reader-spine-shadow{width:64px}
+}
+@media(prefers-reduced-motion:reduce){
+  .reader-book.reader-opening{animation:none}
+}
