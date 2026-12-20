@@ -1968,13 +1968,14 @@ async function viewCompanion(){if(!me)return viewAuth();
    const q=norm(document.getElementById('bibloSearch').value),cat=document.getElementById('bibloCategory').value,
      org=document.getElementById('bibloOrigin').value,rar=document.getElementById('bibloRarity').value,
      st=document.getElementById('bibloStatus').value,sort=document.getElementById('bibloSort').value;
-   let list=catalog.filter(c=>(!q||norm([c.name,c.species,c.official_owner,c.category,c.origin,c.rarity].join(' ')).includes(q))
+   const shownAbove=new Set([yumi?.id,active?.id].filter(Boolean));
+   let list=catalog.filter(c=>!shownAbove.has(c.id)&&(!q||norm([c.name,c.species,c.official_owner,c.category,c.origin,c.rarity].join(' ')).includes(q))
      &&(!cat||c.category===cat)&&(!org||c.origin===org)&&(!rar||c.rarity===rar)
      &&(!st||(st==='owned')===ownedById.has(c.id)));
    if(sort==='name')list=[...list].sort((a,b)=>(a.name||a.species).localeCompare(b.name||b.species,'pt-BR'));
    if(sort==='rarity')list=[...list].sort((a,b)=>rarityRank[b.rarity]-rarityRank[a.rarity]||a.id-b.id);
-   count.textContent=`${list.length} de ${catalog.length} Biblos com foto`;
-   grid.innerHTML=list.map(card).join('')||'<div class="empty">Nenhum Biblo encontrado com esses filtros.</div>';
+   count.textContent=`${list.length} Biblos no catálogo abaixo — a Yumi e seu companheiro ativo já aparecem acima, sem repetir a foto.`;
+   grid.innerHTML=list.map(card).join('')||'<div class="empty">Nenhum outro Biblo com esses filtros — confira o destaque e o companheiro ativo acima.</div>';
    bindActions(grid);
  }
  async function rename(id,current=''){
@@ -1987,34 +1988,21 @@ async function viewCompanion(){if(!me)return viewAuth();
    document.getElementById('biblo3dOverlay')?.remove();
    const owned=ownedById.get(c.id);
    const name=owned?displayName(c):(c.name||c.species);
-   document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 3D">
-     <div class="biblo3d-top"><div class="biblo3d-title"><strong>${esc(name)}</strong><span>${esc(c.species)} · ${esc(c.origin)}</span></div>
-     <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button></div>
-     <div class="biblo3d-stage" id="biblo3dStage" tabindex="0" aria-label="Arraste para girar ${esc(name)}">
+   document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 360 graus">
+     <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button>
+     <div class="biblo3d-stage" id="biblo3dStage" tabindex="0" aria-label="Arraste para girar ${esc(name)} em 360 graus">
+       <div class="biblo3d-ring biblo3d-ring-${rarityClass(c.rarity)}" aria-hidden="true"></div>
        <div class="biblo3d-shadow" aria-hidden="true"></div>
-       <div class="biblo3d biblo3d-${rarityClass(c.rarity)}" id="biblo3dCard">
-         <div class="biblo3d-face biblo3d-front">
-           <img class="biblo3d-photo" src="${esc(c.photo_url)}" alt="Foto de ${esc(name)} (${esc(c.species)})" draggable="false">
-           <div class="biblo3d-shine" aria-hidden="true"></div>
-           <div class="biblo3d-plate"><strong>${esc(name)}</strong><span>${esc(c.species)}</span></div>
-           <span class="badge biblo3d-rarity biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
-         </div>
-         <div class="biblo3d-face biblo3d-back">
-           <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
-           <h3>${esc(name)}</h3><p>${esc(c.species)}</p>
-           <p class="small">${esc(c.category)}<br>${esc(c.origin)}</p>
-           ${c.official_owner?`<p class="small">Registro oficial · dono: <strong>${esc(c.official_owner)}</strong></p>`:''}
-           <p class="small">${esc(c.description||'')}</p>
-           <div class="biblo3d-shine" aria-hidden="true"></div>
-         </div>
-         <div class="biblo3d-edge biblo3d-edge-l" aria-hidden="true"></div>
-         <div class="biblo3d-edge biblo3d-edge-r" aria-hidden="true"></div>
-         <div class="biblo3d-edge biblo3d-edge-t" aria-hidden="true"></div>
-         <div class="biblo3d-edge biblo3d-edge-b" aria-hidden="true"></div>
+       <div class="biblo3d-mascot" id="biblo3dMascot">
+         <img class="biblo3d-layer biblo3d-main" src="${esc(c.photo_url)}" alt="${esc(name)}, ${esc(c.species)}" draggable="false">
+         <div class="biblo3d-glow" aria-hidden="true"></div>
        </div>
      </div>
-     <div class="biblo3d-controls">
-       <p class="biblo3d-hint">Arraste para girar · vire para ver as informações</p>
+     <div class="biblo3d-info">
+       <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
+       <strong>${esc(name)}</strong>
+       <span>${esc(c.species)} · ${esc(c.origin)}${c.official_owner?' · dono: '+esc(c.official_owner):''}</span>
+       <p class="biblo3d-hint">Arraste para girar o mascote em 360°</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
@@ -2023,34 +2011,39 @@ async function viewCompanion(){if(!me)return viewAuth();
        </div>
      </div></div>`);
    const overlay=document.getElementById('biblo3dOverlay'),stage=document.getElementById('biblo3dStage'),
-     cardEl=document.getElementById('biblo3dCard'),shadow=overlay.querySelector('.biblo3d-shadow');
+     mascot=document.getElementById('biblo3dMascot'),shadow=overlay.querySelector('.biblo3d-shadow'),
+     ring=overlay.querySelector('.biblo3d-ring');
    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-   let ry=-18,rx=6,drag=null,raf=0,vel=0;
-   const apply=()=>{cardEl.style.transform=`rotateX(${rx}deg) rotateY(${ry}deg)`;
-     const t=Math.abs(Math.sin(ry*Math.PI/180));
-     shadow.style.transform=`translateX(calc(-50% + ${Math.sin(ry*Math.PI/180)*26}px)) scaleX(${1-t*.55})`;
-     shadow.style.opacity=String(.95-t*.45);
-     cardEl.style.setProperty('--shine',`${50+Math.sin(ry*Math.PI/180)*55}%`);
-     cardEl.style.setProperty('--light',String(.82+Math.abs(Math.cos(ry*Math.PI/180))*.3));};
+   let ry=0,rx=0,drag=null,raf=0,vel=0;
+   const apply=()=>{
+     const rad=ry*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad),side=Math.abs(sin);
+     const flip=cos<0?-1:1, squeeze=Math.max(.16,Math.abs(cos));
+     mascot.style.transform=`translateY(${Math.sin(rad*2)*6}px) rotateX(${rx}deg) scaleX(${flip*squeeze}) scale(${1+side*.04})`;
+     mascot.style.setProperty('--depth-x',`${(-sin*16).toFixed(1)}px`);
+     mascot.style.setProperty('--mascot-light',String(.78+Math.abs(cos)*.34));
+     mascot.style.setProperty('--glow-x',`${50+sin*42}%`);
+     shadow.style.transform=`translateX(calc(-50% + ${sin*34}px)) scaleX(${1-side*.48})`;
+     shadow.style.opacity=String(.9-side*.4);
+     ring.style.transform=`translateX(-50%) rotateX(72deg) scale(${1+side*.05})`;
+   };
    apply();
-   requestAnimationFrame(()=>{if(!reduced){cardEl.classList.add('biblo3d-anim');ry=14;rx=4;apply();
-     setTimeout(()=>{ry=-10;apply();setTimeout(()=>cardEl.classList.remove('biblo3d-anim'),700);},650);}});
+   if(!reduced){mascot.classList.add('biblo3d-anim');ry=32;apply();
+     setTimeout(()=>{ry=0;apply();setTimeout(()=>mascot.classList.remove('biblo3d-anim'),650);},600);}
    const close=()=>{cancelAnimationFrame(raf);overlay.remove();};
    document.getElementById('biblo3dClose').onclick=close;
    document.getElementById('biblo3dBack').onclick=close;
    overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
    const act=document.getElementById('biblo3dActivate');
    if(act)act.onclick=async()=>{try{await api(`/companions/${c.id}/activate`,{method:'POST',body:{}});close();render();}catch(err){toast(err.message);}};
-   stage.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,ry,rx,moved:0};vel=0;cancelAnimationFrame(raf);
-     cardEl.classList.remove('biblo3d-anim');stage.setPointerCapture(e.pointerId);});
+   stage.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,ry,rx};vel=0;cancelAnimationFrame(raf);
+     mascot.classList.remove('biblo3d-anim');stage.setPointerCapture(e.pointerId);});
    stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-     drag.moved=Math.max(drag.moved,Math.abs(dx)+Math.abs(dy));vel=dx*.45;
-     ry=drag.ry+dx*.45;rx=Math.max(-28,Math.min(28,drag.rx-dy*.25));apply();});
-   const endDrag=()=>{if(!drag)return;drag=null;if(reduced||Math.abs(vel)<.4)return;
-     const spin=()=>{ry+=vel;vel*=.94;apply();if(Math.abs(vel)>.25)raf=requestAnimationFrame(spin);};raf=requestAnimationFrame(spin);};
+     vel=dx*.55;ry=drag.ry+dx*.55;rx=Math.max(-16,Math.min(16,drag.rx-dy*.18));apply();});
+   const endDrag=()=>{if(!drag)return;drag=null;if(reduced||Math.abs(vel)<.5)return;
+     const spin=()=>{ry+=vel;vel*=.94;apply();if(Math.abs(vel)>.3)raf=requestAnimationFrame(spin);};raf=requestAnimationFrame(spin);};
    stage.addEventListener('pointerup',endDrag);stage.addEventListener('pointercancel',endDrag);
    stage.addEventListener('keydown',e=>{if(e.key==='Escape')close();
-     if(e.key==='ArrowLeft'){ry-=24;apply();}if(e.key==='ArrowRight'){ry+=24;apply();}});
+     if(e.key==='ArrowLeft'){ry-=30;apply();}if(e.key==='ArrowRight'){ry+=30;apply();}});
    stage.focus({preventScroll:true});
  }
  function bindActions(root){
