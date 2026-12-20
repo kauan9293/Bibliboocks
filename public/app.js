@@ -113,7 +113,8 @@ const companionIcon = (c, cls = 'icon companion-ic') => icon(COMPANION_ICONS[c?.
 const APPEARANCE_KEY = 'biblibooks-appearance';
 const THEME_COLORS = [
   ['azul','Azul Biblibooks','#0284c7'],['roxo','Roxo','#7c3aed'],['verde','Verde','#059669'],
-  ['rosa','Rosa','#db2777'],['ambar','Âmbar','#d97706'],['grafite','Grafite','#64748b']];
+  ['rosa','Rosa','#db2777'],['ambar','Âmbar','#d97706'],['grafite','Grafite','#64748b'],
+  ['salvia','Verde Sálvia','#c9e2c2']];
 const DEFAULT_APPEARANCE = { theme:'auto', color:'azul', font:'padrao', density:'confortavel' };
 let appearance = { ...DEFAULT_APPEARANCE };
 try { appearance = { ...DEFAULT_APPEARANCE, ...JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') }; } catch {}
