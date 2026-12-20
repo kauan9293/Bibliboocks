@@ -115,7 +115,7 @@ const THEME_COLORS = [
   ['azul','Azul Biblibooks','#0284c7'],['roxo','Roxo','#7c3aed'],['verde','Verde','#059669'],
   ['rosa','Rosa','#db2777'],['ambar','Âmbar','#d97706'],['grafite','Grafite','#64748b'],
   ['salvia','Verde Sálvia','#c9e2c2']];
-const DEFAULT_APPEARANCE = { theme:'auto', color:'azul', font:'padrao', density:'confortavel' };
+const DEFAULT_APPEARANCE = { theme:'dark', color:'azul', font:'padrao', density:'confortavel' };
 let appearance = { ...DEFAULT_APPEARANCE };
 try { appearance = { ...DEFAULT_APPEARANCE, ...JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') }; } catch {}
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
