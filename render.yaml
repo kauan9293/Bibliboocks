@@ -3,10 +3,15 @@ services:
     name: biblibooks
     runtime: node
     plan: free
-    buildCommand: echo "sem build — Node puro"
+    buildCommand: npm install --omit=dev
     startCommand: node server.js
     envVars:
       - key: NODE_VERSION
         value: "24"
+      # Banco permanente gratuito (Supabase/Neon): cole a connection string
+      # no painel do Render em Environment > DATABASE_URL. Sem ela, o site
+      # usa SQLite temporário (dados podem zerar em reinícios).
+      - key: DATABASE_URL
+        sync: false
       - key: DATABASE_PATH
         value: /tmp/biblibooks.db

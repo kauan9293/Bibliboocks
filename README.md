@@ -8,7 +8,8 @@ e e-books gratuitos, conquistas, perfis de autores/editoras e painel administrat
 
 ## Tecnologia
 
-- **Node.js puro** (sem dependências, sem build) + **SQLite** embutido (`node:sqlite`)
+- **Node.js** + **Postgres permanente** (Supabase/Neon gratuitos, via `DATABASE_URL`)
+  ou **SQLite** embutido (`node:sqlite`) para rodar local sem configurar nada
 - Frontend em HTML/CSS/JS servido pelo próprio servidor, responsivo e em português
 - Senhas com hash scrypt, sessão por cookie `httpOnly`
 
@@ -30,7 +31,8 @@ Variáveis de ambiente (veja `.env.example`):
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `PORT` | `3000` | Porta do servidor |
-| `DATABASE_PATH` | `./data/biblibooks.db` | Arquivo do banco SQLite |
+| `DATABASE_URL` | *(vazia)* | Connection string do Postgres (Supabase/Neon). Se definida, é o banco usado |
+| `DATABASE_PATH` | `./data/biblibooks.db` | Arquivo do banco SQLite (só sem `DATABASE_URL`) |
 
 ## Publicar grátis no Render (link público)
 
@@ -39,32 +41,60 @@ Variáveis de ambiente (veja `.env.example`):
 3. No Render, clique em **New → Web Service** e conecte o repositório.
 4. Configure:
    - **Runtime:** Node
-   - **Build Command:** *(deixe vazio ou `echo ok` — não há build)*
+   - **Build Command:** `npm install --omit=dev`
    - **Start Command:** `node server.js`
    - **Instance Type:** Free
 5. Em **Environment**, adicione `NODE_VERSION` = `24`.
 6. Clique em **Create Web Service**. Em poucos minutos você recebe um endereço público
    do tipo `https://biblibooks.onrender.com` para compartilhar com qualquer pessoa. 🎉
 
-> ⚠️ **Atenção ao banco no plano gratuito:** o disco do plano free do Render é temporário —
-> quando o serviço reinicia, o arquivo SQLite volta ao estado inicial (catálogo semeado de novo,
-> contas e dados apagados). Para uso de verdade com dados permanentes, use uma destas opções:
->
-> - **Render com disco persistente** (plano pago a partir de ~US$ 7/mês): adicione um *Persistent
->   Disk* montado em `/data` e defina `DATABASE_PATH=/data/biblibooks.db`.
-> - **Railway** (https://railway.app): crie um projeto a partir do repositório, adicione um
->   *Volume* montado em `/data` e defina `DATABASE_PATH=/data/biblibooks.db`.
-> - **Fly.io** (https://fly.io): `fly launch`, crie um volume (`fly volumes create data`) e
->   monte em `/data`, com `DATABASE_PATH=/data/biblibooks.db`.
->
-> O arquivo `render.yaml` incluído já deixa o serviço configurado para o Render
-> (New → Blueprint, apontando para o repositório).
+> ⚠️ **Atenção ao banco no plano gratuito:** sem `DATABASE_URL`, o Biblibooks usa um
+> arquivo SQLite no disco temporário do Render — quando o serviço reinicia, contas e
+> dados podem zerar. Para dados permanentes e gratuitos, conecte um Postgres do
+> Supabase ou do Neon (passo a passo abaixo). 👇
+
+## Banco permanente gratuito (Supabase ou Neon) — recomendado
+
+O Biblibooks cria todas as tabelas e o catálogo inicial sozinho na primeira vez que
+conecta no Postgres. Você só precisa colar a *connection string* no Render — **não
+mande a senha para ninguém no chat; cole direto no painel do Render.**
+
+### Opção A: Supabase (grátis)
+
+1. Crie uma conta gratuita em https://supabase.com (dá para entrar com o GitHub).
+2. Clique em **New project**, dê um nome (ex.: `biblibooks`), crie uma **senha do
+   banco** (guarde essa senha) e escolha a região mais perto (ex.: São Paulo).
+3. Espere o projeto ficar pronto e clique em **Connect** (no topo do painel).
+4. Copie a **connection string** do tipo **URI** — prefira a do **Transaction pooler**
+   (porta `6543`), que funciona melhor no plano gratuito do Render. Ela tem o formato
+   `postgres://postgres.xxxx:SUA_SENHA@aws-0-....pooler.supabase.com:6543/postgres`.
+   Troque `SUA_SENHA` pela senha do banco que você criou no passo 2.
+5. No Render, abra o serviço **biblibooks** → **Environment** → **Add Environment
+   Variable**: chave `DATABASE_URL`, valor = a connection string completa. Salve —
+   o Render redeploya sozinho.
+6. Abra o site e crie sua conta de novo (a primeira conta no banco novo vira
+   administradora). Pronto: os dados agora ficam permanentes. 🎉
+
+### Opção B: Neon (grátis)
+
+1. Crie uma conta gratuita em https://neon.tech (dá para entrar com o GitHub).
+2. Crie um projeto (ex.: `biblibooks`) e copie a **connection string** que ele mostra
+   (formato `postgres://usuario:senha@ep-....aws.neon.tech/banco?sslmode=require`).
+3. Cole no Render em **Environment** → `DATABASE_URL`, como no passo 5 acima.
+
+> Observações:
+> - A troca vale a partir do redeploy: contas criadas antes (no SQLite temporário)
+>   não migram automaticamente — cadastre-se de novo no banco permanente.
+> - Se a `DATABASE_URL` estiver errada, o site não sobe e o log do Render mostra
+>   "Falha ao inicializar o banco de dados" — confira a senha e a string copiada.
+> - Alternativas pagas continuam valendo: Render com disco persistente, Railway ou
+>   Fly.io com volume, usando `DATABASE_PATH` (SQLite) em vez de `DATABASE_URL`.
 
 ## Estrutura
 
 ```
 biblibooks-app/
-├── server.js          # servidor HTTP + API REST + banco SQLite + seed do catálogo
+├── server.js          # servidor HTTP + API REST + banco (Postgres/SQLite) + seed
 ├── public/
 │   ├── index.html     # página principal
 │   ├── styles.css     # identidade azul-marinho/celeste com estrelas e órbitas
