@@ -159,7 +159,7 @@ function rememberAccount(user) {
 }
 async function doLogout(switching = false) {
   try { await api('/auth/logout', { method:'POST' }); } catch {}
-  me = null; closeProfileMenu();
+  me = null; closeProfileMenu(); document.getElementById('birthdateGate')?.remove();
   location.hash = switching ? '#/entrar?trocar=1' : '#/inicio';
   render();
 }
@@ -177,6 +177,64 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Algo deu errado. Tente de novo.');
   return data;
+}
+/* Data de nascimento obrigatória (define as restrições por faixa etária) */
+function birthdateError(value) {
+  const s = String(value || '').trim();
+  if (!s) return 'Informe sua data de nascimento. Ela é obrigatória para aplicar as restrições por faixa etária.';
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return 'Data de nascimento inválida. Use o formato dia/mês/ano.';
+  const y = +m[1], mo = +m[2], d = +m[3], b = new Date(y, mo - 1, d);
+  if (b.getFullYear() !== y || b.getMonth() !== mo - 1 || b.getDate() !== d)
+    return 'Data de nascimento inválida. Confira o dia, o mês e o ano.';
+  const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (b > today) return 'A data de nascimento não pode estar no futuro.';
+  let age = today.getFullYear() - y;
+  if (today < new Date(today.getFullYear(), mo - 1, d)) age--;
+  if (age < 5 || age > 120) return 'Confira sua data de nascimento: a idade precisa estar entre 5 e 120 anos.';
+  return '';
+}
+function birthdateLimits() {
+  const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const now = new Date();
+  return { min: fmt(new Date(now.getFullYear() - 120, now.getMonth(), now.getDate())),
+           max: fmt(new Date(now.getFullYear() - 5, now.getMonth(), now.getDate())) };
+}
+function checkBirthdateInput(input) {
+  const err = birthdateError(input.value);
+  input.setCustomValidity(err);
+  if (err) { input.reportValidity(); input.focus(); }
+  return !err;
+}
+function needsBirthdate() { return !!me && (me.needs_birthdate || !!birthdateError(me.birthdate)); }
+function showBirthdateGate() {
+  if (!needsBirthdate() || document.getElementById('birthdateGate')) return;
+  const lim = birthdateLimits();
+  document.body.insertAdjacentHTML('beforeend', `<div class="birthdate-overlay" id="birthdateGate" role="dialog" aria-modal="true" aria-labelledby="birthdateGateTitle">
+    <div class="card birthdate-card">
+      <img class="logo-img auth-logo" alt="Logo do Biblibooks">
+      <h2 id="birthdateGateTitle">Complete sua data de nascimento</h2>
+      <p class="muted">Sua conta foi criada antes dessa informação ser obrigatória. Ela define as restrições por faixa etária do Biblibooks, então precisamos dela para você continuar.</p>
+      <form id="birthdateGateForm">
+        <div class="field"><label>Data de nascimento*</label>
+          <input name="birthdate" type="date" required min="${lim.min}" max="${lim.max}" autocomplete="bday"></div>
+        <button class="btn">Salvar e continuar</button>
+      </form>
+      <button type="button" class="btn secondary" id="birthdateGateLogout" style="margin-top:.7rem">Sair / trocar de conta</button>
+    </div></div>`);
+  const gate = document.getElementById('birthdateGate');
+  gate.querySelector('input').focus();
+  document.getElementById('birthdateGateLogout').onclick = async () => { gate.remove(); await doLogout(true); };
+  document.getElementById('birthdateGateForm').onsubmit = async e => {
+    e.preventDefault();
+    const input = e.target.birthdate;
+    if (!checkBirthdateInput(input)) return;
+    try {
+      const { user } = await api('/me', { method: 'PUT', body: { birthdate: input.value } });
+      me = user; gate.remove(); toast('Data de nascimento salva. Boa leitura!');
+      render();
+    } catch (err) { toast(err.message); }
+  };
 }
 const initials = name => esc(String(name || '?').split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase());
 function coverImg(b, cls = 'cover') {
@@ -1099,6 +1157,10 @@ async function viewSettings() {
         <div class="field"><label>Nome</label><input name="name" value="${esc(me.name)}"></div>
         <div class="row"><div class="field"><label>Usuário (@)</label><input name="username" value="${esc(me.username)}" minlength="3"></div>
         <div class="field"><label>E-mail</label><input name="email" type="email" value="${esc(me.email || '')}"></div></div>
+        <div class="field"><label>Data de nascimento*</label>
+          <input name="birthdate" type="date" required value="${esc(me.birthdate || '')}"
+            min="${birthdateLimits().min}" max="${birthdateLimits().max}" autocomplete="bday">
+          <span class="muted small">Obrigatória: define as restrições por faixa etária da sua conta.</span></div>
         <div class="field"><label>Bio</label><textarea name="bio">${esc(me.bio)}</textarea></div>
         <div class="field"><label>Tipo de perfil</label><select name="role">
           ${['leitor','autor','editora','influenciador'].map(r =>
@@ -1187,6 +1249,7 @@ async function viewSettings() {
   });
   /* conta */
   document.getElementById('settingsForm').onsubmit = async e => { e.preventDefault();
+    if (!checkBirthdateInput(e.target.birthdate)) return;
     try { const { user } = await api('/me', { method:'PUT', body:Object.fromEntries(new FormData(e.target)) });
       me = user; rememberAccount(me); toast('Perfil salvo!'); nav(); } catch (err) { toast(err.message); } };
   document.getElementById('switchAccountBtn').onclick = () => doLogout(true);
@@ -1344,7 +1407,9 @@ function viewAuth() {
       <div class="field"><label>Usuário (@)*</label><input name="username" required minlength="3"></div>
       <div class="field"><label>E-mail*</label><input name="email" type="email" required></div>
       <div class="field"><label>Senha* (mín. 6)</label><input name="password" type="password" required minlength="6"></div>
-      <div class="row"><div class="field"><label>Data de nascimento</label><input name="birthdate" type="date"></div>
+      <div class="row"><div class="field"><label>Data de nascimento*</label>
+        <input name="birthdate" type="date" required min="${birthdateLimits().min}" max="${birthdateLimits().max}" autocomplete="bday">
+        <span class="muted small">Obrigatória: define as restrições por faixa etária.</span></div>
       <div class="field"><label>Eu sou</label><select name="role"><option value="leitor">Leitor(a)</option>
         <option value="autor">Autor(a)</option><option value="editora">Editora</option>
         <option value="influenciador">Influenciador(a)</option></select></div></div>
@@ -1358,8 +1423,9 @@ function viewAuth() {
       <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required></div>
       <div class="field"><label>Senha</label><input name="password" type="password" required></div>
       <button class="btn">Entrar</button></form></div></div>`;
-  const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); };
+  const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); showBirthdateGate(); };
   document.getElementById('registerForm').onsubmit = async e => { e.preventDefault();
+    if (!checkBirthdateInput(e.target.birthdate)) return;
     try { after((await api('/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
     catch (err) { toast(err.message); } };
   app.querySelectorAll('[data-account]').forEach(chip => chip.onclick = () => {
@@ -1776,7 +1842,7 @@ async function render() {
     else if (seg[0] === 'entrar') viewAuth();
     else await viewHome();
   } catch (e) { app.innerHTML = `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`; }
-  nav(); window.scrollTo(0, 0);
+  nav(); window.scrollTo(0, 0); showBirthdateGate();
 }
 (async () => { try { me = (await api('/me')).user; if (me) { rememberAccount(me); adoptAccountAppearance(me); } } catch { me = null; }
   window.addEventListener('hashchange', render); render(); })();

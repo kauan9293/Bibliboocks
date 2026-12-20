@@ -209,7 +209,28 @@ CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY AUTOINCREMENT, us
 `;
 const COMPANION_SEED=[['Luna','Coruja leitora','owl','comum','Guardiã das madrugadas de leitura.'],['Atlas','Raposa viajante','fox','comum','Conhece todos os mundos dos livros.'],['Nebulosa','Gata estelar','cat','raro','Dorme sobre pilhas de livros e sonha com galáxias.'],['Capitão Maré','Polvo bibliófilo','octopus','raro','Lê oito livros ao mesmo tempo, um por tentáculo.'],['Aurora','Fênix de papel','flame','épico','Renasce a cada releitura.'],['O Guardião','Dragão de biblioteca','dragon','lendário','Protege os livros raros do universo Biblibooks.'],['Bento','Cachorro marcador','dog','comum','Sempre sabe em que página você parou.'],['Íris','Borboleta de quotes','butterfly','raro','Coleciona frases bonitas pelo caminho.']];
 async function logActivity(userId,action){if(userId)(await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', userId,action));}
-function ageOf(u){if(!u||!u.birthdate)return 99;const b=new Date(u.birthdate);if(isNaN(b))return 99;const now=new Date();let a=now.getFullYear()-b.getFullYear();if(now<new Date(now.getFullYear(),b.getMonth(),b.getDate()))a--;return a;}
+/* Data de nascimento obrigatória: ela define as restrições por faixa etária,
+   então ausência/invalidade nunca pode ser tratada como "adulto". */
+function parseBirthdate(value){
+  const s=String(value??'').trim();
+  if(!s)return{error:'Informe sua data de nascimento. Ela é obrigatória para aplicar as restrições por faixa etária.'};
+  const m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(!m)return{error:'Data de nascimento inválida. Use o formato dia/mês/ano.'};
+  const y=+m[1],mo=+m[2],d=+m[3];
+  const b=new Date(y,mo-1,d);
+  if(b.getFullYear()!==y||b.getMonth()!==mo-1||b.getDate()!==d)
+    return{error:'Data de nascimento inválida. Confira o dia, o mês e o ano.'};
+  const now=new Date();const today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  if(b>today)return{error:'A data de nascimento não pode estar no futuro.'};
+  let age=today.getFullYear()-y;
+  if(today<new Date(today.getFullYear(),mo-1,d))age--;
+  if(age<5||age>120)return{error:'Confira sua data de nascimento: a idade precisa estar entre 5 e 120 anos.'};
+  return{birthdate:s,age};
+}
+function ageOf(u){const p=parseBirthdate(u?.birthdate);return p.error?0:p.age;}
+function needsBirthdate(u){return !!u&&!!parseBirthdate(u.birthdate).error;}
+function isAdultBook(b){return ['18','Adulto'].includes(String(b?.age_rating||'').trim());}
+function adultBookFilter(user,alias=''){return user&&ageOf(user)<18?` AND ${alias}age_rating NOT IN ('18','Adulto')`:'';}
 async function blockedPair(a,b){return !!(await dbGet('SELECT 1 FROM blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)', a,b,b,a));}
 
 /* ---------- seed: catálogo inicial com capas oficiais (Open Library, por ISBN) ---------- */
@@ -336,7 +357,8 @@ async function currentUser(req) {
 }
 function publicUser(u) {
   if (!u) return null;
-  const { pass_hash, ...rest } = u; return rest;
+  const { pass_hash, ...rest } = u;
+  return { ...rest, age: ageOf(u), needs_birthdate: needsBirthdate(u) };
 }
 function userPrefs(u) { try { return JSON.parse(u?.prefs || '{}'); } catch { return {}; } }
 async function notify(userId, text, link = '', kind = 'sistema') {
@@ -412,11 +434,13 @@ async function api(req, res, url) {
     const email = esc(body.email).trim().toLowerCase(), password = String(body.password || '');
     if (!name || username.length < 3 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || password.length < 6)
       return send(res, 400, { error: 'Preencha nome, usuário (mín. 3), e-mail válido e senha (mín. 6).' });
+    const birth = parseBirthdate(body.birthdate);
+    if (birth.error) return send(res, 400, { error: birth.error });
     if ((await dbGet('SELECT 1 FROM users WHERE username=? OR email=?', username, email)))
       return send(res, 409, { error: 'Usuário ou e-mail já cadastrado.' });
     const isFirst = !(await dbGet('SELECT COUNT(*) c FROM users')).c;
     const role = ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : 'leitor';
-    const info = (await dbRun('INSERT INTO users(name,username,email,pass_hash,role,birthdate,is_admin) VALUES(?,?,?,?,?,?,?)', name, username, email, hashPassword(password), role, esc(body.birthdate), isFirst ? 1 : 0));
+    const info = (await dbRun('INSERT INTO users(name,username,email,pass_hash,role,birthdate,is_admin) VALUES(?,?,?,?,?,?,?)', name, username, email, hashPassword(password), role, birth.birthdate, isFirst ? 1 : 0));
     return await startSession(res, Number(info.lastInsertRowid));
   }
   if (route === 'auth/login' && method === 'POST') {
@@ -441,9 +465,11 @@ async function api(req, res, url) {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return send(res, 400, { error: 'E-mail inválido.' });
     if ((await dbGet('SELECT 1 FROM users WHERE (username=? OR email=?) AND id<>?', username, email, user.id)))
       return send(res, 409, { error: 'Usuário ou e-mail já está em uso por outra conta.' });
-    (await dbRun('UPDATE users SET name=?, bio=?, role=?, username=?, email=? WHERE id=?', esc(body.name).trim() || user.name, body.bio !== undefined ? esc(body.bio) : user.bio,
+    const birth = parseBirthdate(body.birthdate !== undefined ? body.birthdate : user.birthdate);
+    if (birth.error) return send(res, 400, { error: birth.error });
+    (await dbRun('UPDATE users SET name=?, bio=?, role=?, username=?, email=?, birthdate=? WHERE id=?', esc(body.name).trim() || user.name, body.bio !== undefined ? esc(body.bio) : user.bio,
         ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : user.role,
-        username, email, user.id));
+        username, email, birth.birthdate, user.id));
     return send(res, 200, { user: publicUser((await dbGet('SELECT * FROM users WHERE id=?', user.id))) });
   }
   if (route === 'me/password' && method === 'POST') {
@@ -519,7 +545,7 @@ async function api(req, res, url) {
   if (route === 'books' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     const genre = url.searchParams.get('genre') || '';
-    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?) ${user && ageOf(user)<18 ? "AND age_rating NOT IN ('18','Adulto')" : ''} ${genre ? 'AND genre=?' : ''}
+    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} ${genre ? 'AND genre=?' : ''}
       ORDER BY title LIMIT 200`, ...(genre ? [q, q, genre] : [q, q])));
     return send(res, 200, { books: await mapBooks(rows, user?.id) });
   }
@@ -538,6 +564,7 @@ async function api(req, res, url) {
   if (folhearMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +folhearMatch[1]));
     if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const editions = (await dbAll('SELECT publisher,year,isbn,format,pages FROM editions WHERE book_id=? ORDER BY id', b.id));
     const quotes = (await dbAll(`SELECT p.text,p.created_at,u.name,u.username FROM posts p JOIN users u ON u.id=p.user_id
       WHERE p.book_id=? AND p.kind='quote' ORDER BY p.id DESC LIMIT 12`, b.id));
@@ -555,9 +582,10 @@ async function api(req, res, url) {
   if (bookMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const reviews = (await dbAll(`SELECT d.rating,d.review,d.created_at,u.name,u.username FROM diary d
       JOIN users u ON u.id=d.user_id WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 50`, b.id));
-    const similar = await mapBooks((await dbAll('SELECT * FROM books WHERE genre=? AND id<>? LIMIT 6', b.genre, b.id)), user?.id);
+    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>?${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
     return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar });
   }
   if (bookMatch && method === 'PUT') { // trocar capa (quem cadastrou ou admin)
@@ -793,7 +821,7 @@ async function api(req, res, url) {
   if (route === 'search' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     return send(res, 200, {
-      books: await mapBooks((await dbAll('SELECT * FROM books WHERE title LIKE ? OR author LIKE ? LIMIT 20', q, q)), user?.id),
+      books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} LIMIT 20`, q, q)), user?.id),
       users: (await dbAll('SELECT id,name,username,bio,role FROM users WHERE name LIKE ? OR username LIKE ? LIMIT 20', q, q)),
       clubs: (await dbAll('SELECT * FROM clubs WHERE name LIKE ? OR description LIKE ? LIMIT 20', q, q)),
       posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
@@ -900,9 +928,9 @@ async function api(req, res, url) {
 
   /* início: destaque, continuar lendo, recomendações, atividades */
   if (route === 'home' && method === 'GET') {
-    const featured = (await dbGet('SELECT * FROM books ORDER BY RANDOM() LIMIT 1'));
+    const featured = (await dbGet(`SELECT * FROM books WHERE 1=1${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`));
     const trending = await mapBooks((await dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
-      GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
+      WHERE 1=1${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
     const continuing = user ? await mapBooks((await dbAll(`SELECT b.*, l.status FROM library l JOIN books b ON b.id=l.book_id
       WHERE l.user_id=? AND l.status='lendo' LIMIT 10`, user.id)), user.id) : [];
     const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id

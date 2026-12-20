@@ -1021,3 +1021,11 @@ button.user-chip{font:inherit;cursor:pointer}
   .reader-page-inner{padding:1.2rem 1.6rem 1.6rem 1.3rem;font-size:.85rem}
   .reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:1.2rem 1.3rem 1.6rem 1.6rem}
 }
+
+/* completar data de nascimento (contas antigas) */
+.birthdate-overlay{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;
+  padding:1rem;background:rgba(3,10,28,.72);backdrop-filter:blur(6px)}
+.birthdate-card{width:min(440px,96vw);max-height:94vh;overflow:auto;text-align:left}
+.birthdate-card .auth-logo{display:block;margin:0 auto .6rem}
+.birthdate-card h2{margin:.2rem 0 .5rem;text-align:center}
+.birthdate-card .btn{width:100%}
