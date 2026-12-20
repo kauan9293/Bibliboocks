@@ -555,29 +555,45 @@ function book360Html(b) {
       </div>
     </div></div>`;
 }
-function openBook360(b) {
+function openBook360(b, opts = {}) {
   document.getElementById('book360Overlay')?.remove();
   document.body.insertAdjacentHTML('beforeend', book360Html(b));
   const overlay = document.getElementById('book360Overlay');
   const stage = document.getElementById('book360Stage');
   const book = document.getElementById('book360');
-  let rx = -8, ry = -24, drag = null, vel = 0, raf = null;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // vindo da estante, o livro chega girando da lombada até a capa (continuidade da animação de saída)
+  let rx = opts.fromShelf && !reduced ? -16 : -8;
+  let ry = opts.fromShelf && !reduced ? -84 : -24;
+  let drag = null, vel = 0, raf = null;
   const shadow = overlay.querySelector('.book360-shadow');
   const apply = () => {
     book.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
-    // luz dinâmica: o brilho varre a capa e a sombra acompanha o giro, como num objeto real
+    // luz dinâmica FORTE e visível: faixa de brilho varre a capa, o lado oposto
+    // escurece, a face clareia/escurece com o ângulo e a sombra no chão acompanha
     const rad = ry * Math.PI / 180;
     const facing = Math.abs(Math.cos(rad));            // 1 = capa/contracapa de frente, 0 = lombada/páginas
-    book.style.setProperty('--gloss-x', `${50 + Math.sin(rad) * 46}%`);
-    book.style.setProperty('--face-light', (0.72 + facing * 0.28).toFixed(3));
+    book.style.setProperty('--gloss-x', `${50 + Math.sin(rad) * 62}%`);
+    book.style.setProperty('--shade-x', `${50 - Math.sin(rad) * 62}%`);
+    book.style.setProperty('--face-light', (0.5 + facing * 0.62).toFixed(3));
     if (shadow) {
-      const w = 0.55 + facing * 0.45;
-      shadow.style.transform = `translateX(calc(-50% + ${(-Math.sin(rad) * 26).toFixed(1)}px)) scaleX(${w.toFixed(3)})`;
-      shadow.style.opacity = (0.55 + facing * 0.45).toFixed(3);
+      const w = 0.32 + facing * 0.78;
+      shadow.style.transform = `translateX(calc(-50% + ${(-Math.sin(rad) * 48).toFixed(1)}px)) scaleX(${w.toFixed(3)})`;
+      shadow.style.opacity = (0.28 + facing * 0.72).toFixed(3);
     }
   };
   const clampRx = v => Math.max(-62, Math.min(62, v));
   apply();
+  if (opts.fromShelf && !reduced) {
+    overlay.classList.add('book360-enter');
+    const t0 = performance.now(), fromRy = ry, fromRx = rx;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / 780), e = 1 - Math.pow(1 - p, 3);
+      ry = fromRy + (-24 - fromRy) * e; rx = fromRx + (-8 - fromRx) * e; apply();
+      if (p < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
   const close = () => { cancelAnimationFrame(raf); overlay.remove();
     document.removeEventListener('keydown', onKey); };
   const onKey = e => {
@@ -835,10 +851,13 @@ async function openBookReader(b) {
     else render(spread * 2 - 1, spread * 2, -1);
     const leaf = document.getElementById('readerLeaf');
     if (dir < 0) leaf.classList.add('turn-prev');
+    document.getElementById('readerBook')?.classList.add('reader-turning');
     requestAnimationFrame(() => requestAnimationFrame(() => {
       leaf.classList.add(dir > 0 ? 'turn-next' : 'go');
     }));
-    setTimeout(() => { spread = target; flipping = false; render(); }, 720);
+    // virada lenta (~1,05s) para dar tempo de ver a folha passando
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTimeout(() => { spread = target; flipping = false; render(); }, reduced ? 0 : 1080);
   }
   function bindDrag() {
     const book = document.getElementById('readerBook');
@@ -862,11 +881,70 @@ async function openBookReader(b) {
     if (!document.getElementById('readerOverlay')) return;
     pages = readerPages(data);
     render(null, null, 0, true);
-    setTimeout(() => document.querySelector('.reader-open-cover')?.remove(), 1250);
+    setTimeout(() => document.querySelector('.reader-open-cover')?.remove(), 1850);
     stage.focus();
   } catch (err) {
     stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
   }
+}
+
+/* Ao selecionar na estante, o livro SAI da prateleira animado: desliza para
+   frente, cresce em direção ao centro da tela revelando a capa, e então a
+   vista 360° abre já girando — uma transição contínua. */
+let shelfSelecting = false;
+function selectBookFromShelf(el, b) {
+  if (shelfSelecting) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced || !el.animate) { openBook360(b); return; }
+  shelfSelecting = true;
+  const scene = document.getElementById('shelf3dScene');
+  const rect = el.getBoundingClientRect();
+  scene?.classList.add('shelf3d-selecting');
+  el.classList.add('spine-selected');
+  // clone flutuante que sai da estante (a lombada original fica no lugar, apagada)
+  const clone = el.cloneNode(true);
+  clone.classList.add('pull-book');
+  clone.removeAttribute('id');
+  Object.assign(clone.style, {
+    left: rect.left + 'px', top: rect.top + 'px',
+    width: rect.width + 'px', height: rect.height + 'px'
+  });
+  if (b.cover_url) {
+    const img = document.createElement('img');
+    img.className = 'pull-cover'; img.src = b.cover_url; img.alt = '';
+    img.onerror = () => img.remove();
+    clone.appendChild(img);
+  }
+  document.body.appendChild(clone);
+  el.style.visibility = 'hidden';
+  const targetW = Math.min(212, innerWidth * 0.58), targetH = targetW * 1.5;
+  const targetLeft = innerWidth / 2 - targetW / 2;
+  const targetTop = Math.max(70, innerHeight / 2 - targetH / 2 - 30);
+  const anim = clone.animate([
+    { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+      transform: 'translateY(0) rotate(0deg)', boxShadow: '0 6px 14px rgba(0,0,0,.5)' },
+    { left: (rect.left - 6) + 'px', top: (rect.top - 34) + 'px', width: (rect.width * 1.25) + 'px',
+      height: (rect.height * 1.06) + 'px', transform: 'translateY(0) rotate(-2deg)',
+      boxShadow: '0 30px 44px rgba(0,0,0,.65)', offset: 0.38 },
+    { left: targetLeft + 'px', top: targetTop + 'px', width: targetW + 'px', height: targetH + 'px',
+      transform: 'translateY(0) rotate(0deg)', boxShadow: '0 44px 70px rgba(0,0,0,.7)' }
+  ], { duration: 620, easing: 'cubic-bezier(.25,.8,.3,1)', fill: 'forwards' });
+  const cover = clone.querySelector('.pull-cover');
+  if (cover) cover.animate([{ opacity: 0 }, { opacity: 0, offset: 0.42 }, { opacity: 1 }],
+    { duration: 620, easing: 'ease-out', fill: 'forwards' });
+  let done = false;
+  const finish = () => {
+    if (done) return; done = true;
+    openBook360(b, { fromShelf: true });
+    requestAnimationFrame(() => {
+      clone.remove(); el.style.visibility = '';
+      el.classList.remove('spine-selected');
+      scene?.classList.remove('shelf3d-selecting');
+      shelfSelecting = false;
+    });
+  };
+  anim.onfinish = finish;
+  setTimeout(finish, 900); // segurança: nunca trava a seleção
 }
 
 function initShelf3d(library) {
@@ -877,7 +955,7 @@ function initShelf3d(library) {
   scene.querySelectorAll('.spine-book').forEach(el => {
     const show = () => { caption.textContent = `${el.dataset.title} — ${el.dataset.author} · toque para ver em 360°`; };
     el.addEventListener('mouseenter', show); el.addEventListener('focus', show);
-    el.onclick = () => { const b = byId.get(el.dataset.bookId); if (b) openBook360(b); };
+    el.onclick = () => { const b = byId.get(el.dataset.bookId); if (b) selectBookFromShelf(el, b); };
   });
 }
 
