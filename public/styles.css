@@ -1464,3 +1464,63 @@ button.user-chip{font:inherit;cursor:pointer}
   .reader-continuous,.reader-overlay{transition:none}
   .reader-book.reader-from-tap,.reader-closing .reader-book{animation:none}
 }
+
+/* ---------- v31: abertura natural e leve (sem travar no celular) ----------
+   Causas do travamento: backdrop-filter de tela cheia nos dois overlays
+   (recompõe a página inteira a cada quadro), blur em sombras animadas,
+   animação de background no folhear e crossfade de dois overlays pesados.
+   Agora: fundo escuro sólido translúcido (sem blur), sombras só com
+   gradiente, animações só de transform/opacity e troca seca com a
+   geometria já casada entre o livro solto e o livro aberto. */
+.book360-overlay,.reader-overlay,.birthdate-overlay{
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.book360-overlay{background:
+  radial-gradient(90% 62% at 50% 42%,rgba(10,26,58,.34) 30%,rgba(2,6,20,.78) 100%),
+  rgba(3,9,26,.66);animation:none}
+.reader-overlay{background:rgba(2,7,22,.94)}
+.book360-close,.book360-chip,.book360-ghost{
+  backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(10,24,54,.78)}
+.book360-shadow,.book360-stage::after,.reader-floor-shadow{filter:none}
+.book360{will-change:transform}
+.book360-top,.book360-controls{transition:opacity .38s ease,transform .38s ease}
+/* capa abrindo no mesmo ritmo do movimento do livro (um gesto só):
+   começa junto, acelera e pousa suave, sem pausa inicial nem salto */
+.b360-open-cover{will-change:transform;
+  transition:transform 1.25s cubic-bezier(.45,.05,.25,1) 0s,opacity .12s ease}
+.book360-opening .b360-open-cover{
+  transform:translateZ(calc(var(--bd)/2 + 2px)) rotateY(-172deg)}
+.b360-open-page{transition:opacity .5s ease .3s}
+.book360-closing-cover .b360-open-cover{
+  transition:transform .85s cubic-bezier(.45,.05,.25,1) 0s,opacity .16s ease .7s}
+.book360-closing-cover .b360-open-page{transition:opacity .3s ease .5s}
+/* handoff: o livro solto some de uma vez (a geometria já coincide) */
+.book360-handoff{visibility:hidden}
+.book360-handoff .book360{filter:none}
+/* folheio contínuo: sem crossfade nem animação de entrada — o livro já
+   está aberto, do mesmo tamanho e no mesmo lugar; só os controles surgem */
+.reader-continuous{opacity:1;transition:none;background:rgba(2,7,22,.94)}
+.reader-continuous:not(.reader-reveal){visibility:hidden}
+.reader-continuous .reader-head,.reader-continuous .reader-hint,
+.reader-continuous .reader-controls,.reader-continuous .reader-actions{
+  transition:opacity .45s ease .1s,transform .45s ease .1s}
+.reader-book.reader-from-tap{animation:none}
+.reader-continuous:not(.reader-reveal) .reader-book,
+.reader-continuous:not(.reader-reveal) .reader-left,
+.reader-continuous:not(.reader-reveal) .reader-right,
+.reader-continuous:not(.reader-reveal) .reader-floor-shadow{animation:none}
+/* fechar: controles somem rápido e o livro solto retoma com a capa fechando */
+.reader-overlay{transition:opacity .28s ease}
+.reader-closing .reader-book{animation:none}
+.reader-closing .reader-head,.reader-closing .reader-hint,
+.reader-closing .reader-controls,.reader-closing .reader-actions{opacity:0;transition:opacity .2s ease}
+/* folhear: sombra da folha só com opacity (animar background repinta tudo) */
+.reader-leaf{will-change:transform}
+.reader-turning .reader-leaf::after{animation:leafShadeSoft 1.05s ease-in-out}
+@keyframes leafShadeSoft{0%{opacity:.55}50%{opacity:1}100%{opacity:.55}}
+/* selecionar na estante: sem filter nos outros livros (repinta a cena) */
+.shelf3d-selecting .spine-book{transition:opacity .35s,transform .28s}
+.shelf3d-selecting .spine-book:not(.spine-selected){opacity:.3;filter:none}
+.pull-book{will-change:transform;box-shadow:0 30px 50px rgba(0,0,0,.6)}
+@media(prefers-reduced-motion:reduce){
+  .reader-turning .reader-leaf::after{animation:none}
+}

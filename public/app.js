@@ -579,20 +579,28 @@ function openBook360(b, opts = {}) {
   // que saiu da prateleira) e só se acomoda com um giro leve — sem troca de página
   let rx = opts.fromShelf && !reduced ? -12 : -8;
   let ry = opts.fromShelf && !reduced ? -10 : -24;
-  let drag = null, vel = 0, raf = null, bookScale = 1, bookY = 0, opening = false, readerRevealed = false;
+  let drag = null, vel = 0, raf = null, bookScale = 1, bookX = 0, bookY = 0, opening = false, readerRevealed = false;
+  const lightCache = {};
   const shadow = overlay.querySelector('.book360-shadow');
   const apply = () => {
-    book.style.transform = `translateY(${bookY.toFixed(1)}px) rotateX(${rx}deg) rotateY(${ry}deg) scale(${bookScale.toFixed(3)})`;
+    book.style.transform = `translate(${bookX.toFixed(1)}px,${bookY.toFixed(1)}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale(${bookScale.toFixed(4)})`;
     // luz dinâmica FORTE e visível: faixa de brilho varre a capa, o lado oposto
     // escurece, a face clareia/escurece com o ângulo e a sombra no chão acompanha
     const rad = ry * Math.PI / 180;
     const facing = Math.abs(Math.cos(rad));            // 1 = capa/contracapa de frente, 0 = lombada/páginas
-    book.style.setProperty('--gloss-x', `${50 + Math.sin(rad) * 62}%`);
-    book.style.setProperty('--shade-x', `${50 - Math.sin(rad) * 62}%`);
-    book.style.setProperty('--face-light', (0.5 + facing * 0.62).toFixed(3));
+    // luz quantizada em passos de 2%: mudar variável CSS repinta os
+    // gradientes grandes da capa; em passos, o giro fica leve no celular
+    const setLight = (name, value) => {
+      if (lightCache[name] === value) return;
+      lightCache[name] = value; book.style.setProperty(name, value);
+    };
+    const gloss = Math.round((50 + Math.sin(rad) * 62) / 2) * 2;
+    setLight('--gloss-x', gloss + '%');
+    setLight('--shade-x', (100 - gloss) + '%');
+    setLight('--face-light', (Math.round((0.62 + facing * 0.5) * 50) / 50).toFixed(2));
     if (shadow) {
       const w = 0.32 + facing * 0.78;
-      shadow.style.transform = `translateX(calc(-50% + ${(-Math.sin(rad) * 48).toFixed(1)}px)) scaleX(${(w * (0.92 + bookScale * 0.16)).toFixed(3)})`;
+      shadow.style.transform = `translateX(calc(-50% + ${(bookX - Math.sin(rad) * 48 * bookScale).toFixed(1)}px)) scaleX(${(w * bookScale * 1.08).toFixed(3)})`;
       shadow.style.opacity = ((0.28 + facing * 0.72) * (opening ? 0.82 : 1)).toFixed(3);
     }
   };
@@ -619,19 +627,20 @@ function openBook360(b, opts = {}) {
     stage.removeAttribute('aria-busy');
     if (reduced) {
       overlay.classList.remove('book360-opening', 'book360-closing-cover');
-      bookScale = 1; bookY = 0; apply(); opening = false; stage.focus(); return;
+      bookScale = 1; bookX = 0; bookY = 0; apply(); opening = false; stage.focus(); return;
     }
     overlay.classList.add('book360-closing-cover');
     cancelAnimationFrame(raf);
-    const from = { rx, ry, scale: bookScale, y: bookY };
+    const from = { rx, ry, scale: bookScale, x: bookX, y: bookY };
     const targetRy = Math.round(ry / 360) * 360 - 24;
     const t0 = performance.now();
     requestAnimationFrame(() => overlay.classList.remove('book360-opening'));
     const step = now => {
-      const p = Math.min(1, (now - t0) / 800), e = 1 - Math.pow(1 - p, 3);
+      const p = Math.min(1, (now - t0) / 850), e = p * p * (3 - 2 * p);
       ry = from.ry + (targetRy - from.ry) * e;
       rx = from.rx + (-8 - from.rx) * e;
       bookScale = from.scale + (1 - from.scale) * e;
+      bookX = from.x * (1 - e);
       bookY = from.y * (1 - e);
       apply();
       if (p < 1) raf = requestAnimationFrame(step);
@@ -655,7 +664,8 @@ function openBook360(b, opts = {}) {
     overlay.classList.add('book360-opening');
     stage.setAttribute('aria-busy', 'true');
     const started = performance.now();
-    let readerReady = false, failed = false;
+    const DURATION = 1250;
+    let readerReady = false, failed = false, animDone = false;
     const controller = openBookReader(b, {
       continuous: true,
       onReady: () => { readerReady = true; maybeReveal(); },
@@ -666,26 +676,41 @@ function openBook360(b, opts = {}) {
       onCloseStart: () => restoreAfterReader()
     });
     function maybeReveal() {
-      if (failed || readerRevealed || !readerReady) return;
-      const wait = 1040 - (performance.now() - started);
-      if (wait > 0) { setTimeout(maybeReveal, wait); return; }
+      // troca seca no instante em que a geometria já coincide com o livro
+      // aberto do folheio: sem crossfade, sem salto de tamanho/posição
+      if (failed || readerRevealed || !readerReady || !animDone) return;
       readerRevealed = true;
       overlay.classList.add('book360-handoff');
       stage.removeAttribute('aria-busy');
       controller.reveal();
     }
+    /* Geometria do destino: no folheio, cada página tem metade da largura
+       do livro aberto. O livro fechado encolhe/cresce até a página da
+       direita ter exatamente esse tamanho e desliza para a direita o
+       equivalente a meia página, para a lombada terminar no centro —
+       como abrir um livro de verdade sobre a mesa. */
+    const bookW = book.offsetWidth || 212;
+    const vh = innerHeight, vw = innerWidth;
+    const readerW = vw < 768
+      ? Math.min(vw * 0.90, Math.max(260, vh - 285) * 1.35)
+      : Math.min(1120, vw * 0.92, Math.max(300, vh - 270) * 1.35);
+    const targetScale = (readerW / 2) / bookW;
+    const targetX = readerW / 4;
     const from = { rx, ry };
     const targetRy = Math.round(ry / 360) * 360;
+    // um easing só, suave nas duas pontas (acelera e desacelera como a mão),
+    // governando giro, deslize, escala e — via classe — a capa abrindo
     const step = now => {
-      const p = Math.min(1, (now - started) / 1450);
-      const rotP = Math.min(1, p / 0.62), rotE = 1 - Math.pow(1 - rotP, 3);
-      ry = from.ry + (targetRy - from.ry) * rotE;
-      rx = from.rx + (4 - from.rx) * rotE;
-      const growP = Math.max(0, Math.min(1, (p - 0.16) / 0.84));
-      const growE = growP * growP * (3 - 2 * growP);
-      bookScale = 1 + growE * 0.14; bookY = -10 * growE;
+      const p = Math.min(1, (now - started) / DURATION);
+      const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+      ry = from.ry + (targetRy - from.ry) * e;
+      rx = from.rx + (10 - from.rx) * e;
+      bookScale = 1 + (targetScale - 1) * e;
+      bookX = targetX * e;
+      bookY = 10 * e;
       apply();
       if (p < 1 && opening && !readerRevealed) raf = requestAnimationFrame(step);
+      else { animDone = true; maybeReveal(); }
     };
     raf = requestAnimationFrame(step);
   }
@@ -1057,14 +1082,13 @@ function selectBookFromShelf(el, b) {
   const targetW = innerWidth < 768 ? Math.min(212, innerWidth * 0.58) : 252, targetH = targetW * 1.5;
   const targetLeft = innerWidth / 2 - targetW / 2;
   const targetTop = Math.max(64, innerHeight * 0.46 - targetH / 2);
+  // só transform (GPU): animar left/top/width/height repinta a cada quadro
+  clone.style.transformOrigin = '0 0';
+  const sx = targetW / rect.width, sy = targetH / rect.height;
   const anim = clone.animate([
-    { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
-      transform: 'translateY(0) rotate(0deg)', boxShadow: '0 6px 14px rgba(0,0,0,.5)' },
-    { left: (rect.left - 6) + 'px', top: (rect.top - 34) + 'px', width: (rect.width * 1.25) + 'px',
-      height: (rect.height * 1.06) + 'px', transform: 'translateY(0) rotate(-2deg)',
-      boxShadow: '0 30px 44px rgba(0,0,0,.65)', offset: 0.38 },
-    { left: targetLeft + 'px', top: targetTop + 'px', width: targetW + 'px', height: targetH + 'px',
-      transform: 'translateY(0) rotate(0deg)', boxShadow: '0 44px 70px rgba(0,0,0,.7)' }
+    { transform: 'translate(0,0) rotate(0deg) scale(1,1)' },
+    { transform: `translate(-8px,-38px) rotate(-2deg) scale(${(1 + (sx - 1) * 0.16).toFixed(3)},${(1 + (sy - 1) * 0.3).toFixed(3)})`, offset: 0.38 },
+    { transform: `translate(${(targetLeft - rect.left).toFixed(1)}px,${(targetTop - rect.top).toFixed(1)}px) rotate(0deg) scale(${sx.toFixed(3)},${sy.toFixed(3)})` }
   ], { duration: 620, easing: 'cubic-bezier(.25,.8,.3,1)', fill: 'forwards' });
   const cover = clone.querySelector('.pull-cover');
   if (cover) cover.animate([{ opacity: 0 }, { opacity: 0, offset: 0.42 }, { opacity: 1 }],
