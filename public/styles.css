@@ -1640,10 +1640,6 @@ button.user-chip{font:inherit;cursor:pointer}
 .biblo-yumi{display:grid;grid-template-columns:minmax(240px,420px) 1fr;gap:1.2rem;align-items:center;margin:1rem 0;
   border:1px solid color-mix(in srgb,#f59e0b 55%,var(--border));box-shadow:0 18px 42px rgba(245,158,11,.14)}
 .biblo-yumi-photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:var(--r-lg);display:block}
-.biblo-thumbs{display:flex;gap:.5rem;margin-top:.55rem}
-.biblo-thumb{padding:0;border:2px solid transparent;border-radius:12px;overflow:hidden;background:none;cursor:pointer;width:72px;height:72px}
-.biblo-thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.biblo-thumb.active{border-color:#f59e0b}
 .biblo-yumi-info h2{font-size:2.2rem;margin:.45rem 0 .15rem}
 .biblo-active{display:grid;grid-template-columns:minmax(220px,360px) 1fr;gap:1.2rem;align-items:center;margin:1rem 0}
 .biblo-active-photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:var(--r-lg);display:block}
@@ -1682,4 +1678,67 @@ html[data-theme="dark"] .biblo-rarity-lendario{background:#573a08;color:#fde68a}
   .biblo-filters{grid-template-columns:1fr 1fr}
   .biblo-filters .field:first-child{grid-column:1/-1}
   .biblo-yumi-info h2{font-size:1.8rem}
+}
+
+/* ---------- Biblos: uma foto por mascote + vista 3D ---------- */
+.biblo-photo-btn{position:relative;display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;border-radius:var(--r-lg)}
+.biblo-photo-btn:focus-visible{outline:3px solid var(--blue-400,#38bdf8);outline-offset:3px}
+.biblo-card .biblo-photo-btn{border-radius:0}
+.biblo-3d-hint{position:absolute;left:.65rem;bottom:.65rem;background:rgba(2,6,23,.72);color:#fff;
+  border-radius:var(--r-full);padding:.28rem .65rem;font-size:.78rem;font-weight:700;pointer-events:none}
+.biblo-card .biblo-3d-hint{left:auto;right:.65rem;bottom:.65rem}
+.biblo-card.missing .biblo-3d-hint{display:none}
+.biblo3d-overlay{position:fixed;inset:0;z-index:95;display:flex;flex-direction:column;
+  background:radial-gradient(120% 90% at 50% 0%,rgba(30,58,138,.55),rgba(3,9,26,.88) 70%);
+  animation:book360Veil .4s ease-out}
+.biblo3d-top{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:1rem 1.1rem 0}
+.biblo3d-title{display:flex;flex-direction:column;color:#fff;min-width:0}
+.biblo3d-title strong{font-family:var(--serif);font-size:1.2rem}
+.biblo3d-title span{font-size:.88rem;color:rgba(230,242,255,.85)}
+.biblo3d-close{flex:none;width:42px;height:42px;border-radius:50%;border:1px solid rgba(255,255,255,.35);
+  background:rgba(10,24,54,.55);color:#fff;font-size:1rem;cursor:pointer}
+.biblo3d-stage{flex:1;position:relative;display:flex;align-items:center;justify-content:center;
+  perspective:1100px;touch-action:none;cursor:grab;outline:none;min-height:0}
+.biblo3d-stage:active{cursor:grabbing}
+.biblo3d-shadow{position:absolute;left:50%;bottom:12%;width:min(300px,70vw);height:46px;
+  transform:translateX(-50%);background:radial-gradient(50% 50% at 50% 50%,rgba(0,0,0,.65),transparent 70%);
+  border-radius:50%;will-change:transform,opacity}
+.biblo3d{--bw:min(320px,78vw);--bd:18px;position:relative;width:var(--bw);aspect-ratio:3/4;
+  transform-style:preserve-3d;will-change:transform}
+.biblo3d.biblo3d-anim{transition:transform .65s cubic-bezier(.22,1,.36,1)}
+.biblo3d-face{position:absolute;inset:0;border-radius:20px;overflow:hidden;backface-visibility:hidden;
+  box-shadow:inset 0 0 0 2px rgba(255,255,255,.25)}
+.biblo3d-front{transform:translateZ(calc(var(--bd)/2));background:#0b1e3f}
+.biblo3d-back{transform:rotateY(180deg) translateZ(calc(var(--bd)/2));
+  background:linear-gradient(160deg,#132c5c,#0a1836);color:#eaf2ff;padding:1.4rem 1.2rem;
+  display:flex;flex-direction:column;gap:.45rem;align-items:flex-start}
+.biblo3d-back h3{font-family:var(--serif);font-size:1.6rem;margin:.2rem 0 0}
+.biblo3d-back p{margin:0;color:rgba(234,242,255,.9)}
+.biblo3d-photo{width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.06);
+  filter:brightness(var(--light,1))}
+.biblo3d-shine{position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(105deg,transparent calc(var(--shine,50%) - 28%),rgba(255,255,255,.34) var(--shine,50%),transparent calc(var(--shine,50%) + 28%))}
+.biblo3d-plate{position:absolute;left:0;right:0;bottom:0;padding:2.2rem 1rem .9rem;color:#fff;
+  background:linear-gradient(transparent,rgba(2,6,23,.82));display:flex;flex-direction:column}
+.biblo3d-plate strong{font-family:var(--serif);font-size:1.45rem;line-height:1.15}
+.biblo3d-plate span{font-size:.9rem;color:rgba(230,242,255,.88)}
+.biblo3d-rarity{position:absolute;top:.8rem;right:.8rem}
+.biblo3d-edge{position:absolute;background:linear-gradient(#dbeafe,#93c5fd)}
+.biblo3d-edge-l{left:0;top:6px;bottom:6px;width:var(--bd);transform:rotateY(-90deg) translateZ(calc(var(--bd)/2));transform-origin:left}
+.biblo3d-edge-r{right:0;top:6px;bottom:6px;width:var(--bd);transform:rotateY(90deg) translateZ(calc(var(--bd)/2));transform-origin:right}
+.biblo3d-edge-t{top:0;left:6px;right:6px;height:var(--bd);transform:rotateX(90deg) translateZ(calc(var(--bd)/2));transform-origin:top}
+.biblo3d-edge-b{bottom:0;left:6px;right:6px;height:var(--bd);transform:rotateX(-90deg) translateZ(calc(var(--bd)/2));transform-origin:bottom}
+.biblo3d-comum .biblo3d-face{box-shadow:inset 0 0 0 3px #94a3b8}
+.biblo3d-raro .biblo3d-face{box-shadow:inset 0 0 0 3px #38bdf8,0 0 34px rgba(56,189,248,.35)}
+.biblo3d-epico .biblo3d-face{box-shadow:inset 0 0 0 3px #a855f7,0 0 40px rgba(168,85,247,.45)}
+.biblo3d-lendario .biblo3d-face{box-shadow:inset 0 0 0 3px #f59e0b,0 0 48px rgba(245,158,11,.55)}
+.biblo3d-controls{padding:0 1rem calc(1rem + env(safe-area-inset-bottom));text-align:center}
+.biblo3d-hint{color:rgba(230,242,255,.85);font-size:.9rem;margin:.2rem 0 .7rem}
+.biblo3d-actions{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;align-items:center}
+.biblo3d-ghost{border:1px solid rgba(255,255,255,.4);background:rgba(10,24,54,.5);color:#fff;
+  border-radius:var(--r-full);padding:.6rem 1.1rem;font-weight:700;cursor:pointer}
+.biblo3d-locked{color:rgba(230,242,255,.9);font-weight:700}
+@media(max-width:767px){.biblo3d{--bw:min(300px,80vw)}.biblo3d-shadow{bottom:9%}}
+@media(prefers-reduced-motion:reduce){
+  .biblo3d-overlay{animation:none}.biblo3d.biblo3d-anim{transition:none}
 }

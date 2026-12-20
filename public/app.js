@@ -1906,15 +1906,14 @@ async function viewCompanion(){if(!me)return viewAuth();
  app.innerHTML=`<h1>${icon('fox','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
  <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Leia, registre no diário e conquiste novos companheiros.</p>
  ${yumi?`<section class="card biblo-yumi">
-   <div class="biblo-yumi-media"><img id="yumiPhoto" class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks">
-     <div class="biblo-thumbs">${(yumi.photo_urls||[]).map((u,i)=>`<button type="button" class="biblo-thumb ${i===0?'active':''}" data-yumi-photo="${esc(u)}" aria-label="Foto ${i+1} da Yumi"><img src="${esc(u)}" alt="" loading="lazy"></button>`).join('')}</div></div>
+   <div class="biblo-yumi-media"><button type="button" class="biblo-photo-btn" data-biblo3d="${yumi.id}" aria-label="Ver Yumi em 3D"><img class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks"><span class="biblo-3d-hint">Toque para ver em 3D</span></button></div>
    <div class="biblo-yumi-info"><span class="badge biblo-rarity-lendario">${icon('star','icon icon-sm')} Mascote oficial · lendário</span>
      <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
      <p>${esc(yumi.description)}</p>
      <p class="small">${ownedById.has(yumi.id)?icon('check','icon icon-sm')+' Yumi já faz parte da sua coleção.':icon('lock','icon icon-sm')+' Ainda não conquistada — ela pode aparecer no sorteio de companheiros.'}</p>
    </div></section>`:''}
  ${active?`<section class="card biblo-active">
-   <div class="biblo-active-media">${photo(active,'biblo-active-photo')}</div>
+   <div class="biblo-active-media">${active.photo_url?`<button type="button" class="biblo-photo-btn" data-biblo3d="${active.id}" aria-label="Ver ${esc(displayName(active))} em 3D">${photo(active,'biblo-active-photo')}<span class="biblo-3d-hint">Toque para ver em 3D</span></button>`:photo(active,'biblo-active-photo')}</div>
    <div class="biblo-active-info"><span class="badge biblo-rarity-${rarityClass(active.rarity)}">${esc(active.rarity)}</span>
     <h2>${esc(displayName(active))}</h2>
     <p class="muted">${esc(active.species)}${active.category?' · '+esc(active.category):''}${active.origin?' · '+esc(active.origin):''} · nível ${active.level}</p>
@@ -1954,7 +1953,7 @@ async function viewCompanion(){if(!me)return viewAuth();
  const grid=document.getElementById('bibloGrid'),count=document.getElementById('bibloCount');
  const rarityRank={comum:0,raro:1,'épico':2,'lendário':3};
  function card(c){const owned=ownedById.get(c.id);return `<article class="card biblo-card biblo-card-${rarityClass(c.rarity)} ${owned?'owned':'missing'}">
-   <div class="biblo-photo-wrap">${photo(c)}${owned?'':`<span class="biblo-lock">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`}
+   <div class="biblo-photo-wrap"><button type="button" class="biblo-photo-btn" data-biblo3d="${c.id}" aria-label="Ver ${esc(c.name||c.species)} em 3D">${photo(c)}<span class="biblo-3d-hint">3D</span></button>${owned?'':`<span class="biblo-lock">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`}
      <span class="badge biblo-rarity-badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span></div>
    <h3>${esc(owned?displayName(c):(c.name||c.species))}</h3>
    ${c.name?`<div class="muted small">${esc(c.species)}</div>`:`<div class="small muted">Sem nome oficial — você pode nomear ao conquistar.</div>`}
@@ -1984,7 +1983,80 @@ async function viewCompanion(){if(!me)return viewAuth();
    try{await api(`/companions/${id}/nickname`,{method:'POST',body:{nickname}});toast('Nome salvo!');render();}
    catch(err){toast(err.message);}
  }
+ function openBiblo3d(c){
+   document.getElementById('biblo3dOverlay')?.remove();
+   const owned=ownedById.get(c.id);
+   const name=owned?displayName(c):(c.name||c.species);
+   document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 3D">
+     <div class="biblo3d-top"><div class="biblo3d-title"><strong>${esc(name)}</strong><span>${esc(c.species)} · ${esc(c.origin)}</span></div>
+     <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button></div>
+     <div class="biblo3d-stage" id="biblo3dStage" tabindex="0" aria-label="Arraste para girar ${esc(name)}">
+       <div class="biblo3d-shadow" aria-hidden="true"></div>
+       <div class="biblo3d biblo3d-${rarityClass(c.rarity)}" id="biblo3dCard">
+         <div class="biblo3d-face biblo3d-front">
+           <img class="biblo3d-photo" src="${esc(c.photo_url)}" alt="Foto de ${esc(name)} (${esc(c.species)})" draggable="false">
+           <div class="biblo3d-shine" aria-hidden="true"></div>
+           <div class="biblo3d-plate"><strong>${esc(name)}</strong><span>${esc(c.species)}</span></div>
+           <span class="badge biblo3d-rarity biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
+         </div>
+         <div class="biblo3d-face biblo3d-back">
+           <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
+           <h3>${esc(name)}</h3><p>${esc(c.species)}</p>
+           <p class="small">${esc(c.category)}<br>${esc(c.origin)}</p>
+           ${c.official_owner?`<p class="small">Registro oficial · dono: <strong>${esc(c.official_owner)}</strong></p>`:''}
+           <p class="small">${esc(c.description||'')}</p>
+           <div class="biblo3d-shine" aria-hidden="true"></div>
+         </div>
+         <div class="biblo3d-edge biblo3d-edge-l" aria-hidden="true"></div>
+         <div class="biblo3d-edge biblo3d-edge-r" aria-hidden="true"></div>
+         <div class="biblo3d-edge biblo3d-edge-t" aria-hidden="true"></div>
+         <div class="biblo3d-edge biblo3d-edge-b" aria-hidden="true"></div>
+       </div>
+     </div>
+     <div class="biblo3d-controls">
+       <p class="biblo3d-hint">Arraste para girar · vire para ver as informações</p>
+       <div class="biblo3d-actions">
+         <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
+         ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
+         ${owned&&owned.is_active?`<span class="badge biblo-rarity-${rarityClass(c.rarity)}">Companheiro ativo</span>`:''}
+         ${!owned?`<span class="biblo3d-locked">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`:''}
+       </div>
+     </div></div>`);
+   const overlay=document.getElementById('biblo3dOverlay'),stage=document.getElementById('biblo3dStage'),
+     cardEl=document.getElementById('biblo3dCard'),shadow=overlay.querySelector('.biblo3d-shadow');
+   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+   let ry=-18,rx=6,drag=null,raf=0,vel=0;
+   const apply=()=>{cardEl.style.transform=`rotateX(${rx}deg) rotateY(${ry}deg)`;
+     const t=Math.abs(Math.sin(ry*Math.PI/180));
+     shadow.style.transform=`translateX(calc(-50% + ${Math.sin(ry*Math.PI/180)*26}px)) scaleX(${1-t*.55})`;
+     shadow.style.opacity=String(.95-t*.45);
+     cardEl.style.setProperty('--shine',`${50+Math.sin(ry*Math.PI/180)*55}%`);
+     cardEl.style.setProperty('--light',String(.82+Math.abs(Math.cos(ry*Math.PI/180))*.3));};
+   apply();
+   requestAnimationFrame(()=>{if(!reduced){cardEl.classList.add('biblo3d-anim');ry=14;rx=4;apply();
+     setTimeout(()=>{ry=-10;apply();setTimeout(()=>cardEl.classList.remove('biblo3d-anim'),700);},650);}});
+   const close=()=>{cancelAnimationFrame(raf);overlay.remove();};
+   document.getElementById('biblo3dClose').onclick=close;
+   document.getElementById('biblo3dBack').onclick=close;
+   overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
+   const act=document.getElementById('biblo3dActivate');
+   if(act)act.onclick=async()=>{try{await api(`/companions/${c.id}/activate`,{method:'POST',body:{}});close();render();}catch(err){toast(err.message);}};
+   stage.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,ry,rx,moved:0};vel=0;cancelAnimationFrame(raf);
+     cardEl.classList.remove('biblo3d-anim');stage.setPointerCapture(e.pointerId);});
+   stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+     drag.moved=Math.max(drag.moved,Math.abs(dx)+Math.abs(dy));vel=dx*.45;
+     ry=drag.ry+dx*.45;rx=Math.max(-28,Math.min(28,drag.rx-dy*.25));apply();});
+   const endDrag=()=>{if(!drag)return;drag=null;if(reduced||Math.abs(vel)<.4)return;
+     const spin=()=>{ry+=vel;vel*=.94;apply();if(Math.abs(vel)>.25)raf=requestAnimationFrame(spin);};raf=requestAnimationFrame(spin);};
+   stage.addEventListener('pointerup',endDrag);stage.addEventListener('pointercancel',endDrag);
+   stage.addEventListener('keydown',e=>{if(e.key==='Escape')close();
+     if(e.key==='ArrowLeft'){ry-=24;apply();}if(e.key==='ArrowRight'){ry+=24;apply();}});
+   stage.focus({preventScroll:true});
+ }
  function bindActions(root){
+   root.querySelectorAll('[data-biblo3d]').forEach(b=>b.onclick=()=>{
+     const c=catalog.find(x=>x.id===+b.dataset.biblo3d)||mine.find(x=>x.id===+b.dataset.biblo3d);
+     if(c&&c.photo_url)openBiblo3d(c);});
    root.querySelectorAll('[data-activate]').forEach(b=>b.onclick=async()=>{
      try{await api(`/companions/${b.dataset.activate}/activate`,{method:'POST',body:{}});render();}
      catch(err){toast(err.message);}});
@@ -1994,9 +2066,6 @@ async function viewCompanion(){if(!me)return viewAuth();
  bindActions(app);
  ['bibloSearch','bibloCategory','bibloOrigin','bibloRarity','bibloStatus','bibloSort'].forEach(id=>{
    document.getElementById(id).addEventListener(id==='bibloSearch'?'input':'change',draw);});
- app.querySelectorAll('[data-yumi-photo]').forEach(b=>b.onclick=()=>{
-   document.getElementById('yumiPhoto').src=b.dataset.yumiPhoto;
-   app.querySelectorAll('[data-yumi-photo]').forEach(x=>x.classList.toggle('active',x===b));});
  document.getElementById('feedBtn').onclick=async()=>{const r=await api('/companions/feed',{method:'POST'});
   toast('Seu companheiro ganhou XP! Nível '+r.level);render();};
  document.getElementById('claimBtn').onclick=async()=>{
