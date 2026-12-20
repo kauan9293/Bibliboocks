@@ -638,7 +638,7 @@ async function openBookReader(b) {
         aria-label="Livro aberto. Arraste ou toque nas bordas para virar as páginas.">
         <div class="reader-loading">Abrindo o livro…</div>
       </div>
-      <p class="reader-hint">Arraste a página ou toque nas bordas para folhear</p>
+      <p class="reader-hint">Arraste a página ou toque nas bordas para folhear<span class="reader-rotate-hint"> · vire o celular para ver o livro maior</span></p>
       <div class="reader-controls">
         <button type="button" class="btn small secondary" id="readerPrev">← Página anterior</button>
         <span class="reader-indicator" id="readerIndicator" aria-live="polite"></span>

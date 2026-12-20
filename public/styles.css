@@ -961,3 +961,61 @@ button.user-chip{font:inherit;cursor:pointer}
 @media(prefers-reduced-motion:reduce){
   .reader-book.reader-opening{animation:none}
 }
+
+
+/* ---------- folheio v21: proporção da referência (mais largo que alto) ---------- */
+/* O livro aberto tem proporção fixa ~1,35:1, como na foto: nunca estica
+   em pé no celular; ocupa a largura e fica centrado, com respiro. */
+.reader-book{width:min(1120px,92vw,calc((100dvh - 270px)*1.35));height:auto;aspect-ratio:1.35;
+  min-height:0;margin:auto}
+.reader-stage{overflow:visible}
+/* capa dura atrás, aparecendo nas bordas e embaixo */
+.reader-cover{inset:12px -24px -38px}
+/* bloco de folhas grosso: laterais e, principalmente, a pilha de baixo */
+.reader-block{top:38px;bottom:-28px;width:46px}
+.reader-block-left{left:-38px}.reader-block-right{right:-38px}
+.reader-bottom-block{bottom:-32px;height:46px;width:calc(50% - 4px)}
+.reader-bottom-left{left:-18px}.reader-bottom-right{right:-18px}
+.reader-gutter{bottom:-42px;width:88px;height:28px}
+.reader-floor-shadow{left:2%;right:2%;bottom:-84px;height:96px}
+/* títulos e textos legíveis sobre o papel creme (antes apagados no tema escuro) */
+.reader-page-inner{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  padding:2.2rem 3rem 2.4rem 2.4rem}
+.reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:2.2rem 2.4rem 2.4rem 3rem}
+.reader-page-inner h2,.reader-page-inner h3,.reader-page-inner h4{color:#2c1f10}
+.reader-page-inner h3{border-bottom:1px solid rgba(122,94,52,.35);padding-bottom:.3rem}
+.rp-kicker,.rp-author-top{color:#6b532f}
+.rp-small,.rp-genre,.rp-meta,.rp-books span,.rp-quotes cite,.rp-review span,.rp-empty-note,.rp-back-foot{color:#5d4826}
+.rp-edition dt{color:#5d4826}
+.rp-dropcap::first-letter{color:#6d4c1d}
+.rp-ornament{color:#8a6a35}
+.reader-pagenum{color:#6b532f;font-weight:700}
+.reader-rotate-hint{display:none}
+@media(max-width:767px){
+  /* celular em pé: livro na largura toda, altura pela proporção, centrado */
+  .reader-book{width:min(90vw,calc((100dvh - 285px)*1.35));height:auto;min-height:0}
+  .reader-cover{inset:7px -14px -26px}
+  .reader-block{top:24px;bottom:-19px;width:28px}
+  .reader-block-left{left:-22px}.reader-block-right{right:-22px}
+  .reader-bottom-block{bottom:-22px;height:32px}
+  .reader-bottom-left{left:-10px}.reader-bottom-right{right:-10px}
+  .reader-gutter{bottom:-30px;width:62px;height:20px}
+  .reader-floor-shadow{bottom:-58px;height:70px}
+  .reader-page-inner{padding:1.05rem .95rem 1.5rem .7rem;font-size:.72rem;line-height:1.38;gap:.35rem}
+  .reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:1.05rem .7rem 1.5rem .95rem}
+  .reader-page-inner h2{font-size:1.02rem}
+  .reader-page-inner h3{font-size:.88rem}
+  .rp-edition dl{gap:.26rem}
+  .rp-edition dl div{padding-bottom:.18rem}
+  .rp-logo{width:46px;height:46px}
+}
+@media(max-width:767px) and (orientation:portrait){
+  .reader-rotate-hint{display:inline}
+}
+@media(max-height:500px) and (orientation:landscape){
+  /* celular deitado: o livro cresce, controles compactos */
+  .reader-book{width:min(94vw,calc((100dvh - 150px)*1.35))}
+  .reader-hint{display:none}
+  .reader-page-inner{padding:1.2rem 1.6rem 1.6rem 1.3rem;font-size:.85rem}
+  .reader-right .reader-page-inner,.reader-leaf-front .reader-page-inner{padding:1.2rem 1.3rem 1.6rem 1.6rem}
+}
