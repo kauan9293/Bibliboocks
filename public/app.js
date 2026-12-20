@@ -486,7 +486,8 @@ function book360Html(b) {
       </div>
       <div class="book360-actions">
         <button type="button" class="btn secondary" id="book360Back">Voltar à estante</button>
-        <a class="btn" href="#/livro/${b.id}" id="book360Open">Abrir página do livro</a>
+        <button type="button" class="btn" id="book360Read">${icon('book','icon icon-sm')} Abrir o livro</button>
+        <a class="btn secondary" href="#/livro/${b.id}" id="book360Open">Página do livro</a>
       </div>
     </div></div>`;
 }
@@ -503,6 +504,7 @@ function openBook360(b) {
   const close = () => { cancelAnimationFrame(raf); overlay.remove();
     document.removeEventListener('keydown', onKey); };
   const onKey = e => {
+    if (document.getElementById('readerOverlay')) return;
     if (e.key === 'Escape') close();
     else if (e.key === 'ArrowLeft') { ry -= 18; apply(); }
     else if (e.key === 'ArrowRight') { ry += 18; apply(); }
@@ -513,6 +515,7 @@ function openBook360(b) {
   document.getElementById('book360Close').onclick = close;
   document.getElementById('book360Back').onclick = close;
   document.getElementById('book360Open').onclick = close;
+  document.getElementById('book360Read').onclick = () => openBookReader(b);
   overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
   overlay.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
     const target = +btn.dataset.view;
@@ -543,6 +546,188 @@ function openBook360(b) {
   stage.addEventListener('pointercancel', end);
   stage.focus();
 }
+
+/* ---------- Abrir e folhear: livro aberto em 3D (CSS 3D puro) ----------
+   As páginas usam só dados reais do catálogo/comunidade/leitor — nada do
+   miolo protegido da obra e nenhum capítulo inventado. */
+function readerPages(d) {
+  const b = d.book;
+  const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
+  const pg = (cls, inner) => `<div class="reader-page-inner ${cls}">${inner}</div>`;
+  const pages = [];
+  pages.push(pg('rp-cover-inside', `
+    <img class="logo-img rp-logo" alt="">
+    <p class="rp-kicker">Biblibooks</p>
+    <p class="rp-quote">Cada livro, um universo.</p>
+    <p class="rp-small">Você está folheando a ficha viva desta edição:<br>dados oficiais do catálogo, vozes dos leitores<br>e o seu espaço de leitura.</p>`));
+  pages.push(pg('rp-titlepage', `
+    <p class="rp-author-top">${esc(b.author)}</p>
+    <h2>${esc(b.title)}</h2>
+    <div class="rp-ornament" aria-hidden="true">✦ ✦ ✦</div>
+    ${b.genre ? `<p class="rp-genre">${esc(b.genre)}</p>` : ''}
+    <div class="rp-title-foot">${b.publisher ? `<strong>${esc(b.publisher)}</strong>` : ''}${b.year ? `<span>${b.year}</span>` : ''}</div>`));
+  const editionRows = [
+    ['Título', b.title], ['Autor(a)', b.author], ['Editora', b.publisher], ['Ano', b.year || ''],
+    ['Páginas', b.pages || ''], ['Gênero', b.genre], ['ISBN', b.isbn],
+    ['Classificação', b.age_rating || 'Livre'], ['Avisos de conteúdo', b.triggers]
+  ].filter(([, v]) => v !== '' && v != null);
+  pages.push(pg('rp-edition', `
+    <h3>Dados da edição</h3>
+    <dl>${editionRows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+    ${d.editions.length ? `<h4>Outras edições no catálogo</h4><ul class="rp-list">${d.editions.map(e =>
+      `<li>${esc(e.publisher || 'Editora')}${e.year ? ' · ' + e.year : ''} · ${esc(e.format || 'físico')}${e.pages ? ' · ' + e.pages + ' págs' : ''}${e.isbn ? ' · ISBN ' + esc(e.isbn) : ''}</li>`).join('')}</ul>` : ''}
+    ${b.avg_rating ? `<p class="rp-rating">★ <strong>${b.avg_rating}</strong> · ${b.ratings_count} avaliação(ões) dos leitores</p>` : ''}`));
+  pages.push(pg('rp-synopsis', `
+    <h3>Sinopse</h3>
+    <p class="rp-dropcap">${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
+    ${meta ? `<p class="rp-meta">${esc(meta)}</p>` : ''}`));
+  if (d.otherBooks.length) pages.push(pg('rp-author', `
+    <h3>De ${esc(b.author)} no catálogo</h3>
+    <ul class="rp-list rp-books">${d.otherBooks.map(o =>
+      `<li><strong>${esc(o.title)}</strong>${o.year ? ' · ' + o.year : ''}${o.genre ? '<br><span>' + esc(o.genre) + (o.pages ? ' · ' + o.pages + ' páginas' : '') + '</span>' : ''}</li>`).join('')}</ul>`));
+  if (d.quotes.length) pages.push(pg('rp-quotes', `
+    <h3>Citações dos leitores</h3>
+    ${d.quotes.slice(0, 4).map(q => `<blockquote>“${esc(q.text)}”<cite>${esc(q.name)} · @${esc(q.username)}</cite></blockquote>`).join('')}`));
+  if (d.reviews.length) pages.push(pg('rp-reviews', `
+    <h3>O que dizem os leitores</h3>
+    ${d.reviews.slice(0, 3).map(r => `<div class="rp-review"><strong>${esc(r.name)}</strong> <span>@${esc(r.username)}</span>${r.rating ? ' · ★ ' + r.rating : ''}<p>${esc(r.review)}</p></div>`).join('')}`));
+  const diary = d.myDiary || [], lib = d.myLibrary;
+  const latest = diary[0];
+  const progress = latest && b.pages ? Math.min(100, Math.round((latest.progress_pages || 0) / b.pages * 100)) : 0;
+  pages.push(pg('rp-mine', `
+    <h3>Meu espaço de leitor</h3>
+    ${lib ? `<p class="rp-status">${esc(STATUS[lib.status] || lib.status)}${lib.favorite ? ' · ★ favorito' : ''}</p>` : '<p>Ainda não está na sua biblioteca.</p>'}
+    ${latest ? `
+      ${latest.progress_pages ? `<p>Progresso: <strong>${latest.progress_pages}${b.pages ? ' de ' + b.pages : ''} páginas</strong>${b.pages ? ' (' + progress + '%)' : ''}</p>
+      <div class="rp-progress"><i style="width:${progress}%"></i></div>` : ''}
+      ${latest.rating ? `<p>Sua avaliação: <strong>★ ${latest.rating}</strong></p>` : ''}
+      ${latest.started_at ? `<p>Começou em ${esc(latest.started_at)}</p>` : ''}
+      ${latest.finished_at ? `<p>Terminou em ${esc(latest.finished_at)}</p>` : ''}
+      ${latest.emotions && latest.emotions.length ? `<p>Emoções: ${esc(latest.emotions.join(', '))}</p>` : ''}
+      ${latest.favorite_character ? `<p>Personagem favorito: ${esc(latest.favorite_character)}</p>` : ''}
+      ${latest.favorite_moment ? `<p>Momento favorito: ${esc(latest.favorite_moment)}</p>` : ''}
+      ${latest.song ? `<p>Trilha da leitura: ${esc(latest.song)}</p>` : ''}`
+    : '<p>Registre esta leitura no seu diário para ver progresso, avaliação e emoções aqui.</p>'}`));
+  const notes = diary.filter(e => e.notes || e.review);
+  pages.push(pg('rp-notes', `
+    <h3>Minhas anotações</h3>
+    ${notes.length ? notes.slice(0, 3).map(e => `<div class="rp-note">${e.review ? `<p><strong>Resenha:</strong> ${esc(e.review)}</p>` : ''}${e.notes ? `<p>${esc(e.notes)}</p>` : ''}</div>`).join('')
+      : '<p class="rp-empty-note">Página em branco, esperando suas anotações do diário de leitura.</p><div class="rp-lines" aria-hidden="true"></div>'}`));
+  if (pages.length % 2) pages.push(pg('rp-blank', `<div class="rp-ornament rp-center" aria-hidden="true">✦</div>`));
+  pages.push(pg('rp-back-inside', `
+    <img class="logo-img rp-logo" alt="">
+    <h3>${esc(b.title)}</h3>
+    <p>${esc(b.author)}</p>
+    ${meta ? `<p class="rp-meta">${esc(meta)}</p>` : ''}
+    <div class="rp-back-foot"><span>Biblibooks · Seu universo literário em um só lugar</span>${barcodeHtml(b.isbn)}</div>`));
+  pages.push(pg('rp-end', `
+    <div class="rp-ornament rp-center" aria-hidden="true">✦ ✦ ✦</div>
+    <p class="rp-end-text">Fim desta folheada.<br>Boa leitura!</p>`));
+  return pages;
+}
+async function openBookReader(b) {
+  document.getElementById('readerOverlay')?.remove();
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="reader-overlay" id="readerOverlay" role="dialog" aria-modal="true" aria-label="Folhear ${esc(b.title)}">
+    <div class="reader-card">
+      <div class="reader-head">
+        <div><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
+        <button type="button" class="btn small secondary" id="readerClose" aria-label="Fechar o livro">✕</button>
+      </div>
+      <div class="reader-stage" id="readerStage" tabindex="0"
+        aria-label="Livro aberto. Arraste ou toque nas bordas para virar as páginas.">
+        <div class="reader-loading">Abrindo o livro…</div>
+      </div>
+      <p class="reader-hint">Arraste a página ou toque nas bordas para folhear</p>
+      <div class="reader-controls">
+        <button type="button" class="btn small secondary" id="readerPrev">← Página anterior</button>
+        <span class="reader-indicator" id="readerIndicator" aria-live="polite"></span>
+        <button type="button" class="btn small secondary" id="readerNext">Próxima página →</button>
+      </div>
+      <div class="reader-actions">
+        <button type="button" class="btn" id="readerBack">Fechar o livro</button>
+      </div>
+    </div></div>`);
+  const overlay = document.getElementById('readerOverlay');
+  const stage = document.getElementById('readerStage');
+  const indicator = document.getElementById('readerIndicator');
+  const prevBtn = document.getElementById('readerPrev');
+  const nextBtn = document.getElementById('readerNext');
+  let pages = [], spread = 0, flipping = false;
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowRight') turn(1);
+    else if (e.key === 'ArrowLeft') turn(-1);
+  };
+  document.addEventListener('keydown', onKey, true);
+  document.getElementById('readerClose').onclick = close;
+  document.getElementById('readerBack').onclick = close;
+  overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
+  const totalSpreads = () => Math.ceil(pages.length / 2);
+  const pageHtml = i => pages[i] != null
+    ? pages[i] + `<span class="reader-pagenum">${i + 1}</span>` : '';
+  function render(leafFront, leafBack, dir) {
+    const left = spread * 2, right = left + 1;
+    stage.innerHTML = `<div class="reader-book" id="readerBook">
+      <div class="reader-cover" aria-hidden="true"></div>
+      <div class="reader-page reader-left">${pageHtml(dir < 0 && leafBack != null ? left - 2 : left)}</div>
+      <div class="reader-page reader-right">${pageHtml(dir > 0 && leafFront != null ? right + 2 : right)}</div>
+      ${leafFront != null ? `<div class="reader-leaf" id="readerLeaf">
+        <div class="reader-leaf-face reader-leaf-front">${pageHtml(leafFront)}</div>
+        <div class="reader-leaf-face reader-leaf-back">${pageHtml(leafBack)}</div></div>` : ''}
+      <div class="reader-spine-shadow" aria-hidden="true"></div>
+      <button type="button" class="reader-edge reader-edge-left" id="readerEdgePrev" aria-label="Página anterior"></button>
+      <button type="button" class="reader-edge reader-edge-right" id="readerEdgeNext" aria-label="Próxima página"></button>
+    </div>`;
+    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}`;
+    prevBtn.disabled = spread <= 0; nextBtn.disabled = spread >= totalSpreads() - 1;
+    document.getElementById('readerEdgePrev').onclick = () => turn(-1);
+    document.getElementById('readerEdgeNext').onclick = () => turn(1);
+    bindDrag();
+  }
+  function turn(dir) {
+    if (flipping || !pages.length) return;
+    const target = spread + dir;
+    if (target < 0 || target >= totalSpreads()) return;
+    flipping = true;
+    if (dir > 0) render(spread * 2 + 1, spread * 2 + 2, 1);
+    else render(spread * 2 - 1, spread * 2, -1);
+    const leaf = document.getElementById('readerLeaf');
+    if (dir < 0) leaf.classList.add('turn-prev');
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      leaf.classList.add(dir > 0 ? 'turn-next' : 'go');
+    }));
+    setTimeout(() => { spread = target; flipping = false; render(); }, 720);
+  }
+  function bindDrag() {
+    const book = document.getElementById('readerBook');
+    if (!book) return;
+    let drag = null;
+    book.addEventListener('pointerdown', e => {
+      if (e.target.closest('.reader-edge')) return;
+      drag = { x: e.clientX };
+    });
+    book.addEventListener('pointerup', e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x; drag = null;
+      if (dx < -42) turn(1); else if (dx > 42) turn(-1);
+    });
+    book.addEventListener('pointercancel', () => { drag = null; });
+  }
+  prevBtn.onclick = () => turn(-1);
+  nextBtn.onclick = () => turn(1);
+  try {
+    const data = await api(`/books/${b.id}/folhear`);
+    if (!document.getElementById('readerOverlay')) return;
+    pages = readerPages(data);
+    render();
+    stage.focus();
+  } catch (err) {
+    stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
+  }
+}
+
 function initShelf3d(library) {
   const scene = document.getElementById('shelf3dScene');
   if (!scene) return;

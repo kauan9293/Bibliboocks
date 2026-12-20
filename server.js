@@ -534,6 +534,23 @@ async function api(req, res, url) {
       +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id));
     return send(res, 201, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid))), user.id) });
   }
+  const folhearMatch = route.match(/^books\/(\d+)\/folhear$/);
+  if (folhearMatch && method === 'GET') {
+    const b = (await dbGet('SELECT * FROM books WHERE id=?', +folhearMatch[1]));
+    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    const editions = (await dbAll('SELECT publisher,year,isbn,format,pages FROM editions WHERE book_id=? ORDER BY id', b.id));
+    const quotes = (await dbAll(`SELECT p.text,p.created_at,u.name,u.username FROM posts p JOIN users u ON u.id=p.user_id
+      WHERE p.book_id=? AND p.kind='quote' ORDER BY p.id DESC LIMIT 12`, b.id));
+    const reviews = (await dbAll(`SELECT d.rating,d.review,u.name,u.username FROM diary d JOIN users u ON u.id=d.user_id
+      WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 12`, b.id));
+    const otherBooks = (await dbAll('SELECT id,title,year,genre,pages FROM books WHERE author=? AND id<>? ORDER BY year,title LIMIT 12', b.author, b.id));
+    const myDiary = user ? (await dbAll(`SELECT started_at,finished_at,progress_pages,rating,review,notes,emotions,
+      favorite_character,favorite_couple,favorite_moment,song,format,created_at FROM diary
+      WHERE user_id=? AND book_id=? ORDER BY id DESC`, user.id, b.id))
+      .map(r => ({ ...r, emotions: JSON.parse(r.emotions || '[]') })) : [];
+    const myLibrary = user ? (await dbGet('SELECT status,favorite FROM library WHERE user_id=? AND book_id=?', user.id, b.id)) : null;
+    return send(res, 200, { book: await bookWithStats(b, user?.id), editions, quotes, reviews, otherBooks, myDiary, myLibrary });
+  }
   const bookMatch = route.match(/^books\/(\d+)$/);
   if (bookMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
