@@ -1373,3 +1373,94 @@ button.user-chip{font:inherit;cursor:pointer}
   .book360-overlay,.book360-enter .book360,
   .book360-enter .book360-top,.book360-enter .book360-controls{animation:none}
 }
+
+/* ---------- v30: ao tocar, o livro solto ABRE ali mesmo ----------
+   A capa articulada gira abrindo sobre a primeira página enquanto o livro
+   se ajeita e cresce; o folheio entra em crossfade com a capa já aberta,
+   sem corte nem troca brusca de tela. Fechar faz o caminho inverso. */
+.book360{transition:filter .42s ease}
+.book360-top,.book360-controls{transition:opacity .45s ease,transform .45s ease}
+.book360-opening .book360-top{opacity:0;transform:translateY(-10px);pointer-events:none}
+.book360-opening .book360-controls{opacity:0;transform:translateY(12px);pointer-events:none}
+.book360-opening .book360-close{pointer-events:none}
+.book360-opening .book360-stage{cursor:default}
+.book360-handoff .book360{filter:brightness(.8) saturate(.92)}
+/* primeira página revelada sob a capa que abre */
+.b360-open-page{position:absolute;inset:3px 3px 3px 6px;z-index:4;pointer-events:none;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.55rem;
+  text-align:center;padding:1.4rem 1.1rem;color:#3a2f20;font-family:var(--serif);
+  transform:translateZ(calc(var(--bd)/2 + 1px));opacity:0;
+  border-radius:3px 9px 9px 3px;
+  background:
+    linear-gradient(90deg,rgba(96,72,38,.5),transparent 14%,rgba(255,255,255,.55) 46%,transparent 78%,rgba(160,128,78,.28)),
+    radial-gradient(115% 80% at 50% -6%,rgba(255,255,255,.95),transparent 55%),
+    linear-gradient(180deg,#fffaf0,#fbf2dc 58%,#f1e2bf);
+  box-shadow:inset 34px 0 36px -22px rgba(96,72,38,.65),inset 0 -22px 26px -16px rgba(150,116,70,.55);
+  transition:opacity .38s ease .34s}
+.b360-open-page strong{font-size:1.32rem;line-height:1.22;color:#2c1f10}
+.b360-open-page span{letter-spacing:.18em;text-transform:uppercase;font-size:.78rem;color:#6b532f}
+.b360-open-page small{color:#8a6a35;letter-spacing:.5em}
+.b360-open-logo{width:56px;height:56px;border-radius:50%;object-fit:cover;
+  box-shadow:0 8px 20px rgba(40,26,10,.35)}
+.book360-opening .b360-open-page{opacity:1}
+/* capa articulada na lombada: clone exato da capa, gira abrindo */
+.b360-open-cover{position:absolute;inset:0;z-index:5;pointer-events:none;
+  transform-origin:left center;transform-style:preserve-3d;opacity:0;
+  transform:translateZ(calc(var(--bd)/2 + 2px)) rotateY(0deg);
+  transition:transform 1.04s cubic-bezier(.32,.62,.24,1) .26s,opacity .12s ease}
+.book360-opening .b360-open-cover{opacity:1;
+  transform:translateZ(calc(var(--bd)/2 + 2px)) rotateY(-168deg)}
+.b360-open-cover-front,.b360-open-cover-back{position:absolute;inset:0;overflow:hidden;
+  backface-visibility:hidden;-webkit-backface-visibility:hidden}
+.b360-open-cover-front{border-radius:4px 9px 9px 4px;
+  background:linear-gradient(155deg,hsl(var(--hue) 48% 42%),hsl(var(--hue) 55% 26%));
+  box-shadow:inset 10px 0 18px rgba(0,0,0,.48),inset 2px 0 3px rgba(255,255,255,.32),
+    inset 0 0 0 1px rgba(255,255,255,.14),-18px 24px 38px rgba(0,0,0,.45)}
+.b360-open-cover-front img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.b360-open-cover-front::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(105deg,transparent 32%,rgba(255,255,255,.2) 54%,transparent 76%),
+    linear-gradient(90deg,rgba(0,0,0,.5),transparent 9%)}
+.b360-open-cover-back{transform:rotateY(180deg);border-radius:9px 4px 4px 9px;
+  background:
+    linear-gradient(-90deg,rgba(96,72,38,.42),transparent 16%,rgba(255,255,255,.4) 52%,transparent 82%,rgba(160,128,78,.3)),
+    linear-gradient(180deg,#f6ecd4,#ead9b4 62%,#dec79c);
+  box-shadow:inset -8px 0 18px rgba(96,72,38,.45),inset 0 0 0 1px rgba(122,94,52,.25)}
+/* fechando: a capa volta devagar e a página some sob ela */
+.book360-closing-cover .b360-open-cover{opacity:1;
+  transition:transform .74s cubic-bezier(.32,.62,.24,1) 0s,opacity .18s ease .58s}
+.book360-closing-cover .b360-open-page{opacity:1;transition:opacity .25s ease .42s}
+/* folheio contínuo: entra em crossfade, sem repetir a capa abrindo */
+.reader-overlay{transition:opacity .45s ease}
+.reader-continuous{opacity:0;pointer-events:none;transition:opacity .42s ease}
+.reader-continuous.reader-reveal{opacity:1;pointer-events:auto}
+.reader-continuous .reader-open-cover{display:none}
+.reader-continuous .reader-head,.reader-continuous .reader-hint,
+.reader-continuous .reader-controls,.reader-continuous .reader-actions{
+  opacity:0;transform:translateY(10px);transition:opacity .5s ease .14s,transform .5s ease .14s}
+.reader-continuous.reader-reveal .reader-head,.reader-continuous.reader-reveal .reader-hint,
+.reader-continuous.reader-reveal .reader-controls,.reader-continuous.reader-reveal .reader-actions{
+  opacity:1;transform:none}
+.reader-book.reader-from-tap{animation:readerFromTapIn .9s cubic-bezier(.25,.7,.3,1)}
+@keyframes readerFromTapIn{
+  0%{transform:rotateX(14deg) scale(.94) translateY(14px);opacity:.55}
+  62%{transform:rotateX(9deg) scale(1.005) translateY(0);opacity:1}
+  100%{transform:rotateX(10deg) scale(1);opacity:1}}
+.reader-continuous:not(.reader-reveal) .reader-book,
+.reader-continuous:not(.reader-reveal) .reader-left,
+.reader-continuous:not(.reader-reveal) .reader-right,
+.reader-continuous:not(.reader-reveal) .reader-floor-shadow{animation-play-state:paused}
+/* fechar o folheio: o livro se fecha e some suave, revelando o solto atrás */
+.reader-closing{opacity:0!important;pointer-events:none}
+.reader-closing .reader-book{animation:readerCloseBook .48s cubic-bezier(.4,.6,.3,1) forwards}
+@keyframes readerCloseBook{
+  from{transform:rotateX(10deg) scale(1);opacity:1}
+  to{transform:rotateX(16deg) scale(.92) translateY(16px);opacity:.25}}
+@media(max-width:767px){
+  .b360-open-page strong{font-size:1.08rem}
+  .b360-open-logo{width:46px;height:46px}
+}
+@media(prefers-reduced-motion:reduce){
+  .b360-open-cover,.b360-open-page{display:none}
+  .reader-continuous,.reader-overlay{transition:none}
+  .reader-book.reader-from-tap,.reader-closing .reader-book{animation:none}
+}
