@@ -503,6 +503,10 @@ function barcodeHtml(isbn) {
 function book360Html(b) {
   const depth = Math.max(34, Math.min(72, Math.round(26 + (b.pages || 280) / 11)));
   const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
+  const infoRows = [
+    ['Editora', b.publisher], ['Ano', b.year || ''], ['Páginas', b.pages || ''],
+    ['Gênero', b.genre], ['ISBN', b.isbn], ['Classificação', b.age_rating || 'Livre']
+  ].filter(([, v]) => v !== '' && v != null);
   /* Sem cartão/página: o livro fica SOLTO, flutuando sobre a biblioteca
      desfocada atrás, só com controles discretos flutuando. */
   return `<div class="book360-overlay" id="book360Overlay" role="dialog" aria-modal="true"
@@ -541,15 +545,23 @@ function book360Html(b) {
           <div class="b360-face b360-top" aria-hidden="true"></div>
           <div class="b360-face b360-bottom" aria-hidden="true"></div>
           <div class="b360-open-page" aria-hidden="true">
-            <img class="logo-img b360-open-logo" alt="">
-            <strong>${esc(b.title)}</strong><span>${esc(b.author)}</span><small>✦ ✦ ✦</small>
+            <h3>Sinopse</h3>
+            <p class="b360-open-synopsis">${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
+            ${meta ? `<p class="b360-open-meta">${esc(meta)}</p>` : ''}
           </div>
           <div class="b360-open-cover" aria-hidden="true">
             <div class="b360-open-cover-front">
               <span class="book3d-fallback"><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small></span>
               ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" onerror="this.remove()">` : ''}
             </div>
-            <div class="b360-open-cover-back"></div>
+            <div class="b360-open-cover-back">
+              <div class="b360-open-info">
+                <span class="b360-open-author">${esc(b.author)}</span>
+                <strong>${esc(b.title)}</strong>
+                <small aria-hidden="true">✦ ✦ ✦</small>
+                <dl>${infoRows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -636,7 +648,7 @@ function openBook360(b, opts = {}) {
     const t0 = performance.now();
     requestAnimationFrame(() => overlay.classList.remove('book360-opening'));
     const step = now => {
-      const p = Math.min(1, (now - t0) / 850), e = p * p * (3 - 2 * p);
+      const p = Math.min(1, (now - t0) / 1250), e = p * p * (3 - 2 * p);
       ry = from.ry + (targetRy - from.ry) * e;
       rx = from.rx + (-8 - from.rx) * e;
       bookScale = from.scale + (1 - from.scale) * e;
@@ -664,7 +676,7 @@ function openBook360(b, opts = {}) {
     overlay.classList.add('book360-opening');
     stage.setAttribute('aria-busy', 'true');
     const started = performance.now();
-    const DURATION = 1250;
+    const DURATION = 1650;
     let readerReady = false, failed = false, animDone = false;
     const controller = openBookReader(b, {
       continuous: true,
@@ -704,7 +716,7 @@ function openBook360(b, opts = {}) {
       const p = Math.min(1, (now - started) / DURATION);
       const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
       ry = from.ry + (targetRy - from.ry) * e;
-      rx = from.rx + (10 - from.rx) * e;
+      rx = from.rx + (16 - from.rx) * e;
       bookScale = 1 + (targetScale - 1) * e;
       bookX = targetX * e;
       bookY = 10 * e;
@@ -776,31 +788,24 @@ function readerPages(d) {
   const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
   const pg = (cls, inner) => `<div class="reader-page-inner ${cls}">${inner}</div>`;
   const pages = [];
-  pages.push(pg('rp-cover-inside', `
-    <img class="logo-img rp-logo" alt="">
-    <p class="rp-kicker">Biblibooks</p>
-    <p class="rp-quote">Cada livro, um universo.</p>
-    <p class="rp-small">Você está folheando a ficha viva desta edição:<br>dados oficiais do catálogo, vozes dos leitores<br>e o seu espaço de leitura.</p>`));
-  pages.push(pg('rp-titlepage', `
-    <p class="rp-author-top">${esc(b.author)}</p>
-    <h2>${esc(b.title)}</h2>
-    <div class="rp-ornament" aria-hidden="true">✦ ✦ ✦</div>
-    ${b.genre ? `<p class="rp-genre">${esc(b.genre)}</p>` : ''}
-    <div class="rp-title-foot">${b.publisher ? `<strong>${esc(b.publisher)}</strong>` : ''}${b.year ? `<span>${b.year}</span>` : ''}</div>`));
   const editionRows = [
     ['Título', b.title], ['Autor(a)', b.author], ['Editora', b.publisher], ['Ano', b.year || ''],
     ['Páginas', b.pages || ''], ['Gênero', b.genre], ['ISBN', b.isbn],
     ['Classificação', b.age_rating || 'Livre'], ['Avisos de conteúdo', b.triggers]
   ].filter(([, v]) => v !== '' && v != null);
-  pages.push(pg('rp-edition', `
-    <h3>Dados da edição</h3>
+  /* Ao abrir, as informações já aparecem direto (referência em vídeo):
+     esquerda = título, autor e dados principais; direita = sinopse. */
+  pages.push(pg('rp-info-left', `
+    <p class="rp-author-top">${esc(b.author)}</p>
+    <h2>${esc(b.title)}</h2>
+    <div class="rp-ornament" aria-hidden="true">✦ ✦ ✦</div>
     <dl>${editionRows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-    ${d.editions.length ? `<h4>Outras edições no catálogo</h4><ul class="rp-list">${d.editions.map(e =>
-      `<li>${esc(e.publisher || 'Editora')}${e.year ? ' · ' + e.year : ''} · ${esc(e.format || 'físico')}${e.pages ? ' · ' + e.pages + ' págs' : ''}${e.isbn ? ' · ISBN ' + esc(e.isbn) : ''}</li>`).join('')}</ul>` : ''}
     ${b.avg_rating ? `<p class="rp-rating">★ <strong>${b.avg_rating}</strong> · ${b.ratings_count} avaliação(ões) dos leitores</p>` : ''}`));
-  pages.push(pg('rp-synopsis', `
+  pages.push(pg('rp-info-right rp-synopsis', `
     <h3>Sinopse</h3>
     <p class="rp-dropcap">${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
+    ${d.editions.length ? `<h4>Outras edições no catálogo</h4><ul class="rp-list">${d.editions.map(e =>
+      `<li>${esc(e.publisher || 'Editora')}${e.year ? ' · ' + e.year : ''} · ${esc(e.format || 'físico')}${e.pages ? ' · ' + e.pages + ' págs' : ''}${e.isbn ? ' · ISBN ' + esc(e.isbn) : ''}</li>`).join('')}</ul>` : ''}
     ${meta ? `<p class="rp-meta">${esc(meta)}</p>` : ''}`));
   if (d.otherBooks.length) pages.push(pg('rp-author', `
     <h3>De ${esc(b.author)} no catálogo</h3>
@@ -933,7 +938,7 @@ function openBookReader(b, opts = {}) {
     setTimeout(() => {
       overlay.remove(); document.removeEventListener('keydown', onKey, true);
       opts.onClosed?.();
-    }, reducedMotion ? 0 : 480);
+    }, reducedMotion ? 0 : 650);
   };
   const onKey = e => {
     if (!revealed || closing) return;
