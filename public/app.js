@@ -4,6 +4,8 @@ const app = document.getElementById('app');
 let me = null;
 const STATUS = { 'quero-ler':'Quero ler', 'lendo':'Lendo', 'lidos':'Lidos', 'quero-reler':'Quero reler',
   'em-pausa':'Em pausa', 'abandonados':'Abandonados' };
+const STATUS_ICONS = { 'quero-ler':'bookmark', 'lendo':'book', 'lidos':'check',
+  'quero-reler':'repost', 'em-pausa':'clock', 'abandonados':'ban' };
 const EMOTIONS = [['face-happy','Felicidade'],['face-sad','Tristeza'],['face-angry','Raiva'],['heart','Amor'],['face-anxious','Ansiedade'],['face-surprise','Surpresa'],['face-fear','Medo'],['face-tear','Saudade'],['face-star','Empolgação'],['face-frustrated','Frustração']];
 const MOODS = [['face-calm','Tranquilo'],['face-star','Empolgado'],['face-tear','Emocionado'],['face-anxious','Ansioso'],['face-sleepy','Cansado'],['flame','Viciado na leitura'],['thought','Reflexivo']];
 /* remove emoji de valores antigos salvos (emoções/humor) e devolve o ícone monocromático correspondente */
@@ -460,7 +462,7 @@ function shelf3dBook(b) {
     <span class="spine-author">${esc(b.author)}</span>
   </button>`;
 }
-function shelf3dHtml(library) {
+function shelf3dHtml(library, emptyText) {
   const perRow = innerWidth < 640 ? 8 : innerWidth < 1050 ? 12 : 16;
   const rows = [];
   if (library.length) { for (let i = 0; i < library.length; i += perRow) rows.push(library.slice(i, i + perRow)); }
@@ -475,13 +477,13 @@ function shelf3dHtml(library) {
       </div>`).join('')}
       ${library.length ? '' : `<div class="shelf3d-empty">
         <img class="logo-img empty-logo" alt="">
-        <p><strong>Sua estante está esperando os primeiros livros.</strong></p>
+        <p><strong>${esc(emptyText || 'Sua estante está esperando os primeiros livros.')}</strong></p>
         <a class="btn small" href="#/explorar">Explorar o catálogo</a></div>`}
     </div>
     <div class="shelf3d-bar">
       <span class="shelf3d-caption" id="shelf3dCaption">${library.length
         ? 'Lombadas à mostra, como numa estante de verdade · toque em um livro para ver em 360°'
-        : 'Adicione livros para encher a estante'}</span>
+        : esc(emptyText || 'Adicione livros para encher a estante')}</span>
     </div></div>`;
 }
 function barcodeHtml(isbn) {
@@ -865,16 +867,57 @@ function initShelf3d(library) {
 async function viewLibrary() {
   if (!me) return viewAuth();
   const { library, shelves } = await api('/library');
-  const filter = new URLSearchParams(location.hash.split('?')[1] || '').get('f') || 'todas';
+  const rawFilter = new URLSearchParams(location.hash.split('?')[1] || '').get('f') || 'todas';
+  const filter = (rawFilter === 'todas' || rawFilter === 'favoritos' || STATUS[rawFilter]) ? rawFilter : 'todas';
+  const countOf = k => k === 'todas' ? library.length
+    : k === 'favoritos' ? library.filter(b => b.favorite).length
+    : library.filter(b => b.status === k).length;
   const shown = library.filter(b => filter === 'todas' ? true : filter === 'favoritos' ? b.favorite : b.status === filter);
+  /* um botão claro para cada status: apertou, aparecem só os livros daquele status.
+     "Quero reler"/"Em pausa" só ganham botão quando têm livro (ou estão selecionados),
+     para a barra ficar limpa com os status principais. */
+  const mainFilters = [['todas', 'Todas', 'shelf'], ['quero-ler', STATUS['quero-ler'], STATUS_ICONS['quero-ler']],
+    ['lendo', STATUS.lendo, STATUS_ICONS.lendo], ['lidos', STATUS.lidos, STATUS_ICONS.lidos],
+    ['abandonados', STATUS.abandonados, STATUS_ICONS.abandonados], ['favoritos', 'Favoritos', 'heart']];
+  const extraFilters = ['quero-reler', 'em-pausa']
+    .filter(k => countOf(k) > 0 || filter === k)
+    .map(k => [k, STATUS[k], STATUS_ICONS[k]]);
+  const filters = [...mainFilters.slice(0, 5), ...extraFilters, mainFilters[5]];
+  const cardOf = b => bookCard({ ...b, my_status: b.status, my_favorite: b.favorite });
+  const sectionHtml = (key, title, ic, books) => `
+    <section class="lib-section" data-lib-section="${key}">
+      <h2 class="lib-section-title">${icon(ic, 'icon icon-sm')} ${esc(title)}
+        <span class="lib-count">${books.length} ${books.length === 1 ? 'livro' : 'livros'}</span></h2>
+      ${books.length ? `<div class="grid">${books.map(cardOf).join('')}</div>`
+        : `<div class="empty lib-empty">Nenhum livro em “${esc(title)}” ainda.</div>`}
+    </section>`;
+  /* Em "Todas", os livros vêm separados em seções por status;
+     filtrando, aparece só a seção daquele status. */
+  const sectionsHtml = !library.length
+    ? `<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum livro aqui ainda. Explore o catálogo e adicione suas leituras! ${icon('heart','icon icon-sm')}</div>`
+    : filter === 'todas'
+      ? Object.entries(STATUS)
+          .map(([k, v]) => [k, v, library.filter(b => b.status === k)])
+          .filter(([, , books]) => books.length)
+          .map(([k, v, books]) => sectionHtml(k, v, STATUS_ICONS[k], books)).join('')
+      : filter === 'favoritos'
+        ? sectionHtml('favoritos', 'Favoritos', 'heart', shown)
+        : sectionHtml(filter, STATUS[filter], STATUS_ICONS[filter], shown);
+  const filterLabel = filter === 'todas' ? 'todos os status'
+    : filter === 'favoritos' ? 'Favoritos' : STATUS[filter];
   app.innerHTML = `<h1>${icon('shelf','icon icon-sm')} Minha Biblioteca</h1>
-    <div class="chips">${[['todas','Todas'],['favoritos', icon('heart','icon icon-sm') + ' Favoritos'],...Object.entries(STATUS)].map(([k, v]) =>
-      `<button class="chip ${filter === k ? 'active' : ''}" data-filter="${k}">${v} (${k === 'todas' ? library.length :
-        k === 'favoritos' ? library.filter(b => b.favorite).length : library.filter(b => b.status === k).length})</button>`).join('')}</div>
-    ${shown.length ? `<div class="grid">${shown.map(bookCard).join('')}</div>`
-      : `<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum livro aqui ainda. Explore o catálogo e adicione suas leituras! ${icon('heart','icon icon-sm')}</div>`}
-    <h2 class="section">${icon('museum','icon icon-sm')} Estante 3D</h2>
-    ${shelf3dHtml(library)}
+    <div class="lib-filters" role="group" aria-label="Filtrar livros por status">
+      <p class="lib-filters-label">${icon('bookmark','icon icon-sm')} Filtrar por status — toque em um botão para ver só os livros dele:</p>
+      <div class="lib-filter-btns">${filters.map(([k, v, ic]) =>
+        `<button type="button" class="chip lib-filter-btn ${filter === k ? 'active' : ''}" data-filter="${k}"
+          aria-pressed="${filter === k}">${icon(ic, 'icon icon-sm')} ${esc(v)}
+          <span class="lib-filter-count">${countOf(k)}</span></button>`).join('')}</div>
+    </div>
+    ${sectionsHtml}
+    <h2 class="section">${icon('museum','icon icon-sm')} Estante 3D
+      <span class="lib-count">${esc(filterLabel)} · ${shown.length} ${shown.length === 1 ? 'livro' : 'livros'}</span></h2>
+    ${shelf3dHtml(shown, library.length && !shown.length
+      ? `Nenhum livro em “${filterLabel}” para mostrar na estante.` : '')}
     <h2 class="section">${icon('dice','icon icon-sm')} Sorteador Literário</h2>
     <div class="card"><div class="row"><div class="field"><label>Sortear quantos?</label>
       <select id="drawCount"><option>1</option><option>3</option><option>5</option></select></div>
@@ -899,8 +942,11 @@ async function viewLibrary() {
       <div class="field"><label>Descrição</label><input name="description"></div>
       <label><input type="checkbox" name="is_public" checked style="width:auto"> Estante pública</label>
       <div style="margin-top:.7rem"><button class="btn">Criar estante</button></div></form></div>`;
-  initShelf3d(library);
-  app.querySelectorAll('[data-filter]').forEach(c => c.onclick = () => location.hash = '#/biblioteca?f=' + c.dataset.filter);
+  initShelf3d(shown);
+  app.querySelectorAll('[data-filter]').forEach(c => c.onclick = () => {
+    const target = '#/biblioteca?f=' + c.dataset.filter;
+    if (location.hash === target) render(); else location.hash = target;
+  });
   document.getElementById('drawBtn').onclick = async () => {
     const q = `?count=${document.getElementById('drawCount').value}&exclude_read=${document.getElementById('drawExclude').checked ? 1 : 0}`;
     const { books } = await api('/sorteador' + q);
