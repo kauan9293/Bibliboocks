@@ -451,7 +451,11 @@ function spineHue(b) { let h = 0; for (const c of String(b.title || '')) h = (h 
 function spineWidth(b) { return Math.max(30, Math.min(58, Math.round(22 + (b.pages || 280) / 16))); }
 function spineStyle(b) {
   const cover = b.cover_url ? `background-image:linear-gradient(90deg,rgba(0,0,0,.42),rgba(0,0,0,.08) 30%,rgba(255,255,255,.16) 50%,rgba(0,0,0,.14) 72%,rgba(0,0,0,.5)),url('${esc(b.cover_url)}');` : '';
-  return `--sw:${spineWidth(b)}px;--hue:${spineHue(b)};--hs:${(0.93 + (spineHue(b) % 8) / 100).toFixed(2)};${cover}`;
+  const seed = spineHue(b);
+  // inclinação e profundidade naturais, estáveis por livro (como numa estante real)
+  const lean = (((seed % 13) - 6) / 10).toFixed(2);        // -0,6° a +0,6°
+  const pull = (seed % 5 === 0) ? -3 : (seed % 7 === 0) ? 2 : 0; // alguns levemente puxados/recuados
+  return `--sw:${spineWidth(b)}px;--hue:${seed};--hs:${(0.93 + (seed % 8) / 100).toFixed(2)};--lean:${lean}deg;--pull:${pull}px;${cover}`;
 }
 function shelf3dBook(b) {
   return `<button type="button" class="spine-book" style="${spineStyle(b)}" data-book-id="${b.id}"
@@ -558,7 +562,20 @@ function openBook360(b) {
   const stage = document.getElementById('book360Stage');
   const book = document.getElementById('book360');
   let rx = -8, ry = -24, drag = null, vel = 0, raf = null;
-  const apply = () => { book.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`; };
+  const shadow = overlay.querySelector('.book360-shadow');
+  const apply = () => {
+    book.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
+    // luz dinâmica: o brilho varre a capa e a sombra acompanha o giro, como num objeto real
+    const rad = ry * Math.PI / 180;
+    const facing = Math.abs(Math.cos(rad));            // 1 = capa/contracapa de frente, 0 = lombada/páginas
+    book.style.setProperty('--gloss-x', `${50 + Math.sin(rad) * 46}%`);
+    book.style.setProperty('--face-light', (0.72 + facing * 0.28).toFixed(3));
+    if (shadow) {
+      const w = 0.55 + facing * 0.45;
+      shadow.style.transform = `translateX(calc(-50% + ${(-Math.sin(rad) * 26).toFixed(1)}px)) scaleX(${w.toFixed(3)})`;
+      shadow.style.opacity = (0.55 + facing * 0.45).toFixed(3);
+    }
+  };
   const clampRx = v => Math.max(-62, Math.min(62, v));
   apply();
   const close = () => { cancelAnimationFrame(raf); overlay.remove();
