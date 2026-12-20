@@ -512,7 +512,7 @@ function book360Html(b) {
         <button type="button" class="book360-close" id="book360Close" aria-label="Voltar à estante">✕</button>
       </div>
       <div class="book360-stage" id="book360Stage" tabindex="0"
-        aria-label="Arraste para girar o livro e ver todos os lados">
+        aria-label="Arraste para girar o livro e ver todos os lados. Toque no livro ou pressione Enter para abri-lo e folhear as páginas">
         <div class="book360-shadow" aria-hidden="true"></div>
         <div class="book360" id="book360" style="--bd:${depth}px;--hue:${spineHue(b)}">
           <div class="b360-face b360-front">
@@ -543,7 +543,7 @@ function book360Html(b) {
         </div>
       </div>
       <div class="book360-controls">
-        <p class="book360-hint">Arraste o livro para girar e ver todos os lados</p>
+        <p class="book360-hint">Arraste para girar · toque no livro para abrir</p>
         <div class="book360-views" role="group" aria-label="Ver um lado do livro">
           <button type="button" class="book360-chip" data-view="0">Capa</button>
           <button type="button" class="book360-chip" data-view="90">Lombada</button>
@@ -552,7 +552,6 @@ function book360Html(b) {
         </div>
         <div class="book360-actions">
           <button type="button" class="book360-ghost" id="book360Back">Voltar à estante</button>
-          <button type="button" class="btn book360-read" id="book360Read">${icon('book','icon icon-sm')} Abrir o livro</button>
           <a class="book360-ghost" href="#/livro/${b.id}" id="book360Open">Página do livro</a>
         </div>
       </div>
@@ -602,7 +601,8 @@ function openBook360(b, opts = {}) {
     document.removeEventListener('keydown', onKey); };
   const onKey = e => {
     if (document.getElementById('readerOverlay')) return;
-    if (e.key === 'Escape') close();
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === stage) { e.preventDefault(); openBookReader(b); }
+    else if (e.key === 'Escape') close();
     else if (e.key === 'ArrowLeft') { ry -= 18; apply(); }
     else if (e.key === 'ArrowRight') { ry += 18; apply(); }
     else if (e.key === 'ArrowUp') { rx = clampRx(rx - 10); apply(); }
@@ -612,7 +612,6 @@ function openBook360(b, opts = {}) {
   document.getElementById('book360Close').onclick = close;
   document.getElementById('book360Back').onclick = close;
   document.getElementById('book360Open').onclick = close;
-  document.getElementById('book360Read').onclick = () => openBookReader(b);
   overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
   overlay.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
     const target = +btn.dataset.view;
@@ -622,19 +621,26 @@ function openBook360(b, opts = {}) {
   });
   stage.addEventListener('pointerdown', e => {
     cancelAnimationFrame(raf); vel = 0;
-    drag = { x: e.clientX, y: e.clientY, rx, ry, t: performance.now() };
+    drag = { x: e.clientX, y: e.clientY, rx, ry, t: performance.now(), start: performance.now(),
+      moved: 0, onBook: !!e.target.closest('.book360') };
     stage.classList.add('dragging'); stage.setPointerCapture(e.pointerId);
   });
   stage.addEventListener('pointermove', e => {
     if (!drag) return;
+    drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.x, e.clientY - drag.y));
     const now = performance.now(), dt = Math.max(1, now - drag.t);
     const nextRy = drag.ry + (e.clientX - drag.x) * 0.55;
     vel = (nextRy - ry) / dt * 16;
     ry = nextRy; rx = clampRx(drag.rx - (e.clientY - drag.y) * 0.35);
     drag.t = now; apply();
   });
-  const end = () => {
-    if (!drag) return; drag = null; stage.classList.remove('dragging');
+  const end = e => {
+    if (!drag) return;
+    // toque no livro (sem arrastar) abre direto para o folheio; arrasto só gira
+    const tap = e.type === 'pointerup' && drag.onBook && drag.moved < 10 &&
+      performance.now() - drag.start < 600;
+    drag = null; stage.classList.remove('dragging');
+    if (tap) { openBookReader(b); return; }
     const spin = () => { if (Math.abs(vel) < 0.08) return;
       ry += vel; vel *= 0.94; apply(); raf = requestAnimationFrame(spin); };
     spin();

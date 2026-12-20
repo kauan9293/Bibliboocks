@@ -1359,7 +1359,8 @@ button.user-chip{font:inherit;cursor:pointer}
   border:1px solid rgba(255,255,255,.3);background:rgba(10,24,54,.4);color:#eaf4ff;
   backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 .book360-ghost:hover{background:rgba(10,24,54,.68)}
-.book360-read{border-radius:999px;box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.book360{cursor:pointer}
+.book360-stage.dragging .book360{cursor:grabbing}
 @media(max-width:767px){
   .book360{--bw:212px;--bh:318px}
   .book360-stage{height:auto}
