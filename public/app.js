@@ -667,15 +667,24 @@ async function openBookReader(b) {
   const totalSpreads = () => Math.ceil(pages.length / 2);
   const pageHtml = i => pages[i] != null
     ? pages[i] + `<span class="reader-pagenum">${i + 1}</span>` : '';
-  function render(leafFront, leafBack, dir) {
+  function render(leafFront, leafBack, dir, opening) {
     const left = spread * 2, right = left + 1;
-    stage.innerHTML = `<div class="reader-book" id="readerBook">
+    stage.innerHTML = `<div class="reader-book${opening ? ' reader-opening' : ''}" id="readerBook">
       <div class="reader-cover" aria-hidden="true"></div>
+      <div class="reader-block reader-block-left" aria-hidden="true"></div>
+      <div class="reader-block reader-block-right" aria-hidden="true"></div>
       <div class="reader-page reader-left">${pageHtml(dir < 0 && leafBack != null ? left - 2 : left)}</div>
       <div class="reader-page reader-right">${pageHtml(dir > 0 && leafFront != null ? right + 2 : right)}</div>
       ${leafFront != null ? `<div class="reader-leaf" id="readerLeaf">
         <div class="reader-leaf-face reader-leaf-front">${pageHtml(leafFront)}</div>
         <div class="reader-leaf-face reader-leaf-back">${pageHtml(leafBack)}</div></div>` : ''}
+      ${opening ? `<div class="reader-open-cover" aria-hidden="true">
+        <div class="reader-open-face reader-open-front">
+          ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" onerror="this.remove()">` : ''}
+          <div class="reader-open-title"><strong>${esc(b.title)}</strong><span>${esc(b.author)}</span></div>
+        </div>
+        <div class="reader-open-face reader-open-back"></div>
+      </div>` : ''}
       <div class="reader-spine-shadow" aria-hidden="true"></div>
       <button type="button" class="reader-edge reader-edge-left" id="readerEdgePrev" aria-label="Página anterior"></button>
       <button type="button" class="reader-edge reader-edge-right" id="readerEdgeNext" aria-label="Próxima página"></button>
@@ -721,7 +730,8 @@ async function openBookReader(b) {
     const data = await api(`/books/${b.id}/folhear`);
     if (!document.getElementById('readerOverlay')) return;
     pages = readerPages(data);
-    render();
+    render(null, null, 0, true);
+    setTimeout(() => document.querySelector('.reader-open-cover')?.remove(), 1250);
     stage.focus();
   } catch (err) {
     stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
