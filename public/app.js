@@ -382,95 +382,176 @@ async function viewBook(id) {
     } catch (e) { toast(e.message); } };
 }
 
-/* ---------- Estante 3D (CSS 3D transforms, sem biblioteca externa) ---------- */
+/* ---------- Estante 3D: lombadas à mostra + vista 360° (CSS 3D puro) ----------
+   Lombada e contracapa são compostas a partir da edição oficial do catálogo:
+   a arte/cores vêm da própria capa oficial (faixa da capa na lombada e capa
+   desfocada como fundo da contracapa) e os textos são os dados reais do
+   livro (título, autor, editora quando cadastrada, sinopse, ISBN). */
+function spineHue(b) { let h = 0; for (const c of String(b.title || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function spineWidth(b) { return Math.max(30, Math.min(58, Math.round(22 + (b.pages || 280) / 16))); }
+function spineStyle(b) {
+  const cover = b.cover_url ? `background-image:linear-gradient(90deg,rgba(0,0,0,.42),rgba(0,0,0,.08) 30%,rgba(255,255,255,.16) 50%,rgba(0,0,0,.14) 72%,rgba(0,0,0,.5)),url('${esc(b.cover_url)}');` : '';
+  return `--sw:${spineWidth(b)}px;--hue:${spineHue(b)};--hs:${(0.93 + (spineHue(b) % 8) / 100).toFixed(2)};${cover}`;
+}
 function shelf3dBook(b) {
-  let h = 0; for (const c of String(b.title || '')) h = (h * 31 + c.charCodeAt(0)) % 360;
-  const depth = Math.max(18, Math.min(40, Math.round(14 + (b.pages || 280) / 28)));
-  const hs = (0.94 + (h % 9) / 100).toFixed(2);
-  return `<a class="book3d" href="#/livro/${b.id}" style="--bd:${depth}px;--hs:${hs};--hue:${h}"
-      data-title="${esc(b.title)}" data-author="${esc(b.author)}" aria-label="${esc(b.title)}, de ${esc(b.author)}">
-    <span class="book3d-shadow" aria-hidden="true"></span>
-    <span class="book3d-face book3d-back" aria-hidden="true"></span>
-    <span class="book3d-face book3d-spine" aria-hidden="true"><span class="book3d-spine-text">${esc(b.title)} · ${esc(b.author)}</span></span>
-    <span class="book3d-face book3d-pages" aria-hidden="true"></span>
-    <span class="book3d-face book3d-top" aria-hidden="true"></span>
-    <span class="book3d-face book3d-front">
-      <span class="book3d-fallback"><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small></span>
-      ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
-    </span></a>`;
+  return `<button type="button" class="spine-book" style="${spineStyle(b)}" data-book-id="${b.id}"
+      data-title="${esc(b.title)}" data-author="${esc(b.author)}"
+      aria-label="Selecionar ${esc(b.title)}, de ${esc(b.author)}, para ver em 360 graus">
+    <span class="spine-publisher">${esc(b.publisher || '')}</span>
+    <span class="spine-title">${esc(b.title)}</span>
+    <span class="spine-author">${esc(b.author)}</span>
+  </button>`;
 }
 function shelf3dHtml(library) {
-  const perRow = innerWidth < 640 ? 4 : innerWidth < 1050 ? 5 : 7;
-  const books = library.slice(0, perRow * 3);
+  const perRow = innerWidth < 640 ? 8 : innerWidth < 1050 ? 12 : 16;
   const rows = [];
-  if (books.length) { for (let i = 0; i < books.length; i += perRow) rows.push(books.slice(i, i + perRow)); }
+  if (library.length) { for (let i = 0; i < library.length; i += perRow) rows.push(library.slice(i, i + perRow)); }
   else rows.push([], []);
   return `<div class="shelf3d" id="shelf3d">
-    <div class="shelf3d-scene" id="shelf3dScene" tabindex="0" role="group"
-      aria-label="Estante 3D dos seus livros. Arraste para girar a estante e toque em um livro para abri-lo.">
-      <div class="shelf3d-world" id="shelf3dWorld">
-        <div class="shelf3d-back" aria-hidden="true"></div>
-        <div class="shelf3d-side shelf3d-side-l" aria-hidden="true"></div>
-        <div class="shelf3d-side shelf3d-side-r" aria-hidden="true"></div>
-        ${rows.map(row => `<div class="shelf3d-row">${row.map(shelf3dBook).join('')}
-          <div class="shelf3d-plank" aria-hidden="true"><i class="plank-top"></i><i class="plank-front"></i></div>
-        </div>`).join('')}
-      </div>
+    <div class="shelf3d-scene" id="shelf3dScene" role="group"
+      aria-label="Estante com as lombadas dos seus livros. Toque em um livro para selecioná-lo e vê-lo em 360 graus.">
+      <div class="shelf3d-back" aria-hidden="true"></div>
+      ${rows.map(row => `<div class="shelf3d-row">
+        <div class="shelf3d-books">${row.map(shelf3dBook).join('')}</div>
+        <div class="shelf3d-plank" aria-hidden="true"><i class="plank-top"></i><i class="plank-front"></i></div>
+      </div>`).join('')}
       ${library.length ? '' : `<div class="shelf3d-empty">
         <img class="logo-img empty-logo" alt="">
-        <p><strong>Sua estante 3D está esperando os primeiros livros.</strong></p>
+        <p><strong>Sua estante está esperando os primeiros livros.</strong></p>
         <a class="btn small" href="#/explorar">Explorar o catálogo</a></div>`}
     </div>
     <div class="shelf3d-bar">
       <span class="shelf3d-caption" id="shelf3dCaption">${library.length
-        ? 'Arraste para girar a estante · toque em um livro para abrir'
-        : 'Arraste para girar a estante'}</span>
-      <button type="button" class="btn small secondary" id="shelf3dReset">Recentrar</button>
+        ? 'Lombadas à mostra, como numa estante de verdade · toque em um livro para ver em 360°'
+        : 'Adicione livros para encher a estante'}</span>
     </div></div>`;
 }
-function initShelf3d() {
-  const scene = document.getElementById('shelf3dScene');
-  if (!scene) return;
-  const world = document.getElementById('shelf3dWorld');
-  const caption = document.getElementById('shelf3dCaption');
-  const DEF = { rx: 9, ry: 17 };
-  let rx = DEF.rx, ry = DEF.ry, drag = null, moved = false;
-  const apply = () => { world.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`; };
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function barcodeHtml(isbn) {
+  const digits = String(isbn || '').replace(/[^0-9Xx]/g, '');
+  if (digits.length < 10) return '';
+  let bars = '';
+  for (const ch of digits) {
+    const n = ch.toUpperCase() === 'X' ? 10 : +ch;
+    bars += `<i style="width:${1 + (n % 3)}px"></i><i class="gap" style="width:${1 + ((n * 7) % 3)}px"></i>`;
+  }
+  return `<div class="book360-barcode" aria-label="ISBN ${esc(digits)}"><div class="barcode-bars" aria-hidden="true">${bars}</div><span>ISBN ${esc(digits)}</span></div>`;
+}
+function book360Html(b) {
+  const depth = Math.max(34, Math.min(72, Math.round(26 + (b.pages || 280) / 11)));
+  const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
+  return `<div class="book360-overlay" id="book360Overlay" role="dialog" aria-modal="true"
+      aria-label="Vista 360 graus de ${esc(b.title)}">
+    <div class="book360-card">
+      <div class="book360-head">
+        <div><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
+        <button type="button" class="btn small secondary" id="book360Close" aria-label="Fechar vista 360">✕</button>
+      </div>
+      <div class="book360-stage" id="book360Stage" tabindex="0"
+        aria-label="Arraste para girar o livro e ver todos os lados">
+        <div class="book360-shadow" aria-hidden="true"></div>
+        <div class="book360" id="book360" style="--bd:${depth}px;--hue:${spineHue(b)}">
+          <div class="b360-face b360-front">
+            <span class="book3d-fallback"><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small></span>
+            ${b.cover_url ? `<img src="${esc(b.cover_url)}" alt="Capa oficial de ${esc(b.title)}" onerror="this.remove()">` : ''}
+          </div>
+          <div class="b360-face b360-back">
+            ${b.cover_url ? `<img class="b360-back-bg" src="${esc(b.cover_url)}" alt="" aria-hidden="true" onerror="this.remove()">` : ''}
+            <div class="b360-back-content">
+              <strong class="b360-back-title">${esc(b.title)}</strong>
+              <span class="b360-back-author">${esc(b.author)}</span>
+              <p>${esc(b.synopsis || 'Sem sinopse cadastrada para esta edição.')}</p>
+              ${meta ? `<p class="b360-back-meta">${esc(meta)}</p>` : ''}
+              <div class="b360-back-foot">
+                <span class="b360-back-brand"><img class="logo-img b360-back-logo" alt=""> Biblibooks</span>
+                ${barcodeHtml(b.isbn)}
+              </div>
+            </div>
+          </div>
+          <div class="b360-face b360-spine" style="${b.cover_url ? `background-image:linear-gradient(90deg,rgba(0,0,0,.45),rgba(0,0,0,.08) 30%,rgba(255,255,255,.16) 50%,rgba(0,0,0,.14) 72%,rgba(0,0,0,.52)),url('${esc(b.cover_url)}')` : ''}">
+            <span class="spine-publisher">${esc(b.publisher || '')}</span>
+            <span class="spine-title">${esc(b.title)}</span>
+            <span class="spine-author">${esc(b.author)}</span>
+          </div>
+          <div class="b360-face b360-pages" aria-hidden="true"></div>
+          <div class="b360-face b360-top" aria-hidden="true"></div>
+          <div class="b360-face b360-bottom" aria-hidden="true"></div>
+        </div>
+      </div>
+      <p class="book360-hint">Arraste para girar o livro e ver todos os lados</p>
+      <div class="book360-views" role="group" aria-label="Ver um lado do livro">
+        <button type="button" class="chip" data-view="0">Capa</button>
+        <button type="button" class="chip" data-view="90">Lombada</button>
+        <button type="button" class="chip" data-view="180">Contracapa</button>
+        <button type="button" class="chip" data-view="-90">Páginas</button>
+      </div>
+      <div class="book360-actions">
+        <button type="button" class="btn secondary" id="book360Back">Voltar à estante</button>
+        <a class="btn" href="#/livro/${b.id}" id="book360Open">Abrir página do livro</a>
+      </div>
+    </div></div>`;
+}
+function openBook360(b) {
+  document.getElementById('book360Overlay')?.remove();
+  document.body.insertAdjacentHTML('beforeend', book360Html(b));
+  const overlay = document.getElementById('book360Overlay');
+  const stage = document.getElementById('book360Stage');
+  const book = document.getElementById('book360');
+  let rx = -8, ry = -24, drag = null, vel = 0, raf = null;
+  const apply = () => { book.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`; };
+  const clampRx = v => Math.max(-62, Math.min(62, v));
   apply();
-  scene.addEventListener('pointerdown', e => {
-    drag = { x: e.clientX, y: e.clientY, rx, ry }; moved = false;
-    world.classList.remove('shelf3d-return'); scene.classList.add('dragging');
-    scene.setPointerCapture(e.pointerId);
+  const close = () => { cancelAnimationFrame(raf); overlay.remove();
+    document.removeEventListener('keydown', onKey); };
+  const onKey = e => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') { ry -= 18; apply(); }
+    else if (e.key === 'ArrowRight') { ry += 18; apply(); }
+    else if (e.key === 'ArrowUp') { rx = clampRx(rx - 10); apply(); }
+    else if (e.key === 'ArrowDown') { rx = clampRx(rx + 10); apply(); }
+  };
+  document.addEventListener('keydown', onKey);
+  document.getElementById('book360Close').onclick = close;
+  document.getElementById('book360Back').onclick = close;
+  document.getElementById('book360Open').onclick = close;
+  overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
+  overlay.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
+    const target = +btn.dataset.view;
+    const base = Math.round((ry - target) / 360) * 360 + target;
+    book.classList.add('book360-anim'); ry = base; rx = -8; apply();
+    setTimeout(() => book.classList.remove('book360-anim'), 650);
   });
-  scene.addEventListener('pointermove', e => {
+  stage.addEventListener('pointerdown', e => {
+    cancelAnimationFrame(raf); vel = 0;
+    drag = { x: e.clientX, y: e.clientY, rx, ry, t: performance.now() };
+    stage.classList.add('dragging'); stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', e => {
     if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 7) moved = true;
-    ry = clamp(drag.ry + dx * 0.28, -32, 38);
-    rx = clamp(drag.rx - dy * 0.18, -4, 26);
-    apply();
+    const now = performance.now(), dt = Math.max(1, now - drag.t);
+    const nextRy = drag.ry + (e.clientX - drag.x) * 0.55;
+    vel = (nextRy - ry) / dt * 16;
+    ry = nextRy; rx = clampRx(drag.rx - (e.clientY - drag.y) * 0.35);
+    drag.t = now; apply();
   });
   const end = () => {
-    if (!drag) return; drag = null; scene.classList.remove('dragging');
-    world.classList.add('shelf3d-return'); rx = DEF.rx; ry = DEF.ry; apply();
-    setTimeout(() => { moved = false; }, 60);
+    if (!drag) return; drag = null; stage.classList.remove('dragging');
+    const spin = () => { if (Math.abs(vel) < 0.08) return;
+      ry += vel; vel *= 0.94; apply(); raf = requestAnimationFrame(spin); };
+    spin();
   };
-  scene.addEventListener('pointerup', end);
-  scene.addEventListener('pointercancel', end);
-  scene.addEventListener('click', e => { if (moved) { e.preventDefault(); e.stopPropagation(); } }, true);
-  scene.addEventListener('keydown', e => {
-    const step = { ArrowLeft: [0, -6], ArrowRight: [0, 6], ArrowUp: [4, 0], ArrowDown: [-4, 0] }[e.key];
-    if (!step) return; e.preventDefault();
-    world.classList.remove('shelf3d-return');
-    rx = clamp(rx + step[0], -4, 26); ry = clamp(ry + step[1], -32, 38); apply();
-  });
-  document.getElementById('shelf3dReset').onclick = () => {
-    world.classList.add('shelf3d-return'); rx = DEF.rx; ry = DEF.ry; apply(); };
-  scene.querySelectorAll('.book3d').forEach(el => {
-    const show = () => { caption.textContent = `${el.dataset.title} — ${el.dataset.author}`; };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+  stage.focus();
+}
+function initShelf3d(library) {
+  const scene = document.getElementById('shelf3dScene');
+  if (!scene) return;
+  const caption = document.getElementById('shelf3dCaption');
+  const byId = new Map((library || []).map(b => [String(b.id), b]));
+  scene.querySelectorAll('.spine-book').forEach(el => {
+    const show = () => { caption.textContent = `${el.dataset.title} — ${el.dataset.author} · toque para ver em 360°`; };
     el.addEventListener('mouseenter', show); el.addEventListener('focus', show);
-    el.addEventListener('touchstart', show, { passive: true });
+    el.onclick = () => { const b = byId.get(el.dataset.bookId); if (b) openBook360(b); };
   });
 }
 
@@ -511,7 +592,7 @@ async function viewLibrary() {
       <div class="field"><label>Descrição</label><input name="description"></div>
       <label><input type="checkbox" name="is_public" checked style="width:auto"> Estante pública</label>
       <div style="margin-top:.7rem"><button class="btn">Criar estante</button></div></form></div>`;
-  initShelf3d();
+  initShelf3d(library);
   app.querySelectorAll('[data-filter]').forEach(c => c.onclick = () => location.hash = '#/biblioteca?f=' + c.dataset.filter);
   document.getElementById('drawBtn').onclick = async () => {
     const q = `?count=${document.getElementById('drawCount').value}&exclude_read=${document.getElementById('drawExclude').checked ? 1 : 0}`;
