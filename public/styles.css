@@ -1304,3 +1304,71 @@ button.user-chip{font:inherit;cursor:pointer}
   .reader-opening .reader-left,.reader-opening .reader-right,
   .reader-opening .reader-floor-shadow{animation:none}
 }
+
+/* ---------- v28: livro SOLTO na vista 360° (sem página/modal) ----------
+   Nada de cartão, cabeçalho de página ou palco: o livro flutua no centro,
+   sobre a biblioteca escurecida e desfocada atrás, com sombra no chão e
+   só controles discretos flutuando. */
+.book360-overlay{flex-direction:column;align-items:stretch;justify-content:flex-start;
+  padding:max(.9rem,env(safe-area-inset-top)) 1rem max(1rem,env(safe-area-inset-bottom));
+  background:
+    radial-gradient(90% 62% at 50% 42%,transparent 30%,rgba(2,6,20,.55) 100%),
+    rgba(3,9,26,.52);
+  backdrop-filter:blur(14px) saturate(.75) brightness(.72);
+  -webkit-backdrop-filter:blur(14px) saturate(.75) brightness(.72);
+  animation:book360Veil .45s ease-out}
+@keyframes book360Veil{from{background-color:rgba(3,9,26,0)}to{background-color:rgba(3,9,26,.52)}}
+.book360-top{position:relative;z-index:3;display:flex;align-items:flex-start;justify-content:space-between;
+  gap:1rem;width:min(760px,100%);margin:0 auto;pointer-events:none}
+.book360-title{display:flex;flex-direction:column;gap:.1rem;color:#fff;min-width:0;
+  text-shadow:0 2px 14px rgba(0,0,0,.8)}
+.book360-title strong{font-family:var(--serif);font-size:1.12rem;line-height:1.2;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.book360-title span{font-size:.85rem;color:rgba(230,242,255,.82)}
+.book360-close{pointer-events:auto;flex:none;width:42px;height:42px;border-radius:50%;
+  border:1px solid rgba(255,255,255,.35);background:rgba(10,24,54,.42);color:#fff;
+  font-size:1rem;line-height:1;cursor:pointer;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.book360-close:hover{background:rgba(10,24,54,.68)}
+/* palco invisível: só perspectiva e luz, sem fundo/caixa */
+.book360-stage{flex:1;width:100%;height:auto;min-height:0;margin-top:0;
+  background:none;border-radius:0;overflow:visible}
+.book360-stage::before{background:
+  radial-gradient(46% 30% at 50% 8%,rgba(190,225,255,.3),transparent 70%)}
+.book360-stage::after{left:16%;right:16%;bottom:auto;top:calc(50% + 196px);height:56px;
+  background:radial-gradient(50% 100% at 50% 50%,rgba(0,0,0,.6),transparent 72%)}
+.book360-shadow{bottom:auto;top:calc(50% + 188px)}
+.book360{--bw:252px;--bh:378px}
+/* entrada vindo da estante: o livro solto só se acomoda, sem cartão surgindo */
+.book360-enter .book360{animation:book360Settle .8s cubic-bezier(.25,.8,.3,1)}
+@keyframes book360Settle{from{scale:.985}to{scale:1}}
+.book360-enter .book360-top,.book360-enter .book360-controls{animation:book360Fade .7s ease-out .12s backwards}
+@keyframes book360Fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+/* controles flutuando, discretos, em vidro escuro sobre o fundo desfocado */
+.book360-controls{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;
+  gap:.55rem;width:min(680px,100%);margin:0 auto}
+.book360-hint{margin:0;color:rgba(230,242,255,.78);font-size:.84rem;text-shadow:0 1px 10px rgba(0,0,0,.85)}
+.book360-views{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:center}
+.book360-chip{padding:.42rem .85rem;border-radius:999px;cursor:pointer;font:inherit;font-size:.86rem;
+  border:1px solid rgba(255,255,255,.3);background:rgba(10,24,54,.4);color:#eaf4ff;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.book360-chip:hover{background:rgba(10,24,54,.68)}
+.book360-actions{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:center;align-items:center;margin-top:.15rem}
+.book360-ghost{display:inline-flex;align-items:center;padding:.62rem 1rem;border-radius:999px;cursor:pointer;
+  font:inherit;font-size:.92rem;text-decoration:none;
+  border:1px solid rgba(255,255,255,.3);background:rgba(10,24,54,.4);color:#eaf4ff;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.book360-ghost:hover{background:rgba(10,24,54,.68)}
+.book360-read{border-radius:999px;box-shadow:0 14px 34px rgba(0,0,0,.45)}
+@media(max-width:767px){
+  .book360{--bw:212px;--bh:318px}
+  .book360-stage{height:auto}
+  .book360-stage::after{top:calc(50% + 168px)}
+  .book360-shadow{top:calc(50% + 160px)}
+  .book360-title strong{font-size:1rem}
+  .book360-hint{font-size:.8rem}
+}
+@media(prefers-reduced-motion:reduce){
+  .book360-overlay,.book360-enter .book360,
+  .book360-enter .book360-top,.book360-enter .book360-controls{animation:none}
+}

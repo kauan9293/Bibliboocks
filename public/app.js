@@ -503,12 +503,13 @@ function barcodeHtml(isbn) {
 function book360Html(b) {
   const depth = Math.max(34, Math.min(72, Math.round(26 + (b.pages || 280) / 11)));
   const meta = [b.publisher, b.year || '', b.pages ? b.pages + ' páginas' : '', b.genre].filter(Boolean).join(' · ');
+  /* Sem cartão/página: o livro fica SOLTO, flutuando sobre a biblioteca
+     desfocada atrás, só com controles discretos flutuando. */
   return `<div class="book360-overlay" id="book360Overlay" role="dialog" aria-modal="true"
       aria-label="Vista 360 graus de ${esc(b.title)}">
-    <div class="book360-card">
-      <div class="book360-head">
-        <div><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
-        <button type="button" class="btn small secondary" id="book360Close" aria-label="Fechar vista 360">✕</button>
+      <div class="book360-top">
+        <div class="book360-title"><strong>${esc(b.title)}</strong><span>${esc(b.author)}</span></div>
+        <button type="button" class="book360-close" id="book360Close" aria-label="Voltar à estante">✕</button>
       </div>
       <div class="book360-stage" id="book360Stage" tabindex="0"
         aria-label="Arraste para girar o livro e ver todos os lados">
@@ -541,19 +542,21 @@ function book360Html(b) {
           <div class="b360-face b360-bottom" aria-hidden="true"></div>
         </div>
       </div>
-      <p class="book360-hint">Arraste para girar o livro e ver todos os lados</p>
-      <div class="book360-views" role="group" aria-label="Ver um lado do livro">
-        <button type="button" class="chip" data-view="0">Capa</button>
-        <button type="button" class="chip" data-view="90">Lombada</button>
-        <button type="button" class="chip" data-view="180">Contracapa</button>
-        <button type="button" class="chip" data-view="-90">Páginas</button>
+      <div class="book360-controls">
+        <p class="book360-hint">Arraste o livro para girar e ver todos os lados</p>
+        <div class="book360-views" role="group" aria-label="Ver um lado do livro">
+          <button type="button" class="book360-chip" data-view="0">Capa</button>
+          <button type="button" class="book360-chip" data-view="90">Lombada</button>
+          <button type="button" class="book360-chip" data-view="180">Contracapa</button>
+          <button type="button" class="book360-chip" data-view="-90">Páginas</button>
+        </div>
+        <div class="book360-actions">
+          <button type="button" class="book360-ghost" id="book360Back">Voltar à estante</button>
+          <button type="button" class="btn book360-read" id="book360Read">${icon('book','icon icon-sm')} Abrir o livro</button>
+          <a class="book360-ghost" href="#/livro/${b.id}" id="book360Open">Página do livro</a>
+        </div>
       </div>
-      <div class="book360-actions">
-        <button type="button" class="btn secondary" id="book360Back">Voltar à estante</button>
-        <button type="button" class="btn" id="book360Read">${icon('book','icon icon-sm')} Abrir o livro</button>
-        <a class="btn secondary" href="#/livro/${b.id}" id="book360Open">Página do livro</a>
-      </div>
-    </div></div>`;
+    </div>`;
 }
 function openBook360(b, opts = {}) {
   document.getElementById('book360Overlay')?.remove();
@@ -562,9 +565,10 @@ function openBook360(b, opts = {}) {
   const stage = document.getElementById('book360Stage');
   const book = document.getElementById('book360');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  // vindo da estante, o livro chega girando da lombada até a capa (continuidade da animação de saída)
-  let rx = opts.fromShelf && !reduced ? -16 : -8;
-  let ry = opts.fromShelf && !reduced ? -84 : -24;
+  // vindo da estante, o livro já chega solto mostrando a capa (igual ao clone
+  // que saiu da prateleira) e só se acomoda com um giro leve — sem troca de página
+  let rx = opts.fromShelf && !reduced ? -12 : -8;
+  let ry = opts.fromShelf && !reduced ? -10 : -24;
   let drag = null, vel = 0, raf = null;
   const shadow = overlay.querySelector('.book360-shadow');
   const apply = () => {
@@ -917,9 +921,11 @@ function selectBookFromShelf(el, b) {
   }
   document.body.appendChild(clone);
   el.style.visibility = 'hidden';
-  const targetW = Math.min(212, innerWidth * 0.58), targetH = targetW * 1.5;
+  // destino = exatamente onde o livro solto fica na vista 360 (centro da tela,
+  // um pouco acima do meio por causa dos controles flutuando embaixo)
+  const targetW = innerWidth < 768 ? Math.min(212, innerWidth * 0.58) : 252, targetH = targetW * 1.5;
   const targetLeft = innerWidth / 2 - targetW / 2;
-  const targetTop = Math.max(70, innerHeight / 2 - targetH / 2 - 30);
+  const targetTop = Math.max(64, innerHeight * 0.46 - targetH / 2);
   const anim = clone.animate([
     { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
       transform: 'translateY(0) rotate(0deg)', boxShadow: '0 6px 14px rgba(0,0,0,.5)' },
