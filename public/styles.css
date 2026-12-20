@@ -1635,3 +1635,51 @@ button.user-chip{font:inherit;cursor:pointer}
 @media(prefers-reduced-motion:reduce){
   .reader-open-cover{display:none}
 }
+
+/* ---------- Catálogo Oficial de Biblos (somente com foto) ---------- */
+.biblo-yumi{display:grid;grid-template-columns:minmax(240px,420px) 1fr;gap:1.2rem;align-items:center;margin:1rem 0;
+  border:1px solid color-mix(in srgb,#f59e0b 55%,var(--border));box-shadow:0 18px 42px rgba(245,158,11,.14)}
+.biblo-yumi-photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:var(--r-lg);display:block}
+.biblo-thumbs{display:flex;gap:.5rem;margin-top:.55rem}
+.biblo-thumb{padding:0;border:2px solid transparent;border-radius:12px;overflow:hidden;background:none;cursor:pointer;width:72px;height:72px}
+.biblo-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.biblo-thumb.active{border-color:#f59e0b}
+.biblo-yumi-info h2{font-size:2.2rem;margin:.45rem 0 .15rem}
+.biblo-active{display:grid;grid-template-columns:minmax(220px,360px) 1fr;gap:1.2rem;align-items:center;margin:1rem 0}
+.biblo-active-photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:var(--r-lg);display:block}
+.biblo-active-info h2{margin:.45rem 0 .15rem}
+.biblo-progress{margin:1rem 0}.biblo-progress-head{display:flex;justify-content:space-between;gap:1rem;align-items:center;flex-wrap:wrap}
+.biblo-progress-head h2{margin:0}
+.biblo-filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr 1fr;gap:.8rem;align-items:end}
+.biblo-grid{align-items:stretch}
+.biblo-card{display:flex;flex-direction:column;gap:.35rem;overflow:hidden}
+.biblo-card h3{margin:.25rem 0 0}
+.biblo-photo-wrap{position:relative;margin:-1rem -1rem .35rem}
+.biblo-photo{width:100%;aspect-ratio:1/1;object-fit:cover;display:block}
+.biblo-card.missing .biblo-photo{filter:grayscale(.88) brightness(.82);opacity:.78}
+.biblo-card.owned{border-color:color-mix(in srgb,var(--blue-500) 45%,var(--border))}
+.biblo-card-raro{box-shadow:0 10px 26px rgba(14,165,233,.13)}
+.biblo-card-epico{border-color:color-mix(in srgb,#a855f7 55%,var(--border));box-shadow:0 12px 30px rgba(168,85,247,.16)}
+.biblo-card-lendario{border-color:color-mix(in srgb,#f59e0b 65%,var(--border));box-shadow:0 14px 34px rgba(245,158,11,.2)}
+.biblo-rarity-badge{position:absolute;top:.65rem;right:.65rem;backdrop-filter:blur(6px)}
+.biblo-lock{position:absolute;left:.65rem;bottom:.65rem;display:inline-flex;gap:.3rem;align-items:center;
+  background:rgba(2,6,23,.72);color:#fff;border-radius:var(--r-full);padding:.28rem .65rem;font-size:.78rem;font-weight:700}
+.biblo-rarity-comum{background:#e2e8f0;color:#475569}
+.biblo-rarity-raro{background:#e0f2fe;color:#0369a1}
+.biblo-rarity-epico{background:#f3e8ff;color:#7e22ce}
+.biblo-rarity-lendario{background:#fef3c7;color:#92400e}
+html[data-theme="dark"] .biblo-rarity-comum{background:#334155;color:#e2e8f0}
+html[data-theme="dark"] .biblo-rarity-raro{background:#0c3a54;color:#bae6fd}
+html[data-theme="dark"] .biblo-rarity-epico{background:#3b165c;color:#e9d5ff}
+html[data-theme="dark"] .biblo-rarity-lendario{background:#573a08;color:#fde68a}
+.biblo-photo-icon{display:flex;align-items:center;justify-content:center;min-height:180px;color:var(--blue-600);
+  background:var(--sky-50);border-radius:var(--r-lg)}
+.biblo-photo-icon .companion-ic{width:84px;height:84px}
+.biblo-legacy-photo{margin:-1rem -1rem .35rem;border-radius:0;aspect-ratio:1/1}
+@media(max-width:980px){.biblo-filters{grid-template-columns:1fr 1fr 1fr}}
+@media(max-width:767px){
+  .biblo-yumi,.biblo-active{grid-template-columns:1fr}
+  .biblo-filters{grid-template-columns:1fr 1fr}
+  .biblo-filters .field:first-child{grid-column:1/-1}
+  .biblo-yumi-info h2{font-size:1.8rem}
+}

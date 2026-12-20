@@ -124,7 +124,7 @@ biblibooks-app/
 - Notificações, busca geral, backup da biblioteca (JSON), painel administrativo com moderação
 - Mensagens privadas e chats em grupo (18+), salas de leitura com página atual, match literário
 - Premiações, enquetes e batalhas de livros com votação
-- Meu Amigo Literário: companheiros com raridade (comum/raro/épico/lendário), XP e níveis
+- Meu Amigo Literário: Catálogo Oficial de Biblos com foto (29 Biblos, 31 fotos; Yumi, a kitsune, é a mascote oficial), raridade (comum/raro/épico/lendário), busca/filtros, coleção, XP e níveis
 - Museu literário, mapa literário, passaporte com carimbos por gênero/ano
 - Enciclopédia colaborativa e catálogo colaborativo: solicitações, histórico de alterações,
   edições e importação de livros por ISBN (Open Library)

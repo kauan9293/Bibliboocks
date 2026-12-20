@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { BIBLOS_CATALOG, BIBLOS_PHOTOS } = require('./biblos-catalog');
 
 const PORT = process.env.PORT || 3000;
 const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data', 'biblibooks.db');
@@ -188,7 +189,7 @@ CREATE TABLE IF NOT EXISTS room_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, room
 CREATE TABLE IF NOT EXISTS polls(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL, kind TEXT DEFAULT 'enquete', ends_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS poll_options(id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE, label TEXT NOT NULL, book_id INTEGER);
 CREATE TABLE IF NOT EXISTS poll_votes(poll_id INTEGER NOT NULL, user_id INTEGER NOT NULL, option_id INTEGER NOT NULL, PRIMARY KEY(poll_id,user_id));
-CREATE TABLE IF NOT EXISTS companions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, species TEXT DEFAULT '', emoji TEXT DEFAULT 'owl', rarity TEXT DEFAULT 'comum', description TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS companions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', species TEXT DEFAULT '', emoji TEXT DEFAULT 'owl', rarity TEXT DEFAULT 'comum', description TEXT DEFAULT '', catalog_key TEXT DEFAULT '', category TEXT DEFAULT '', origin TEXT DEFAULT '', official_owner TEXT DEFAULT '', is_official INTEGER DEFAULT 0, is_legacy INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS user_companions(user_id INTEGER NOT NULL, companion_id INTEGER NOT NULL, nickname TEXT DEFAULT '', level INTEGER DEFAULT 1, xp INTEGER DEFAULT 0, is_active INTEGER DEFAULT 0, acquired_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,companion_id));
 CREATE TABLE IF NOT EXISTS map_pins(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, place TEXT NOT NULL, city TEXT DEFAULT '', country TEXT DEFAULT 'Brasil', note TEXT DEFAULT '', book_id INTEGER, is_public INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS encyclopedia(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, kind TEXT DEFAULT 'verbete', body TEXT DEFAULT '', author_id INTEGER, status TEXT DEFAULT 'publicado', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
@@ -207,7 +208,35 @@ CREATE TABLE IF NOT EXISTS extra_materials(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS verification_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, details TEXT DEFAULT '', status TEXT DEFAULT 'pendente', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
 `;
-const COMPANION_SEED=[['Luna','Coruja leitora','owl','comum','Guardiã das madrugadas de leitura.'],['Atlas','Raposa viajante','fox','comum','Conhece todos os mundos dos livros.'],['Nebulosa','Gata estelar','cat','raro','Dorme sobre pilhas de livros e sonha com galáxias.'],['Capitão Maré','Polvo bibliófilo','octopus','raro','Lê oito livros ao mesmo tempo, um por tentáculo.'],['Aurora','Fênix de papel','flame','épico','Renasce a cada releitura.'],['O Guardião','Dragão de biblioteca','dragon','lendário','Protege os livros raros do universo Biblibooks.'],['Bento','Cachorro marcador','dog','comum','Sempre sabe em que página você parou.'],['Íris','Borboleta de quotes','butterfly','raro','Coleciona frases bonitas pelo caminho.']];
+/* Catálogo Oficial de Biblos: somente os 29 com foto no documento (31 fotos).
+   Companheiros antigos (pré-catálogo) são preservados como clássicos dos
+   usuários que já os tinham, mas não entram no catálogo nem no sorteio. */
+async function seedBiblos() {
+  for (const col of ['catalog_key TEXT DEFAULT \'\'','category TEXT DEFAULT \'\'','origin TEXT DEFAULT \'\'',
+                     'official_owner TEXT DEFAULT \'\'','is_official INTEGER DEFAULT 0','is_legacy INTEGER DEFAULT 0']) {
+    try { await dbRun(`ALTER TABLE companions ADD COLUMN ${col}`); } catch {}
+  }
+  await dbRun("UPDATE companions SET is_legacy=1, category='Companheiros clássicos', origin='Biblibooks', catalog_key='legacy-' || id WHERE catalog_key='' OR catalog_key IS NULL");
+  await dbRun("CREATE UNIQUE INDEX IF NOT EXISTS companions_catalog_key_idx ON companions(catalog_key)");
+  for (const [key,name,species,owner,origin,category,rarity,icon] of BIBLOS_CATALOG) {
+    const description = key === 'biblo-yumi'
+      ? 'Mascote oficial do Biblibooks, a kitsune guardiã das histórias.'
+      : `${species} · ${origin}.`;
+    await dbRun(`INSERT INTO companions(catalog_key,name,species,emoji,rarity,description,category,origin,official_owner,is_official,is_legacy)
+      VALUES(?,?,?,?,?,?,?,?,?,?,0)
+      ON CONFLICT(catalog_key) DO UPDATE SET name=excluded.name,species=excluded.species,emoji=excluded.emoji,
+        rarity=excluded.rarity,description=excluded.description,category=excluded.category,origin=excluded.origin,
+        official_owner=excluded.official_owner,is_official=excluded.is_official,is_legacy=0`,
+      key,name,species,icon,rarity,description,category,origin,owner,key==='biblo-yumi'?1:0);
+  }
+}
+function companionView(c) {
+  if (!c) return c;
+  const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
+  return { ...c, photo_count: photos.length,
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0` : '',
+    photo_urls: photos.map((_,i) => `/api/biblos/photo/${c.catalog_key}/${i}`) };
+}
 async function logActivity(userId,action){if(userId)(await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', userId,action));}
 /* Data de nascimento obrigatória: ela define as restrições por faixa etária,
    então ausência/invalidade nunca pode ser tratada como "adulto". */
@@ -322,7 +351,7 @@ async function initDb() {
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
 for(const [e,n] of [['\u{1F989}','owl'],['\u{1F98A}','fox'],['\u{1F431}','cat'],['\u{1F419}','octopus'],['\u{1F525}','flame'],['\u{1F409}','dragon'],['\u{1F436}','dog'],['\u{1F98B}','butterfly']])
   (await dbRun('UPDATE companions SET emoji=? WHERE emoji=?', n,e));
-if(!(await dbGet('SELECT COUNT(*) c FROM companions')).c){for(const c of COMPANION_SEED)await dbRun('INSERT INTO companions(name,species,emoji,rarity,description) VALUES(?,?,?,?,?)',...c);}
+await seedBiblos();
 if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Realismo mágico','gênero','Gênero em que elementos fantásticos aparecem na realidade cotidiana com naturalidade. Expoente: Gabriel García Márquez, Cem Anos de Solidão.');
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Enemies to lovers','trope','Trope de romance em que personagens que começam como rivais se apaixonam ao longo da história.');
@@ -1048,28 +1077,49 @@ async function api(req, res, url) {
     (await dbRun('INSERT INTO poll_votes VALUES(?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET option_id=excluded.option_id', +m[1],user.id,opt.id));
     send(res,200,{ok:true});}))return;
 
-  // Meu Amigo Literário
+  // Meu Amigo Literário — Catálogo Oficial de Biblos (somente os com foto)
+  if(await R(/^biblos\/photo\/([a-z0-9-]+)\/(\d+)$/,async m=>{
+    const photos=BIBLOS_PHOTOS[m[1]]||[];const data=photos[+m[2]];
+    if(!data)return send(res,404,{error:'Foto não encontrada.'});
+    res.writeHead(200,{'Content-Type':'image/webp','Cache-Control':'public, max-age=31536000, immutable'});
+    res.end(Buffer.from(data,'base64'));
+  }))return;
   if(route==='companions'&&method==='GET'){if(needAuth())return;
-    const mine=(await dbAll(`SELECT c.*,uc.nickname,uc.level,uc.xp,uc.is_active FROM user_companions uc JOIN companions c ON c.id=uc.companion_id WHERE uc.user_id=?`, user.id));
-    if(!mine.length){const first=(await dbGet("SELECT * FROM companions WHERE rarity='comum' ORDER BY id LIMIT 1"));
+    let mine=(await dbAll(`SELECT c.*,uc.nickname,uc.level,uc.xp,uc.is_active,uc.acquired_at FROM user_companions uc JOIN companions c ON c.id=uc.companion_id WHERE uc.user_id=? ORDER BY c.is_legacy,c.id`, user.id));
+    if(!mine.length){const first=(await dbGet("SELECT * FROM companions WHERE is_legacy=0 AND rarity='comum' ORDER BY id LIMIT 1"));
       (await dbRun('INSERT INTO user_companions(user_id,companion_id,is_active) VALUES(?,?,1)', user.id,first.id));
-      return send(res,200,{mine:[{...first,nickname:'',level:1,xp:0,is_active:1}],catalog:(await dbAll('SELECT * FROM companions ORDER BY id'))});}
-    return send(res,200,{mine,catalog:(await dbAll('SELECT * FROM companions ORDER BY id'))});}
+      mine=[{...first,nickname:'',level:1,xp:0,is_active:1}];}
+    const catalog=(await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id'));
+    return send(res,200,{mine:mine.map(companionView),catalog:catalog.map(companionView),
+      total:catalog.length,owned:mine.filter(c=>!c.is_legacy).length});}
   if(route==='companions/claim'&&method==='POST'){if(needAuth())return;
     const read=(await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'", user.id)).c;
+    const xpTotal=(await dbGet('SELECT COALESCE(SUM(xp+(level-1)*100),0) c FROM user_companions WHERE user_id=?', user.id)).c;
     const owned=new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', user.id)).map(x=>x.companion_id));
-    const weights={comum:60,raro:28,'épico':9,'lendário':3};
-    const pool=(await dbAll('SELECT * FROM companions')).filter(c=>!owned.has(c.id));
-    if(!pool.length)return send(res,200,{ok:false,note:'Você já tem todos os companheiros!'});
-    let total=pool.reduce((s,c)=>s+(weights[c.rarity]||10),0),roll=Math.random()*total,pick=pool[0];
-    for(const c of pool){roll-=weights[c.rarity]||10;if(roll<=0){pick=c;break;}}
+    const pool=(await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id')).filter(c=>!owned.has(c.id));
+    if(!pool.length)return send(res,200,{ok:false,note:'Você já conquistou todos os Biblos com foto do catálogo!'});
+    // sorteio por raridade: leitura e XP deslocam a chance para raridades maiores
+    const bonus=Math.min(24,read*2+Math.floor(xpTotal/100));
+    const weights={comum:Math.max(18,58-bonus),raro:27+Math.floor(bonus/3),'épico':10+Math.floor(bonus/2),'lendário':5+Math.floor(bonus/4)};
+    const tiers=Object.keys(weights).filter(t=>pool.some(c=>c.rarity===t));
+    let total=tiers.reduce((sum,t)=>sum+weights[t],0),roll=Math.random()*total,tier=tiers[0];
+    for(const t of tiers){roll-=weights[t];if(roll<=0){tier=t;break;}}
+    const inTier=pool.filter(c=>c.rarity===tier);
+    const pick=inTier[Math.floor(Math.random()*inTier.length)];
     (await dbRun('INSERT INTO user_companions(user_id,companion_id) VALUES(?,?)', user.id,pick.id));
-    await logActivity(user.id,'conquistou um companheiro literário');
-    return send(res,201,{companion:pick,books_read:read});}
+    await logActivity(user.id,'conquistou um Biblo do catálogo oficial');
+    return send(res,201,{companion:companionView(pick),books_read:read});}
   if(await R(/^companions\/(\d+)\/activate$/,async m=>{if(needAuth())return;
+    const owned=await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND companion_id=?', user.id,+m[1]);
+    if(!owned)return send(res,404,{error:'Você ainda não conquistou este Biblo.'});
     (await dbRun('UPDATE user_companions SET is_active=0 WHERE user_id=?', user.id));
-    (await dbRun('UPDATE user_companions SET is_active=1,nickname=COALESCE(NULLIF(?,nickname),nickname) WHERE user_id=? AND companion_id=?', esc(body.nickname),user.id,+m[1]));
+    (await dbRun('UPDATE user_companions SET is_active=1 WHERE user_id=? AND companion_id=?', user.id,+m[1]));
     send(res,200,{ok:true});}))return;
+  if(await R(/^companions\/(\d+)\/nickname$/,async m=>{if(needAuth())return;
+    const nickname=esc(body.nickname).trim().slice(0,40);
+    const r=await dbRun('UPDATE user_companions SET nickname=? WHERE user_id=? AND companion_id=?', nickname,user.id,+m[1]);
+    if(!r.changes)return send(res,404,{error:'Você ainda não conquistou este Biblo.'});
+    send(res,200,{ok:true,nickname});}))return;
   if(route==='companions/feed'&&method==='POST'){if(needAuth())return;
     const active=(await dbGet('SELECT * FROM user_companions WHERE user_id=? AND is_active=1', user.id));
     if(!active)return send(res,400,{error:'Nenhum companheiro ativo.'});

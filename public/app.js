@@ -102,14 +102,23 @@ const ICON_PATHS = {
   chevron:'<path d="m6 9.5 6 6 6-6"/>',
   trash:'<path d="M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13h9l1-13"/><path d="M10 10.5v5M14 10.5v5"/>',
   download:'<path d="M12 4v10M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>',
-  'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>'
+  'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>',
+  paw:'<circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.9"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11c3.2 0 5.8 2.4 5.8 5.1 0 2-1.5 3.4-3.6 3.4-1.4 0-2.9-.5-4.4 0C7.7 20 6.2 18.1 6.2 16.1 6.2 13.4 8.8 11 12 11Z"/>',
+  bird:'<path d="M4 15c5 .5 9-1 11-5l4-3-1 4c1.5 1 2.5 2.5 2.5 4.5C20.5 19 17 21 13 21c-3.5 0-6.5-1.5-8-4l-2 1 1.5-3.5C4 14.8 4 14.9 4 15Z"/><circle cx="15.5" cy="9.5" r=".8"/><path d="M8 15c2.5.5 5-.5 6.5-2.5"/>',
+  fish:'<path d="M3 12c3-4.5 7-7 11-7 3 0 5.5 1.5 7 3.5L21 12l-.5 3.5C19 17.5 16.5 19 13.5 19c-4 0-7.5-2.5-10.5-7Z"/><circle cx="16.5" cy="10.5" r=".8"/><path d="M8 8.5c1.5 2 1.5 5 0 7"/>',
+  snake:'<path d="M7 20c-2.5 0-4-1.6-4-3.6C3 13.8 5.4 12 8.5 12h6c2.2 0 3.5-1.3 3.5-3.2C18 6.6 16.4 5 14.3 5c-1.6 0-2.8.9-3.3 2.3"/><circle cx="13.5" cy="6.5" r=".7"/><path d="M18.5 4.5 21 3M20 6.5l1.8-.5"/>',
+  bug:'<ellipse cx="12" cy="13.5" rx="4.5" ry="6"/><path d="M12 7.5v12M8 10 4.5 7M16 10l3.5-3M7.8 14H3.5M16.2 14h4.3M8.5 18l-3 3M15.5 18l3 3M10 5.5C9 4 7.5 3.5 6 3.5M14 5.5c1-1.5 2.5-2 4-2"/>',
+  temple:'<path d="m3 9 9-5.5L21 9z"/><path d="M5 9v9M9.5 9v9M14.5 9v9M19 9v9M3.5 20.5h17M3.5 17.5h17"/>',
+  snow:'<path d="M12 3v18M5 7l14 10M19 7L5 17M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5"/>',
+  lotus:'<path d="M12 20c-3.5 0-6.5-2-8-5.5 2.5-.5 5 0 6.8 1.5C10.3 12.5 11 9 12 6c1 3 1.7 6.5 1.2 10 1.8-1.5 4.3-2 6.8-1.5C18.5 18 15.5 20 12 20Z"/><path d="M5 20.5c4.5 1.2 9.5 1.2 14 0"/>',
+  leaf:'<path d="M5 19C5 11 10 5.5 19.5 4.5c.8 9.5-3.7 15-11.5 15"/><path d="M5 19c2-5 5.5-8.5 10-11"/>',
 
 };
 const icon = (name, cls = 'icon') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
 
 const COMPANION_ICONS = { '\u{1F989}':'owl','\u{1F98A}':'fox','\u{1F431}':'cat','\u{1F419}':'octopus','\u{1F525}':'flame','\u{1F409}':'dragon','\u{1F436}':'dog','\u{1F98B}':'butterfly', owl:'owl', fox:'fox', cat:'cat', octopus:'octopus', flame:'flame', dragon:'dragon', dog:'dog', butterfly:'butterfly' };
-const companionIcon = (c, cls = 'icon companion-ic') => icon(COMPANION_ICONS[c?.emoji] || 'owl', cls);
+const companionIcon = (c, cls = 'icon companion-ic') => icon(ICON_PATHS[c?.emoji] ? c.emoji : (COMPANION_ICONS[c?.emoji] || 'owl'), cls);
 
 /* ---------- aparência: tema, cor, fonte, densidade ---------- */
 const APPEARANCE_KEY = 'biblibooks-appearance';
@@ -1876,32 +1885,130 @@ async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/poll
   body.options=body.options.split('\n').map(x=>x.trim()).filter(Boolean)
    .map(label=>({label,book_id:(books.find(b=>b.title.toLowerCase()===label.toLowerCase())||{}).id||null}));
   try{await api('/polls',{method:'POST',body});toast('Publicado!');render();}catch(err){toast(err.message);}};}
-async function viewCompanion(){if(!me)return viewAuth();const {mine,catalog}=await api('/companions');
+async function viewCompanion(){if(!me)return viewAuth();
+ const {mine,catalog,total,owned:ownedCount}=await api('/companions');
  const active=mine.find(c=>c.is_active)||mine[0];
- app.innerHTML=`<h1>${icon('owl','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
- ${active?`<div class="card" style="text-align:center"><div class="companion-hero">${companionIcon(active)}</div>
-  <h2 style="margin:.2rem 0">${esc(active.nickname||active.name)}</h2>
-  <p class="muted">${esc(active.species)} · <span class="badge gold">${esc(active.rarity)}</span> · nível ${active.level}</p>
-  <div class="progress" style="max-width:320px;margin:.6rem auto"><div style="width:${Math.min(100,Math.round(active.xp/(active.level*100)*100))}%"></div></div>
-  <p class="small muted">${active.xp}/${active.level*100} XP — leia, registre no diário e cuide do seu companheiro.</p>
-  <p>${esc(active.description)}</p>
-  <div class="actions" style="justify-content:center"><button class="btn" id="feedBtn">${icon('cookie','icon icon-sm')} Alimentar (+10 XP)</button>
-  <button class="btn secondary" id="claimBtn">${icon('gift','icon icon-sm')} Tentar conquistar novo companheiro</button></div>
-  <p class="muted small">Raridades: comum, raro, épico e lendário. Quanto mais você lê, mais chances de companheiros raros aparecerem.</p></div>`:''}
- <h2 class="section">Minha coleção (${mine.length}/${catalog.length})</h2>
- <div class="grid">${catalog.map(c=>{const owned=mine.find(m=>m.id===c.id);return `<div class="card" style="${owned?'':'opacity:.45'}">
-  <div class="companion-card-ic">${companionIcon(c)}</div><h3 style="margin:.3rem 0">${esc(c.name)}</h3>
-  <div class="muted small">${esc(c.species)}</div><span class="badge ${c.rarity==='lendário'||c.rarity==='épico'?'gold':''}">${esc(c.rarity)}</span>
-  <p class="small">${esc(c.description)}</p>
-  ${owned?`<p class="small">Nível ${owned.level} ${owned.is_active?'· '+icon('star','icon icon-sm')+' ativo':''}</p>
-   ${owned.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}`
-  :`<p class="small muted">${icon('lock','icon icon-sm')} Ainda não conquistado</p>`}</div>`;}).join('')}</div>`;
+ const ownedById=new Map(mine.map(c=>[c.id,c]));
+ const legacy=mine.filter(c=>c.is_legacy);
+ const yumi=catalog.find(c=>c.catalog_key==='biblo-yumi');
+ const rarityClass=r=>({'comum':'comum','raro':'raro','épico':'epico','lendário':'lendario'}[r]||'comum');
+ const displayName=c=>c.nickname||c.name||c.species;
+ const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+ const photo=(c,cls='biblo-photo')=>c.photo_url
+   ?`<img class="${cls}" src="${esc(c.photo_url)}" alt="Foto de ${esc(displayName(c))} (${esc(c.species)})" loading="lazy">`
+   :`<div class="${cls} biblo-photo-icon">${companionIcon(c)}</div>`;
+ const ownerLine=c=>c.official_owner?`<div class="small muted">${icon('idcard','icon icon-sm')} Registro oficial · dono: <strong>${esc(c.official_owner)}</strong></div>`:'';
+ const rarityCounts=['comum','raro','épico','lendário'].map(r=>{
+   const t=catalog.filter(c=>c.rarity===r).length,o=catalog.filter(c=>c.rarity===r&&ownedById.has(c.id)).length;
+   return `<span class="badge biblo-rarity-${rarityClass(r)}">${esc(r)} ${o}/${t}</span>`;}).join(' ');
+ const categories=[...new Set(catalog.map(c=>c.category).filter(Boolean))];
+ const origins=[...new Set(catalog.map(c=>c.origin).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+ app.innerHTML=`<h1>${icon('fox','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
+ <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Leia, registre no diário e conquiste novos companheiros.</p>
+ ${yumi?`<section class="card biblo-yumi">
+   <div class="biblo-yumi-media"><img id="yumiPhoto" class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks">
+     <div class="biblo-thumbs">${(yumi.photo_urls||[]).map((u,i)=>`<button type="button" class="biblo-thumb ${i===0?'active':''}" data-yumi-photo="${esc(u)}" aria-label="Foto ${i+1} da Yumi"><img src="${esc(u)}" alt="" loading="lazy"></button>`).join('')}</div></div>
+   <div class="biblo-yumi-info"><span class="badge biblo-rarity-lendario">${icon('star','icon icon-sm')} Mascote oficial · lendário</span>
+     <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
+     <p>${esc(yumi.description)}</p>
+     <p class="small">${ownedById.has(yumi.id)?icon('check','icon icon-sm')+' Yumi já faz parte da sua coleção.':icon('lock','icon icon-sm')+' Ainda não conquistada — ela pode aparecer no sorteio de companheiros.'}</p>
+   </div></section>`:''}
+ ${active?`<section class="card biblo-active">
+   <div class="biblo-active-media">${photo(active,'biblo-active-photo')}</div>
+   <div class="biblo-active-info"><span class="badge biblo-rarity-${rarityClass(active.rarity)}">${esc(active.rarity)}</span>
+    <h2>${esc(displayName(active))}</h2>
+    <p class="muted">${esc(active.species)}${active.category?' · '+esc(active.category):''}${active.origin?' · '+esc(active.origin):''} · nível ${active.level}</p>
+    ${ownerLine(active)}<p>${esc(active.description)}</p>
+    <div class="progress" style="max-width:360px"><div style="width:${Math.min(100,Math.round(active.xp/(active.level*100)*100))}%"></div></div>
+    <p class="small muted">${active.xp}/${active.level*100} XP — leia, registre no diário e cuide do seu companheiro.</p>
+    <div class="actions"><button class="btn" id="feedBtn">${icon('cookie','icon icon-sm')} Alimentar (+10 XP)</button>
+    <button class="btn secondary" id="claimBtn">${icon('gift','icon icon-sm')} Conquistar novo Biblo</button>
+    <button class="btn secondary" data-rename="${active.id}">${icon('pen','icon icon-sm')} ${active.nickname?'Renomear':'Dar um nome'}</button></div>
+    <p class="muted small">O sorteio é por raridade e suas chances de épico/lendário crescem com livros lidos e XP.</p></div></section>`:''}
+ <section class="card biblo-progress"><div class="biblo-progress-head"><h2>${icon('trophy','icon icon-sm')} Minha coleção</h2>
+   <strong>${ownedCount}/${total} Biblos</strong></div>
+   <div class="progress"><div style="width:${total?Math.round(ownedCount/total*100):0}%"></div></div>
+   <p class="small muted">${total?Math.round(ownedCount/total*100):0}% do catálogo com foto conquistado.</p>
+   <p>${rarityCounts}</p></section>
+ ${legacy.length?`<h2 class="section">${icon('sparkle','icon icon-sm')} Companheiros clássicos</h2>
+   <p class="muted small">Companheiros de antes do catálogo oficial, preservados na sua coleção.</p>
+   <div class="grid biblo-grid">${legacy.map(c=>`<article class="card biblo-card owned">
+     <div class="biblo-photo-icon biblo-legacy-photo">${companionIcon(c)}</div>
+     <h3>${esc(displayName(c))}</h3><div class="muted small">${esc(c.species)}</div>
+     <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
+     <p class="small">${esc(c.description)}</p><p class="small">Nível ${c.level}${c.is_active?' · ativo':''}</p>
+     ${c.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}
+     <button class="btn small secondary" data-rename="${c.id}">${c.nickname?'Renomear':'Dar um nome'}</button>
+   </article>`).join('')}</div>`:''}
+ <h2 class="section">${icon('palette','icon icon-sm')} Catálogo Oficial de Biblos</h2>
+ <div class="card biblo-filters">
+   <div class="field"><label>Buscar</label><input id="bibloSearch" type="search" placeholder="Nome, espécie, dono, categoria ou origem…"></div>
+   <div class="field"><label>Categoria</label><select id="bibloCategory"><option value="">Todas</option>${categories.map(c=>`<option>${esc(c)}</option>`).join('')}</select></div>
+   <div class="field"><label>Origem</label><select id="bibloOrigin"><option value="">Todas</option>${origins.map(o=>`<option>${esc(o)}</option>`).join('')}</select></div>
+   <div class="field"><label>Raridade</label><select id="bibloRarity"><option value="">Todas</option>${['comum','raro','épico','lendário'].map(r=>`<option>${r}</option>`).join('')}</select></div>
+   <div class="field"><label>Coleção</label><select id="bibloStatus"><option value="">Todos</option><option value="owned">Conquistados</option><option value="missing">Ainda faltam</option></select></div>
+   <div class="field"><label>Ordenar</label><select id="bibloSort"><option value="official">Ordem do catálogo</option><option value="name">Nome/espécie</option><option value="rarity">Raridade</option></select></div>
+ </div>
+ <p id="bibloCount" class="muted small" aria-live="polite"></p>
+ <div id="bibloGrid" class="grid biblo-grid"></div>`;
+ const grid=document.getElementById('bibloGrid'),count=document.getElementById('bibloCount');
+ const rarityRank={comum:0,raro:1,'épico':2,'lendário':3};
+ function card(c){const owned=ownedById.get(c.id);return `<article class="card biblo-card biblo-card-${rarityClass(c.rarity)} ${owned?'owned':'missing'}">
+   <div class="biblo-photo-wrap">${photo(c)}${owned?'':`<span class="biblo-lock">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`}
+     <span class="badge biblo-rarity-badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span></div>
+   <h3>${esc(owned?displayName(c):(c.name||c.species))}</h3>
+   ${c.name?`<div class="muted small">${esc(c.species)}</div>`:`<div class="small muted">Sem nome oficial — você pode nomear ao conquistar.</div>`}
+   <div class="small">${icon(ICON_PATHS[c.emoji]?c.emoji:'sparkle','icon icon-sm')} ${esc(c.category)}</div>
+   <div class="small muted">${icon('pin','icon icon-sm')} ${esc(c.origin)}</div>${ownerLine(c)}
+   ${owned?`<p class="small">Nível ${owned.level}${owned.is_active?' · '+icon('star','icon icon-sm')+' ativo':''}</p>
+     <div class="actions">${owned.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}
+     <button class="btn small secondary" data-rename="${c.id}">${owned.nickname?'Renomear':'Dar um nome'}</button></div>`
+   :`<p class="small muted">Continue lendo para ter a chance de conquistar este Biblo.</p>`}
+ </article>`;}
+ function draw(){
+   const q=norm(document.getElementById('bibloSearch').value),cat=document.getElementById('bibloCategory').value,
+     org=document.getElementById('bibloOrigin').value,rar=document.getElementById('bibloRarity').value,
+     st=document.getElementById('bibloStatus').value,sort=document.getElementById('bibloSort').value;
+   let list=catalog.filter(c=>(!q||norm([c.name,c.species,c.official_owner,c.category,c.origin,c.rarity].join(' ')).includes(q))
+     &&(!cat||c.category===cat)&&(!org||c.origin===org)&&(!rar||c.rarity===rar)
+     &&(!st||(st==='owned')===ownedById.has(c.id)));
+   if(sort==='name')list=[...list].sort((a,b)=>(a.name||a.species).localeCompare(b.name||b.species,'pt-BR'));
+   if(sort==='rarity')list=[...list].sort((a,b)=>rarityRank[b.rarity]-rarityRank[a.rarity]||a.id-b.id);
+   count.textContent=`${list.length} de ${catalog.length} Biblos com foto`;
+   grid.innerHTML=list.map(card).join('')||'<div class="empty">Nenhum Biblo encontrado com esses filtros.</div>';
+   bindActions(grid);
+ }
+ async function rename(id,current=''){
+   const nickname=prompt('Nome do seu Biblo (deixe em branco para usar o nome oficial/espécie):',current);
+   if(nickname===null)return;
+   try{await api(`/companions/${id}/nickname`,{method:'POST',body:{nickname}});toast('Nome salvo!');render();}
+   catch(err){toast(err.message);}
+ }
+ function bindActions(root){
+   root.querySelectorAll('[data-activate]').forEach(b=>b.onclick=async()=>{
+     try{await api(`/companions/${b.dataset.activate}/activate`,{method:'POST',body:{}});render();}
+     catch(err){toast(err.message);}});
+   root.querySelectorAll('[data-rename]').forEach(b=>b.onclick=()=>{
+     const c=mine.find(x=>x.id===+b.dataset.rename);rename(+b.dataset.rename,c?.nickname||'');});
+ }
+ bindActions(app);
+ ['bibloSearch','bibloCategory','bibloOrigin','bibloRarity','bibloStatus','bibloSort'].forEach(id=>{
+   document.getElementById(id).addEventListener(id==='bibloSearch'?'input':'change',draw);});
+ app.querySelectorAll('[data-yumi-photo]').forEach(b=>b.onclick=()=>{
+   document.getElementById('yumiPhoto').src=b.dataset.yumiPhoto;
+   app.querySelectorAll('[data-yumi-photo]').forEach(x=>x.classList.toggle('active',x===b));});
  document.getElementById('feedBtn').onclick=async()=>{const r=await api('/companions/feed',{method:'POST'});
   toast('Seu companheiro ganhou XP! Nível '+r.level);render();};
- document.getElementById('claimBtn').onclick=async()=>{const r=await api('/companions/claim',{method:'POST'});
-  toast(r.companion?`Novo companheiro: ${r.companion.name} (${r.companion.rarity})!`:r.note);render();};
- app.querySelectorAll('[data-activate]').forEach(b=>b.onclick=async()=>{
-  await api(`/companions/${b.dataset.activate}/activate`,{method:'POST',body:{}});render();});}
+ document.getElementById('claimBtn').onclick=async()=>{
+  try{const r=await api('/companions/claim',{method:'POST'});
+   if(!r.companion){toast(r.note);return;}
+   const c=r.companion;toast(`Novo Biblo: ${c.name||c.species} (${c.rarity})!`);
+   if(!c.name){const nickname=prompt(`Você conquistou ${c.species}! Quer dar um nome a ele? (opcional)`,'');
+     if(nickname)await api(`/companions/${c.id}/nickname`,{method:'POST',body:{nickname}});}
+   render();
+  }catch(err){toast(err.message);}};
+ draw();
+}
 async function viewMuseum(){if(!me)return viewAuth();const {exhibits,favorites}=await api('/museum');
  app.innerHTML=`<h1>${icon('museum','icon icon-sm')} Museu Literário</h1>${subnav()}
  <p class="muted">Sua galeria pessoal: cada livro concluído vira uma peça do seu museu.</p>
