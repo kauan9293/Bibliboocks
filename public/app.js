@@ -2495,7 +2495,7 @@ async function viewCompanion(){if(!me)return viewAuth();
  app.innerHTML=`<h1>${icon('fox','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
  <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Leia, registre no diário e conquiste novos companheiros.</p>
  ${yumi?`<section class="card biblo-yumi">
-   <div class="biblo-yumi-media"><button type="button" class="biblo-photo-btn" data-biblo3d="${yumi.id}" aria-label="Ver Yumi em 3D"><img class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks"><span class="biblo-3d-hint">Toque para ver em 3D</span></button></div>
+   <div class="biblo-yumi-media"><button type="button" class="biblo-photo-btn" data-biblo3d="${yumi.id}" aria-label="Ver Yumi em 360 graus"><img class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks"><span class="biblo-3d-hint">Toque para girar em 360°</span></button></div>
    <div class="biblo-yumi-info"><span class="badge biblo-rarity-lendario">${icon('star','icon icon-sm')} Mascote oficial · lendário</span>
      <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
      <p>${esc(yumi.description)}</p>
@@ -2583,7 +2583,9 @@ async function viewCompanion(){if(!me)return viewAuth();
        <div class="biblo3d-ring biblo3d-ring-${rarityClass(c.rarity)}" aria-hidden="true"></div>
        <div class="biblo3d-shadow" aria-hidden="true"></div>
        <div class="biblo3d-mascot" id="biblo3dMascot">
-         <img class="biblo3d-layer biblo3d-main" src="${esc(c.photo_url)}" alt="${esc(name)}, ${esc(c.species)}" draggable="false">
+         <img class="biblo3d-layer biblo3d-depth biblo3d-depth-2" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
+        <img class="biblo3d-layer biblo3d-depth biblo3d-depth-1" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
+        <img class="biblo3d-layer biblo3d-main" src="${esc(c.photo_url)}" alt="${esc(name)}, ${esc(c.species)}" draggable="false">
          <div class="biblo3d-glow" aria-hidden="true"></div>
        </div>
      </div>

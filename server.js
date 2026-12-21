@@ -244,7 +244,7 @@ function companionView(c) {
   if (!c) return c;
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
-    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=36` : '' };
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=41` : '' };
 }
 async function logActivity(userId,action){if(userId)(await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', userId,action));}
 /* Data de nascimento obrigatória: ela define as restrições por faixa etária,
