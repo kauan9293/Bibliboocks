@@ -1938,3 +1938,40 @@ html[data-page-bg="escuro"] .reader-left::before,
 html[data-page-bg="escuro"] .reader-right::before,
 html[data-page-bg="escuro"] .reader-leaf-front::before,
 html[data-page-bg="escuro"] .reader-leaf-back::before{opacity:.25}
+
+/* ---------- v40: leitura sem prender o usuário ----------
+   Voltar e numeração sempre visíveis nos dois modos. No Kindle as
+   barras não somem mais sozinhas; no folheio o Voltar fica no topo. */
+.kindle-overlay .kindle-topbar,.kindle-overlay .kindle-bottombar{
+  transform:none !important;opacity:1 !important;pointer-events:auto !important}
+#kindleBack{border:1.5px solid var(--k-border);font-weight:700;min-height:44px;
+  padding:.5rem .9rem;background:color-mix(in srgb,var(--k-ink) 6%,transparent)}
+.kindle-bottom-info{align-items:center}
+.kindle-pagenum{flex:none;font-weight:800;color:var(--k-ink);font-size:.92rem;
+  border:1px solid var(--k-border);border-radius:999px;padding:.18rem .7rem;
+  background:color-mix(in srgb,var(--k-ink) 5%,transparent)}
+.kindle-nav{display:flex;gap:.6rem;margin-top:.5rem}
+.kindle-nav-btn{flex:1;border:1.5px solid var(--k-border);font-weight:700;min-height:44px;
+  background:color-mix(in srgb,var(--k-ink) 5%,transparent)}
+.kindle-nav-btn[disabled]{opacity:.4;cursor:default}
+.reader-head{gap:.7rem}
+.reader-back-btn{flex:none;font-weight:800;min-height:44px;padding:.55rem 1rem}
+.reader-head-title{flex:1;min-width:0;text-align:center;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.reader-head-spacer{flex:none;width:104px}
+.reader-indicator{font-weight:800;font-size:1rem;color:#fff;
+  background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);
+  border-radius:999px;padding:.35rem .9rem}
+.reader-pagenum{font-size:1rem;font-weight:800;bottom:.7rem;
+  background:color-mix(in srgb,var(--page-bg) 82%,transparent);
+  border:1px solid var(--page-border);border-radius:999px;padding:.08rem .55rem}
+@media(max-width:767px){
+  .reader-head-spacer{display:none}
+  .reader-head-title{text-align:left;font-size:.92rem}
+  .reader-hint{display:none}
+  .reader-indicator{font-size:.9rem}
+  .reader-pagenum{font-size:.85rem;bottom:.45rem}
+  .kindle-bottom-info{flex-wrap:wrap;justify-content:center;text-align:center}
+  .kindle-bottom-info span:first-child{flex-basis:100%;white-space:normal}
+  .kindle-nav-btn{font-size:.88rem;padding:.5rem .3rem}
+}

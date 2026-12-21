@@ -927,8 +927,9 @@ function openBookReader(b, opts = {}) {
   <div class="reader-overlay${opts.fromLoose ? ' reader-from-loose' : ''}" id="readerOverlay" role="dialog" aria-modal="true" aria-label="Folhear ${esc(b.title)}">
     <div class="reader-card">
       <div class="reader-head">
-        <div><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
-        <button type="button" class="btn small secondary" id="readerClose" aria-label="Fechar o livro">✕</button>
+        <button type="button" class="btn small reader-back-btn" id="readerClose" aria-label="Voltar">← Voltar</button>
+        <div class="reader-head-title"><strong>${esc(b.title)}</strong><span class="muted"> — ${esc(b.author)}</span></div>
+        <span class="reader-head-spacer" aria-hidden="true"></span>
       </div>
       <div class="reader-stage" id="readerStage" tabindex="0"
         aria-label="Livro aberto. Arraste ou toque nas bordas para virar as páginas."></div>
@@ -1101,15 +1102,15 @@ function openBookReader(b, opts = {}) {
     const left = spread * 2, right = left + 1;
     const entry = [pages[left], pages[right]].find(e => e && typeof e === 'object');
     const chTitle = entry && leitura ? leitura.chapters[entry.chapter]?.title : '';
-    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}` +
+    indicator.textContent = `Páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}` +
       (chTitle ? ` · ${chTitle}` : '');
   };
   const setControls = () => {
     const busy = openingLive || closingLive || closing;
     prevBtn.disabled = busy || spread <= 0;
     nextBtn.disabled = busy || spread >= totalSpreads() - 1;
-    closeBtn.disabled = busy;
-    backBtn.disabled = busy;
+    closeBtn.disabled = closing || closingLive;
+    backBtn.disabled = closing || closingLive;
     tocBtn.disabled = busy || flipping;
     continueBtn.disabled = busy || flipping;
     if (kindleBtn) kindleBtn.disabled = busy || flipping;
@@ -1248,7 +1249,11 @@ function openBookReader(b, opts = {}) {
     opts.onClosed?.();
   }
   const close = () => {
-    if (closing || openingLive || closingLive || flipping) return;
+    if (closing || closingLive) return;
+    if (openingLive || flipping) { // Voltar sempre funciona, mesmo animando
+      cancelled = true; closing = true;
+      finishClose(); return;
+    }
     closing = true; setControls();
     if (!fromLoose) {
       overlay.classList.add('reader-closing');
@@ -1395,7 +1400,7 @@ function openKindleReader(b, opts = {}) {
       <button type="button" class="kindle-bar-btn kindle-aa" id="kindleAaBtn" aria-label="Ajustes de leitura">Aa</button>
     </div>
     <div class="kindle-page-wrap" id="kindlePageWrap" tabindex="0"
-      aria-label="Página de leitura. Toque à direita para avançar, à esquerda para voltar e no centro para mostrar os controles.">
+      aria-label="Página de leitura. Toque à direita para avançar e à esquerda para voltar. O botão Voltar fica sempre no topo.">
       <article class="kindle-page" id="kindlePage"><p class="kindle-loading">Abrindo o livro…</p></article>
     </div>
     <div class="kindle-panel" id="kindleToc" hidden>
@@ -1426,7 +1431,12 @@ function openKindleReader(b, opts = {}) {
       <div class="kindle-progress"><i id="kindleProgressBar"></i></div>
       <div class="kindle-bottom-info">
         <span id="kindleChapterInfo"></span>
+        <span class="kindle-pagenum" id="kindlePageNum" aria-live="polite">Página – de –</span>
         <span id="kindlePercent"></span>
+      </div>
+      <div class="kindle-nav">
+        <button type="button" class="kindle-bar-btn kindle-nav-btn" id="kindlePrev">← Página anterior</button>
+        <button type="button" class="kindle-bar-btn kindle-nav-btn" id="kindleNext">Próxima página →</button>
       </div>
     </div>
   </div>`);
@@ -1520,6 +1530,14 @@ function openKindleReader(b, opts = {}) {
     const pct = totalChars() ? Math.min(100, Math.round((before + frac * (ch.chars || 0)) / totalChars() * 100)) : 0;
     document.getElementById('kindleProgressBar').style.width = pct + '%';
     document.getElementById('kindlePercent').textContent = pct + '% lido';
+    const totalPages = meta.chapters.reduce((sum, c) => sum + (c.page_count || 0), 0);
+    const pagesBefore = meta.chapters.slice(0, chapter).reduce((sum, c) => sum + (c.page_count || 0), 0);
+    const folheioPage = ch.page_count > 1 ? Math.round(frac * (ch.page_count - 1)) : 0;
+    document.getElementById('kindlePageNum').textContent =
+      totalPages ? `Página ${pagesBefore + folheioPage + 1} de ${totalPages}` : '';
+    document.getElementById('kindlePrev').disabled = chapter === 0 && page === 0;
+    document.getElementById('kindleNext').disabled =
+      chapter === meta.chapters.length - 1 && page === cached.pages.length - 1;
     const restantes = cached.pages.length - 1 - page;
     document.getElementById('kindleChapterInfo').textContent =
       `${ch.title} · página ${page + 1} de ${cached.pages.length}` +
@@ -1567,20 +1585,14 @@ function openKindleReader(b, opts = {}) {
     if (page > 0) { page--; renderPage(); }
     else if (chapter > 0) goTo(chapter - 1, 'last');
   };
-  /* controles somem e voltam ao tocar no centro */
+  /* Controles SEMPRE visíveis: Voltar, numeração e navegação nunca
+     somem — ninguém fica preso na leitura tendo que adivinhar toque. */
   let hideTimer = null;
   const showControls = () => {
     overlay.classList.remove('kindle-controls-hidden');
     clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      if (tocPanel.hidden && settingsPanel.hidden)
-        overlay.classList.add('kindle-controls-hidden');
-    }, 3500);
   };
-  const toggleControls = () => {
-    if (overlay.classList.contains('kindle-controls-hidden')) showControls();
-    else { clearTimeout(hideTimer); overlay.classList.add('kindle-controls-hidden'); }
-  };
+  const toggleControls = showControls;
   let touchStart = null;
   pageWrap.addEventListener('pointerdown', e => { touchStart = { x: e.clientX, y: e.clientY }; });
   pageWrap.addEventListener('pointerup', e => {
@@ -1626,6 +1638,8 @@ function openKindleReader(b, opts = {}) {
     opts.onClose?.(savedFolheioPos);
   };
   document.getElementById('kindleBack').onclick = close;
+  document.getElementById('kindlePrev').onclick = () => { showControls(); prev(); };
+  document.getElementById('kindleNext').onclick = () => { showControls(); next(); };
   const onKey = e => {
     if (e.key === 'Escape') {
       e.stopPropagation();
