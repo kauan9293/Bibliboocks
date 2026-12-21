@@ -1726,3 +1726,31 @@ html[data-theme="dark"] .biblo-rarity-lendario{background:#573a08;color:#fde68a}
 @media(prefers-reduced-motion:reduce){
   .biblo3d-overlay{animation:none}.biblo3d-mascot.biblo3d-anim{transition:none}
 }
+
+/* ---------- leitura completa em domínio público ---------- */
+.badge.pd-badge{background:#dcf2e3;color:#14532d;border:1px solid #9fd8b4}
+html[data-theme="dark"] .badge.pd-badge{background:rgba(34,197,94,.16);color:#a7f3c7;border-color:rgba(34,197,94,.45)}
+.book-card .pd-badge{margin:.35rem 0 .15rem}
+.pd-box{border:1px solid var(--border,#dbe4f0);border-radius:14px;padding:1rem;margin:1rem 0;
+  background:color-mix(in srgb,var(--sky-100,#e0f2fe) 45%,transparent)}
+.pd-box p{margin:.55rem 0 .8rem}
+.reader-actions{flex-wrap:wrap;gap:.55rem;align-items:center}
+.reader-font{display:inline-flex;gap:.35rem}
+.reader-actions .btn[disabled]{opacity:.45;cursor:default}
+.rp-text{justify-content:flex-start}
+.rp-text p{font-size:calc(1rem*var(--rp-scale,1));line-height:1.62;text-align:justify;
+  text-indent:1.4em;hyphens:auto}
+.rp-text h3 + p{text-indent:0}
+.rp-text .rp-loading{text-indent:0;text-align:center;font-style:italic;color:#6d5a3c}
+.rp-toc{justify-content:flex-start}
+.rp-toc .rp-source{font-size:.8rem;color:#6d5a3c;text-align:center;margin:0 0 .4rem}
+.rp-toc ol{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:.12rem;overflow-y:auto}
+.rp-toc li button{width:100%;text-align:left;background:none;border:none;cursor:pointer;
+  font:inherit;color:inherit;padding:.34rem .5rem;border-radius:8px;line-height:1.35}
+.rp-toc li button:hover,.rp-toc li button:focus-visible{background:rgba(122,94,52,.14)}
+@media(max-width:767px){
+  .rp-text p{font-size:calc(.8rem*var(--rp-scale,1));line-height:1.5;text-indent:1.1em}
+  .rp-toc li button{padding:.3rem .4rem;font-size:.82rem}
+  .reader-actions .btn{padding:.5rem .7rem;font-size:.85rem}
+}
+.reader-actions [hidden]{display:none !important}

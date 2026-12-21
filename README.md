@@ -6,6 +6,14 @@ Plataforma literária completa: biblioteca pessoal com estantes, diário de leit
 emocional, catálogo com capas oficiais, comunidade, clubes de leitura, radar de lançamentos
 e e-books gratuitos, conquistas, perfis de autores/editoras e painel administrativo.
 
+Os clássicos em **domínio público** do catálogo (selo “Ler agora · domínio público”) têm o
+**texto completo** para ler dentro do livro aberto: sumário de capítulos, leitura capítulo a
+capítulo carregada sob demanda, tamanho de fonte ajustável e posição salva por usuário para
+continuar de onde parou. Os textos vêm de fontes públicas (Project Gutenberg, Projecto
+Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira carga e, quando
+a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
+sinalizado. Livros protegidos nunca têm o miolo servido.
+
 ## Tecnologia
 
 - **Node.js** + **Postgres permanente** (Supabase/Neon gratuitos, via `DATABASE_URL`)

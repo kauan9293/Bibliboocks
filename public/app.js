@@ -253,10 +253,13 @@ function coverImg(b, cls = 'cover') {
     onerror="this.outerHTML='<div class=\\'${cls} cover-fallback\\'>${esc(b.title).replace(/'/g, '')}</div>'">`;
   return `<div class="${cls} cover-fallback">${esc(b.title)}</div>`;
 }
+const pdBadge = b => b.public_domain
+  ? `<div><span class="badge pd-badge">${icon('book','icon icon-sm')} Ler agora · domínio público${b.text_lang && b.text_lang !== 'pt' ? ' · ' + esc(b.text_lang_label) : ''}</span></div>` : '';
 function bookCard(b) {
   return `<article class="card book-card"><a href="#/livro/${b.id}">${coverImg(b)}</a>
     <h3><a href="#/livro/${b.id}">${esc(b.title)}</a></h3>
     <div class="muted small">${esc(b.author)}</div>
+    ${pdBadge(b)}
     <div class="small">${b.avg_rating ? `${icon('star','icon icon-sm star-ic')} ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
     ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ` <span class="fav-ic">${icon('heart','icon icon-sm')}</span>` : ''}</div></article>`;
 }
@@ -364,10 +367,13 @@ async function viewHome() {
 }
 async function viewExplore(params) {
   const genre = params.get('genre') || '';
-  const { books } = await api('/books' + (genre ? '?genre=' + encodeURIComponent(genre) : ''));
-  const genres = [...new Set(books.map(b => b.genre).filter(Boolean))];
+  const onlyPd = params.get('ler') === '1';
+  const { books: allBooks } = await api('/books' + (genre ? '?genre=' + encodeURIComponent(genre) : ''));
+  const genres = [...new Set(allBooks.map(b => b.genre).filter(Boolean))];
+  const books = onlyPd ? allBooks.filter(b => b.public_domain) : allBooks;
   app.innerHTML = `<h1 class="page-title">${icon('compass','icon title-ic')} Explorar livros</h1>
-    <div class="chips"><button class="chip ${!genre ? 'active' : ''}" data-genre="">Todos</button>
+    <div class="chips"><button class="chip ${!genre && !onlyPd ? 'active' : ''}" data-genre="">Todos</button>
+    <button class="chip ${onlyPd ? 'active' : ''}" data-pd="1">${icon('book','icon icon-sm')} Ler agora · domínio público</button>
     ${genres.map(g => `<button class="chip ${genre === g ? 'active' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
     <div class="grid">${books.map(bookCard).join('') || '<div class="empty">Nenhum livro encontrado.</div>'}</div>
     ${me ? `<div class="card"><h2>${icon('plus','icon icon-sm')} Cadastrar livro no catálogo</h2>
@@ -383,6 +389,7 @@ async function viewExplore(params) {
       <button class="btn">Cadastrar livro</button></form></div>` : ''}`;
   app.querySelectorAll('[data-genre]').forEach(c => c.onclick = () =>
     location.hash = '#/explorar' + (c.dataset.genre ? '?genre=' + encodeURIComponent(c.dataset.genre) : ''));
+  app.querySelectorAll('[data-pd]').forEach(c => c.onclick = () => location.hash = '#/explorar?ler=1');
   const form = document.getElementById('newBook');
   if (form) form.onsubmit = async e => { e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
@@ -408,6 +415,9 @@ async function viewBook(id) {
     <p>${b.avg_rating ? `${icon('star','icon icon-sm')} <strong>${b.avg_rating}</strong> (${b.ratings_count} avaliações)` : 'Ainda sem avaliações — seja a primeira pessoa a avaliar!'}</p>
     ${b.triggers ? `<p><span class="badge gold">${icon('warning','icon icon-sm')} Avisos de conteúdo:</span> ${esc(b.triggers)}</p>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
+    ${b.public_domain ? `<div class="pd-box">${pdBadge(b)}
+      <p class="small">Texto completo dentro do Biblibooks, para folhear e ler capítulo a capítulo${b.text_lang !== 'pt' ? ` — em <strong>${esc(b.text_lang_label)}</strong>, porque a tradução em português ainda tem direitos do tradutor` : ''}. Sua posição de leitura fica salva.</p>
+      <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button></div>` : ''}
     ${b.isbn ? `<p class="muted small">ISBN ${esc(b.isbn)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
@@ -432,6 +442,8 @@ async function viewBook(id) {
       `<p class="small muted">${esc((h.created_at||'').slice(0,16))} · ${esc(h.action)} ${esc(h.details)} ${h.username?'por @'+esc(h.username):''}</p>`).join('')}`:''}
     ${similar.length ? `<h2 class="section">${icon('universe','icon icon-sm')} Livros semelhantes</h2><div class="grid">${similar.map(bookCard).join('')}</div>` : ''}
     </div></div>`;
+  const readNow = document.getElementById('readNowBtn');
+  if (readNow) readNow.onclick = () => openBookReader(b, { startAtSaved: true });
   app.querySelectorAll('[data-buy-click]').forEach(a=>a.onclick=()=>{fetch('/api/purchase-links/'+a.dataset.buyClick+'/click',{method:'POST'}).catch(()=>{});});
   const bf=document.getElementById('buyForm');if(bf)bf.onsubmit=async e=>{e.preventDefault();
     const body=Object.fromEntries(new FormData(bf));body.is_affiliate=!!body.is_affiliate;
@@ -870,6 +882,12 @@ function openBookReader(b, opts = {}) {
         <button type="button" class="btn small secondary" id="readerNext">Próxima página →</button>
       </div>
       <div class="reader-actions">
+        <button type="button" class="btn small secondary" id="readerContinue" hidden></button>
+        <button type="button" class="btn small secondary" id="readerToc" hidden>Sumário</button>
+        <span class="reader-font" id="readerFont" hidden>
+          <button type="button" class="btn small secondary" id="readerFontMinus" aria-label="Diminuir a fonte">A−</button>
+          <button type="button" class="btn small secondary" id="readerFontPlus" aria-label="Aumentar a fonte">A+</button>
+        </span>
         <button type="button" class="btn" id="readerBack">Fechar o livro</button>
       </div>
     </div></div>`);
@@ -887,15 +905,123 @@ function openBookReader(b, opts = {}) {
      e o total do indicador — nada do que já está aberto muda. */
   const firstData = opts.data || { book: b, editions: [], quotes: [], reviews: [],
     otherBooks: [], myDiary: [], myLibrary: null };
-  let pages = readerPages(firstData);
+  let basePages = readerPages(firstData);
+  let leituraPages = [];
+  let pages = basePages;
   let spread = 0, flipping = false, closing = false;
   let openingLive = !!fromLoose, closingLive = false, dataReady = !!opts.data, cancelled = false;
+  /* Leitura completa (domínio público): sumário + páginas do texto entram
+     depois das informações iniciais. Cada capítulo só é buscado quando a
+     página dele aparece (cache pequeno), para não pesar no celular. */
+  const READER_PAGE_CHARS = 1150;
+  const paginateParagraphs = paragraphs => {
+    const out = []; let cur = [], used = 0;
+    const flush = () => { if (cur.length) { out.push(cur); cur = []; used = 0; } };
+    for (const p of paragraphs) {
+      let rest = p;
+      while (rest.length > READER_PAGE_CHARS) {
+        flush();
+        let cut = rest.lastIndexOf(' ', READER_PAGE_CHARS);
+        if (cut < 600) cut = READER_PAGE_CHARS;
+        out.push([rest.slice(0, cut).trim()]);
+        rest = rest.slice(cut).trim();
+      }
+      if (!rest) continue;
+      if (used > 0 && used + rest.length > READER_PAGE_CHARS) flush();
+      cur.push(rest); used += rest.length + 2;
+    }
+    flush();
+    return out.length ? out : [[]];
+  };
+  let leitura = null, savedPos = null;
+  const chapterCache = new Map(); // idx -> páginas paginadas do capítulo
+  const chapterLoading = new Set();
+  const tocBtn = document.getElementById('readerToc');
+  const continueBtn = document.getElementById('readerContinue');
+  const fontBox = document.getElementById('readerFont');
+  let fontScale = Math.min(1.3, Math.max(0.85, parseFloat(localStorage.getItem('bb-reader-font')) || 1));
+  const applyFont = () => overlay.style.setProperty('--rp-scale', fontScale);
+  applyFont();
+  document.getElementById('readerFontMinus').onclick = () => {
+    fontScale = Math.max(0.85, Math.round((fontScale - 0.1) * 10) / 10);
+    localStorage.setItem('bb-reader-font', fontScale); applyFont(); };
+  document.getElementById('readerFontPlus').onclick = () => {
+    fontScale = Math.min(1.3, Math.round((fontScale + 0.1) * 10) / 10);
+    localStorage.setItem('bb-reader-font', fontScale); applyFont(); };
+  const rebuildPages = () => {
+    pages = leituraPages.length
+      ? [...basePages.slice(0, 2), ...leituraPages, ...basePages.slice(2)]
+      : basePages;
+    if (pages.length % 2) pages = [...pages, '<div class="reader-page-inner rp-blank"><div class="rp-ornament rp-center" aria-hidden="true">✦</div></div>'];
+  };
+  const chapterPageIndex = (chapter, page) => {
+    let idx = 2 + (leitura ? leitura.tocPages : 0);
+    for (const ch of leitura.chapters) {
+      if (ch.idx === chapter) return idx + Math.min(page, ch.page_count - 1);
+      idx += ch.page_count;
+    }
+    return 2;
+  };
+  const jumpToPage = pageIdx => {
+    spread = Math.max(0, Math.min(totalSpreads() - 1, Math.floor(pageIdx / 2)));
+    render();
+  };
+  tocBtn.onclick = () => { if (!flipping && !openingLive) jumpToPage(2); };
+  continueBtn.onclick = () => {
+    if (!savedPos || flipping || openingLive) return;
+    jumpToPage(chapterPageIndex(savedPos.chapter, savedPos.page));
+  };
+  let saveTimer = null;
+  const savePosition = entry => {
+    savedPos = { chapter: entry.chapter, page: entry.page };
+    localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedPos));
+    if (!me) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedPos }).catch(() => {});
+    }, 700);
+  };
+  function ensureChapter(idx) {
+    if (chapterCache.has(idx) || chapterLoading.has(idx)) return;
+    chapterLoading.add(idx);
+    api(`/books/${b.id}/leitura/${idx}`).then(({ chapter }) => {
+      chapterLoading.delete(idx);
+      chapterCache.set(idx, { title: chapter.title, pages: paginateParagraphs(chapter.paragraphs) });
+      // cache pequeno: mantém no máximo 4 capítulos na memória
+      while (chapterCache.size > 4) {
+        const oldest = chapterCache.keys().next().value;
+        if (oldest === idx) break;
+        chapterCache.delete(oldest);
+      }
+      if (!document.getElementById('readerOverlay') || flipping || closing) return;
+      const cur = [pages[spread * 2], pages[spread * 2 + 1]];
+      if (cur.some(e => e && typeof e === 'object' && e.chapter === idx)) render();
+    }).catch(() => { chapterLoading.delete(idx); });
+  }
   const totalSpreads = () => Math.ceil(pages.length / 2);
+  const entryHtml = entry => {
+    if (typeof entry === 'string') return entry;
+    const cached = chapterCache.get(entry.chapter);
+    if (!cached) {
+      ensureChapter(entry.chapter);
+      return `<div class="reader-page-inner rp-text"><p class="rp-loading">Carregando o capítulo…</p></div>`;
+    }
+    if (entry.page === cached.pages.length - 1 && leitura &&
+        entry.chapter + 1 < leitura.chapters.length)
+      setTimeout(() => ensureChapter(entry.chapter + 1), 400);
+    const paras = cached.pages[Math.min(entry.page, cached.pages.length - 1)] || [];
+    return `<div class="reader-page-inner rp-text">
+      ${entry.page === 0 ? `<h3>${esc(cached.title)}</h3>` : ''}
+      ${paras.map(p => `<p>${esc(p)}</p>`).join('')}</div>`;
+  };
   const pageHtml = i => pages[i] != null
-    ? pages[i] + `<span class="reader-pagenum">${i + 1}</span>` : '';
+    ? entryHtml(pages[i]) + `<span class="reader-pagenum">${i + 1}</span>` : '';
   const updateIndicator = () => {
     const left = spread * 2, right = left + 1;
-    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}`;
+    const entry = [pages[left], pages[right]].find(e => e && typeof e === 'object');
+    const chTitle = entry && leitura ? leitura.chapters[entry.chapter]?.title : '';
+    indicator.textContent = `Folha ${spread + 1} de ${totalSpreads()} · páginas ${left + 1}–${Math.min(right + 1, pages.length)} de ${pages.length}` +
+      (chTitle ? ` · ${chTitle}` : '');
   };
   const setControls = () => {
     const busy = openingLive || closingLive || closing;
@@ -903,6 +1029,8 @@ function openBookReader(b, opts = {}) {
     nextBtn.disabled = busy || spread >= totalSpreads() - 1;
     closeBtn.disabled = busy;
     backBtn.disabled = busy;
+    tocBtn.disabled = busy || flipping;
+    continueBtn.disabled = busy || flipping;
     overlay.setAttribute('aria-busy', busy ? 'true' : 'false');
   };
   function render(leafFront, leafBack, dir) {
@@ -934,6 +1062,14 @@ function openBookReader(b, opts = {}) {
     updateIndicator(); setControls();
     document.getElementById('readerEdgePrev').onclick = () => turn(-1);
     document.getElementById('readerEdgeNext').onclick = () => turn(1);
+    stage.querySelectorAll('[data-goto-chapter]').forEach(btn => btn.onclick = () => {
+      if (!flipping && !openingLive) jumpToPage(chapterPageIndex(+btn.dataset.gotoChapter, 0));
+    });
+    // guarda onde parou (conta + aparelho) sempre que uma página do texto aparece
+    if (leitura && leafFront == null) {
+      const entry = [pages[left], pages[right]].find(e => e && typeof e === 'object');
+      if (entry) savePosition(entry);
+    }
     bindDrag();
   }
   function turn(dir) {
@@ -1069,7 +1205,8 @@ function openBookReader(b, opts = {}) {
   dataPromise.then(data => {
     if (!document.getElementById('readerOverlay') || closing) return;
     dataReady = true;
-    pages = readerPages(data);
+    basePages = readerPages(data);
+    rebuildPages();
     /* Não re-renderiza a abertura: a primeira página já é a definitiva.
        Só o total de folhas e os botões passam a refletir o livro inteiro. */
     updateIndicator(); setControls();
@@ -1085,6 +1222,45 @@ function openBookReader(b, opts = {}) {
     }
     stage.innerHTML = `<div class="reader-loading">Não foi possível abrir o livro agora. ${esc(err.message || '')}</div>`;
   });
+  /* Texto completo, quando a obra está em domínio público: sumário e
+     capítulos entram logo depois da sinopse, sem mudar a abertura. */
+  if (b.public_domain) {
+    api(`/books/${b.id}/leitura`).then(d => {
+      if (!document.getElementById('readerOverlay') || closing || !d.available) return;
+      const perTocPage = 16;
+      const tocPages = Math.max(1, Math.ceil(d.chapters.length / perTocPage));
+      leitura = { ...d, tocPages };
+      const tocHtml = [];
+      for (let i = 0; i < tocPages; i++) {
+        const slice = d.chapters.slice(i * perTocPage, (i + 1) * perTocPage);
+        tocHtml.push(`<div class="reader-page-inner rp-toc">
+          <h3>Sumário${tocPages > 1 ? ` <span class="rp-cont">${i + 1}/${tocPages}</span>` : ''}</h3>
+          ${i === 0 ? `<p class="rp-source">Texto completo em ${esc(d.lang_label)} · fonte: ${esc(d.source_label)}.${d.note ? ' ' + esc(d.note) : ''}</p>` : ''}
+          <ol>${slice.map(ch => `<li><button type="button" data-goto-chapter="${ch.idx}">${esc(ch.title)}</button></li>`).join('')}</ol>
+        </div>`);
+      }
+      leituraPages = [...tocHtml];
+      for (const ch of d.chapters)
+        for (let p = 0; p < ch.page_count; p++) leituraPages.push({ chapter: ch.idx, page: p });
+      // posição salva: conta (servidor) ou aparelho (visitante)
+      savedPos = d.position || null;
+      if (!savedPos) {
+        try { savedPos = JSON.parse(localStorage.getItem('bb-pos-' + b.id) || 'null'); } catch {}
+      }
+      rebuildPages();
+      tocBtn.hidden = false;
+      fontBox.hidden = false;
+      if (savedPos && (savedPos.chapter > 0 || savedPos.page > 0)) {
+        const chTitle = d.chapters[savedPos.chapter]?.title || '';
+        continueBtn.textContent = `Continuar de onde parei${chTitle ? ' · ' + chTitle : ''}`;
+        continueBtn.hidden = false;
+      }
+      updateIndicator(); setControls();
+      if (opts.startAtSaved && savedPos && (savedPos.chapter > 0 || savedPos.page > 0))
+        jumpToPage(chapterPageIndex(savedPos.chapter, savedPos.page));
+      else if (spread >= 1) render();
+    }).catch(() => { /* sem texto agora: o folheio segue como antes */ });
+  }
   return { close };
 }
 

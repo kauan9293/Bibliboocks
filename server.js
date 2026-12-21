@@ -207,6 +207,16 @@ CREATE TABLE IF NOT EXISTS opportunities(id INTEGER PRIMARY KEY AUTOINCREMENT, u
 CREATE TABLE IF NOT EXISTS extra_materials(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, book_id INTEGER, title TEXT NOT NULL, kind TEXT DEFAULT 'material', url TEXT DEFAULT '', description TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS verification_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, details TEXT DEFAULT '', status TEXT DEFAULT 'pendente', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS book_texts(book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+  isbn TEXT DEFAULT '', lang TEXT DEFAULT '', source_label TEXT DEFAULT '', source_url TEXT DEFAULT '',
+  note TEXT DEFAULT '', chapter_count INTEGER DEFAULT 0, fetched_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS book_chapters(book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL, title TEXT DEFAULT '', body TEXT DEFAULT '', chars INTEGER DEFAULT 0,
+  page_count INTEGER DEFAULT 1, PRIMARY KEY(book_id,idx));
+CREATE TABLE IF NOT EXISTS reading_positions(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_idx INTEGER DEFAULT 0, page_idx INTEGER DEFAULT 0,
+  updated_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,book_id));
 `;
 /* Catálogo Oficial de Biblos: somente os 29 com foto no documento (31 fotos).
    Companheiros antigos (pré-catálogo) são preservados como clássicos dos
@@ -343,6 +353,245 @@ async function seed() {
 }
 
 
+/* ---------- textos completos em domínio público ----------
+   Somente obras em domínio público no Brasil (autor morto há mais de
+   70 anos), com texto de fonte pública confiável. Quando a tradução em
+   português ainda tem direitos do tradutor/editora, entra o texto
+   original e o idioma é sinalizado na tela. Livros protegidos nunca
+   têm o miolo servido: continuam com capa, sinopse e dados.
+   O texto é baixado uma vez, dividido em capítulos e guardado no
+   banco (permanente no Supabase); a leitura carrega capítulo a
+   capítulo, sob demanda, sem pesar no celular. */
+const gutenberg = id => [
+  `https://www.gutenberg.org/cache/epub/${id}/pg${id}.txt`,
+  `https://www.gutenberg.org/files/${id}/${id}-0.txt`,
+  `https://www.gutenberg.org/files/${id}/${id}-8.txt`,
+];
+const PUBLIC_DOMAIN_TEXTS = {
+  // português (original brasileiro)
+  '9788572322648': { lang: 'pt', lang_label: 'português', source_label: 'Project Gutenberg (eBook 55752)',
+    source_url: 'https://www.gutenberg.org/ebooks/55752', urls: gutenberg(55752) }, // Dom Casmurro
+  '9788572322556': { lang: 'pt', lang_label: 'português', source_label: 'Project Gutenberg (eBook 54829)',
+    source_url: 'https://www.gutenberg.org/ebooks/54829', urls: gutenberg(54829) }, // Memórias Póstumas de Brás Cubas
+  '9788572322624': { lang: 'pt', lang_label: 'português', source_label: 'Project Gutenberg (eBook 67740)',
+    source_url: 'https://www.gutenberg.org/ebooks/67740', urls: gutenberg(67740) }, // Iracema
+  '9788503009494': { lang: 'pt', lang_label: 'português',
+    source_label: 'Projecto Adamastor (edição CC BY-SA 4.0, texto da 1ª edição de 1938)',
+    source_url: 'https://archive.org/details/vidas-secas-v-1.00',
+    headings: ['MUDANÇA','FABIANO','CADEIA','SINHA VITÓRIA','SINHÁ VITÓRIA','O MENINO MAIS NOVO','O MENINO MAIS VELHO',
+      'INVERNO','FESTA','BALEIA','CONTAS','O SOLDADO AMARELO','O MUNDO COBERTO DE PENAS','FUGA'],
+    urls: ['https://archive.org/download/vidas-secas-v-1.00/Vidas_Secas_v1.00_djvu.txt',
+           'https://archive.org/stream/vidas-secas-v-1.00/Vidas_Secas_v1.00_djvu.txt'] }, // Vidas Secas
+  // original em outro idioma (tradução portuguesa ainda protegida)
+  '9788535914842': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Faded Page / Distributed Proofreaders Canada',
+    source_url: 'https://www.fadedpage.com/showbook.php?pid=20120511',
+    note: 'Texto original em inglês: a tradução em português ainda tem direitos do tradutor.',
+    urls: ['https://www.fadedpage.com/books/20120511/20120511.txt',
+           'https://www.fadedpage.com/books/20120511/20120511-h.html'] }, // 1984
+  '9788572328824': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Project Gutenberg (eBook 1342)',
+    source_url: 'https://www.gutenberg.org/ebooks/1342',
+    note: 'Texto original em inglês (Pride and Prejudice).', urls: gutenberg(1342) }, // Orgulho e Preconceito
+  '9788522005231': { lang: 'fr', lang_label: 'francês (original)', source_label: 'Internet Archive (texto original)',
+    source_url: 'https://archive.org/details/le-petit-prince-antoine-st-ex-livre',
+    note: 'Texto original em francês (Le Petit Prince), sem as ilustrações.',
+    start_after: /Lorsque j.avais six ans/,
+    urls: ['https://archive.org/download/le-petit-prince-antoine-st-ex-livre/%20Le_petit_prince%20Antoine%20St%20Ex%20Livre_djvu.txt',
+           'https://archive.org/stream/le-petit-prince-antoine-st-ex-livre/%20Le_petit_prince%20Antoine%20St%20Ex%20Livre_djvu.txt'] }, // O Pequeno Príncipe
+  '9788573265368': { lang: 'en', lang_label: 'inglês (tradução em domínio público)',
+    source_label: 'Project Gutenberg (eBook 2554, tradução de Constance Garnett)',
+    source_url: 'https://www.gutenberg.org/ebooks/2554',
+    note: 'Texto em inglês, na tradução clássica de Constance Garnett (domínio público).',
+    urls: gutenberg(2554) }, // Crime e Castigo
+  '9788594541475': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Project Gutenberg (eBook 345)',
+    source_url: 'https://www.gutenberg.org/ebooks/345',
+    note: 'Texto original em inglês (Dracula).', urls: gutenberg(345) }, // Drácula
+  '9788525056101': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Project Gutenberg (eBook 11)',
+    source_url: 'https://www.gutenberg.org/ebooks/11',
+    note: 'Texto original em inglês (Alice’s Adventures in Wonderland).', urls: gutenberg(11) }, // Alice
+  '9788572328381': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Project Gutenberg (eBook 244)',
+    source_url: 'https://www.gutenberg.org/ebooks/244',
+    note: 'Texto original em inglês (A Study in Scarlet).', urls: gutenberg(244) }, // Um Estudo em Vermelho
+  '9788572328411': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Project Gutenberg (eBook 768)',
+    source_url: 'https://www.gutenberg.org/ebooks/768',
+    note: 'Texto original em inglês (Wuthering Heights).', urls: gutenberg(768) }, // O Morro dos Ventos Uivantes
+};
+const pdConfig = book => (book && PUBLIC_DOMAIN_TEXTS[String(book.isbn || '').replace(/[^0-9Xx]/g, '')]) || null;
+/* Orçamento de caracteres por página do folheio. O servidor usa o mesmo
+   cálculo do cliente para informar quantas páginas cada capítulo tem,
+   sem precisar enviar o capítulo inteiro para montar o sumário. */
+const READER_PAGE_CHARS = 1150;
+/* Mesma paginação do cliente (public/app.js): o servidor informa quantas
+   páginas cada capítulo tem sem enviar o texto inteiro no sumário. */
+function paginateParagraphs(paragraphs) {
+  const pages = []; let cur = [], used = 0;
+  const flush = () => { if (cur.length) { pages.push(cur); cur = []; used = 0; } };
+  for (const p of paragraphs) {
+    let rest = p;
+    while (rest.length > READER_PAGE_CHARS) {
+      flush();
+      let cut = rest.lastIndexOf(' ', READER_PAGE_CHARS);
+      if (cut < 600) cut = READER_PAGE_CHARS;
+      pages.push([rest.slice(0, cut).trim()]);
+      rest = rest.slice(cut).trim();
+    }
+    if (!rest) continue;
+    if (used > 0 && used + rest.length > READER_PAGE_CHARS) flush();
+    cur.push(rest); used += rest.length + 2;
+  }
+  flush();
+  return pages.length ? pages : [[]];
+}
+const chapterPageCount = paragraphs => paginateParagraphs(paragraphs).length;
+function decodeEntities(s) {
+  return s.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
+}
+function cleanBookText(raw) {
+  let text = String(raw || '').replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '');
+  if (/<(html|body|p|div|h[1-6])[\s>]/i.test(text.slice(0, 4000))) {
+    text = text.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<\/(p|div|h[1-6]|li|blockquote|tr)>/gi, '\n\n').replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+    text = decodeEntities(text);
+  }
+  // cabeçalho/rodapé do Project Gutenberg (a obra é livre; a marca, não)
+  const start = text.search(/\*\*\*\s*START OF (THE|THIS) PROJECT GUTENBERG EBOOK[^*]*\*\*\*/i);
+  if (start >= 0) text = text.slice(text.indexOf('\n', start) + 1);
+  const end = text.search(/\*\*\*\s*END OF (THE|THIS) PROJECT GUTENBERG EBOOK/i);
+  if (end >= 0) text = text.slice(0, end);
+  text = text.replace(/\n[ \t]*End of (the )?Project Gutenberg[^\n]*/gi, '\n');
+  return text;
+}
+const HEADING_RE = /^(CAP[ÍI]TULO|Cap[íi]tulo|CHAPTER|Chapter|PARTE|Parte|PART|Part|Livro|LIVRO|BOOK|Book)\s+([IVXLCDM]+|\d{1,3})\b[.:)\-—– ]*(.*)$/;
+const ROMAN_RE = /^[IVXLCDM]{1,7}\.?$/;
+const NUMBER_RE = /^\d{1,3}\.?$/;
+function splitChapters(rawText, cfg) {
+  let text = cleanBookText(rawText);
+  if (cfg.start_after) {
+    const at = text.search(cfg.start_after);
+    if (at > 0) text = text.slice(at);
+  }
+  const paras = text.split(/\n\s*\n/).map(p => p.replace(/[ \t]*\n[ \t]*/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const custom = new Set((cfg.headings || []).map(h => h.toUpperCase()));
+  const isHeading = p => p.length <= 95 && (HEADING_RE.test(p) || ROMAN_RE.test(p) || NUMBER_RE.test(p) ||
+    custom.has(p.toUpperCase().replace(/[.:]+$/, '')));
+  const chapters = [];
+  let current = null;
+  for (let i = 0; i < paras.length; i++) {
+    const p = paras[i];
+    if (isHeading(p)) {
+      // título do capítulo pode vir no parágrafo seguinte (curto, sem ponto final de frase longa)
+      let title = p.replace(/[\].]+$/, '');
+      const next = paras[i + 1];
+      if (next && next.length <= 72 && !isHeading(next) &&
+          (ROMAN_RE.test(p) || NUMBER_RE.test(p) || /^(CAP[ÍI]TULO|Cap[íi]tulo|CHAPTER|Chapter)\s+([IVXLCDM]+|\d{1,3})\.?$/.test(p)) &&
+          (!/[.!?…:;]$/.test(next) || (next.length <= 45 && next.split(/\s+/).length <= 6 && /\.$/.test(next))))
+        { title = `${title} — ${next.replace(/\.$/, '')}`; i++; }
+      current = { title, paras: [] };
+      chapters.push(current);
+      continue;
+    }
+    if (!current) { current = { title: 'Abertura', paras: [] }; chapters.push(current); }
+    current.paras.push(p);
+  }
+  // funde capítulos vazios/curtíssimos (ex.: "PARTE I" seguido de "Capítulo 1")
+  const merged = [];
+  for (const ch of chapters) {
+    const chars = ch.paras.join(' ').length;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.paras.join(' ').length < 240 && ch.title !== 'Abertura') {
+      prev.title = prev.title === 'Abertura' ? ch.title : `${prev.title} · ${ch.title}`;
+      prev.paras.push(...ch.paras);
+    } else if (chars > 0 || !merged.length) merged.push(ch);
+  }
+  /* Abertura: tira só o que é da fonte (sumário/ficha), nunca o começo
+     da obra. Se o capítulo seguinte é o II, a abertura é o capítulo I
+     (algumas fontes não marcam o primeiro capítulo). */
+  if (merged.length > 1) {
+    const first = merged[0];
+    first.paras = first.paras.filter(p =>
+      !/^(contents|índice|indice|table des matières|ficha técnica)\b/i.test(p) &&
+      (p.match(/\b(chapter|cap[íi]tulo)\s+([ivxlcdm]+|\d+)\b/gi) || []).length < 4 &&
+      !/^(produced by|transcribed by|e-?text prepared by)/i.test(p));
+    const chars = first.paras.join(' ').length;
+    if (chars < 300 || (chars < 1500 && first.title.includes('·'))) merged.shift();
+    else {
+      if (first.title.length > 80) first.title = 'Abertura';
+      if (first.title === 'Abertura' && /^II\b/.test(merged[1].title)) first.title = 'I';
+      if (first.title === 'Abertura' && /^2\b/.test(merged[1].title)) first.title = '1';
+    }
+  }
+  const real = merged.filter(c => c.paras.join(' ').length >= 240);
+  if (real.length >= 3) return real;
+  // sem capítulos detectáveis: partes de tamanho parecido, sem inventar títulos
+  const parts = []; let cur = [], used = 0;
+  for (const p of paras) {
+    if (used > 14000 && cur.length) { parts.push(cur); cur = []; used = 0; }
+    cur.push(p); used += p.length;
+  }
+  if (cur.length) parts.push(cur);
+  return parts.map((ps, i) => ({ title: `Parte ${i + 1}`, paras: ps }));
+}
+const bookTextInFlight = new Map();
+async function ensureBookText(book) {
+  const cfg = pdConfig(book);
+  if (!cfg) return null;
+  const existing = await dbGet('SELECT * FROM book_texts WHERE book_id=?', book.id);
+  if (existing && existing.chapter_count > 0) return existing;
+  if (bookTextInFlight.has(book.id)) return bookTextInFlight.get(book.id);
+  const job = (async () => {
+    let lastErr = null;
+    for (const url of cfg.urls) {
+      try {
+        const r = await fetch(url, { redirect: 'follow',
+          headers: { 'User-Agent': 'Biblibooks/1.1 (leitura em dominio publico)' },
+          signal: AbortSignal.timeout(45000) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const raw = await r.text();
+        if (raw.length < 15000) throw new Error('texto curto demais (' + raw.length + ' caracteres)');
+        const chapters = splitChapters(raw, cfg);
+        const totalChars = chapters.reduce((s, c) => s + c.paras.join(' ').length, 0);
+        if (chapters.length < 2 || totalChars < 12000) throw new Error('não foi possível dividir em capítulos');
+        await dbTransaction(async () => {
+          await dbRun('DELETE FROM book_chapters WHERE book_id=?', book.id);
+          await dbRun(`INSERT INTO book_texts(book_id,isbn,lang,source_label,source_url,note,chapter_count)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET isbn=excluded.isbn,lang=excluded.lang,
+            source_label=excluded.source_label,source_url=excluded.source_url,note=excluded.note,
+            chapter_count=excluded.chapter_count,fetched_at=datetime('now')`,
+            book.id, book.isbn, cfg.lang, cfg.source_label, cfg.source_url, cfg.note || '', chapters.length);
+          for (let i = 0; i < chapters.length; i++) {
+            const body = chapters[i].paras.join('\n\n');
+            await dbRun('INSERT INTO book_chapters(book_id,idx,title,body,chars,page_count) VALUES(?,?,?,?,?,?)',
+              book.id, i, chapters[i].title.slice(0, 180), body, body.length, chapterPageCount(chapters[i].paras));
+          }
+        });
+        console.log(`Texto em domínio público guardado: ${book.title} (${chapters.length} capítulos, ${totalChars} caracteres, fonte: ${cfg.source_label})`);
+        return await dbGet('SELECT * FROM book_texts WHERE book_id=?', book.id);
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('fonte indisponível');
+  })();
+  bookTextInFlight.set(book.id, job);
+  try { return await job; } finally { bookTextInFlight.delete(book.id); }
+}
+/* Baixa os textos que faltam logo após subir, um de cada vez e sem
+   bloquear o site; o que já está no banco não baixa de novo. */
+async function prefetchPublicDomainTexts() {
+  try {
+    const books = await dbAll('SELECT * FROM books ORDER BY id');
+    for (const b of books) {
+      if (!pdConfig(b)) continue;
+      const have = await dbGet('SELECT chapter_count FROM book_texts WHERE book_id=?', b.id);
+      if (have && have.chapter_count > 0) continue;
+      try { await ensureBookText(b); }
+      catch (e) { console.error(`Texto em domínio público pendente (${b.title}):`, e.message); }
+      await new Promise(r => setTimeout(r, 800));
+    }
+  } catch (e) { console.error('Pré-carga de textos em domínio público falhou:', e.message); }
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -414,8 +663,10 @@ async function bookWithStats(b, userId) {
   if (!b) return null;
   const agg = (await dbGet('SELECT AVG(rating) avg, COUNT(*) c FROM diary WHERE book_id=? AND rating>0', b.id));
   const mine = userId ? (await dbGet('SELECT status,favorite FROM library WHERE user_id=? AND book_id=?', userId, b.id)) : null;
+  const pd = pdConfig(b);
   return { ...b, avg_rating: agg.avg ? Math.round(agg.avg * 10) / 10 : 0, ratings_count: agg.c,
-           my_status: mine?.status || null, my_favorite: mine?.favorite || 0 };
+           my_status: mine?.status || null, my_favorite: mine?.favorite || 0,
+           public_domain: !!pd, text_lang: pd ? pd.lang : '', text_lang_label: pd ? pd.lang_label : '' };
 }
 async function postView(p, userId) {
   const likes = (await dbGet('SELECT COUNT(*) c FROM likes WHERE post_id=?', p.id)).c;
@@ -529,6 +780,7 @@ async function api(req, res, url) {
         'DELETE FROM room_posts WHERE user_id=?',
         'DELETE FROM poll_votes WHERE user_id=?',
         'DELETE FROM user_companions WHERE user_id=?',
+        'DELETE FROM reading_positions WHERE user_id=?',
         'DELETE FROM shelf_collaborators WHERE user_id=?',
         'DELETE FROM moods WHERE user_id=?',
         'DELETE FROM activity_log WHERE user_id=?',
@@ -605,6 +857,41 @@ async function api(req, res, url) {
       .map(r => ({ ...r, emotions: JSON.parse(r.emotions || '[]') })) : [];
     const myLibrary = user ? (await dbGet('SELECT status,favorite FROM library WHERE user_id=? AND book_id=?', user.id, b.id)) : null;
     return send(res, 200, { book: await bookWithStats(b, user?.id), editions, quotes, reviews, otherBooks, myDiary, myLibrary });
+  }
+  /* leitura completa: só domínio público, capítulo a capítulo */
+  const leituraMatch = route.match(/^books\/(\d+)\/leitura(?:\/(\d+))?$/);
+  if (leituraMatch && method === 'GET') {
+    const b = (await dbGet('SELECT * FROM books WHERE id=?', +leituraMatch[1]));
+    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
+    const cfg = pdConfig(b);
+    if (!cfg) return send(res, 404, { error: 'Este livro não está em domínio público, então o texto completo não fica disponível no Biblibooks.', available: false });
+    let meta;
+    try { meta = await ensureBookText(b); }
+    catch (e) { return send(res, 502, { error: 'Não foi possível carregar o texto desta obra agora. Tente de novo em instantes.', available: true }); }
+    if (leituraMatch[2] === undefined) {
+      const chapters = await dbAll('SELECT idx,title,chars,page_count FROM book_chapters WHERE book_id=? ORDER BY idx', b.id);
+      const pos = user ? await dbGet('SELECT chapter_idx,page_idx FROM reading_positions WHERE user_id=? AND book_id=?', user.id, b.id) : null;
+      return send(res, 200, { available: true, lang: meta.lang, lang_label: cfg.lang_label,
+        source_label: meta.source_label, source_url: meta.source_url, note: meta.note,
+        chapters, position: pos ? { chapter: pos.chapter_idx, page: pos.page_idx } : null });
+    }
+    const ch = await dbGet('SELECT idx,title,body,page_count FROM book_chapters WHERE book_id=? AND idx=?', b.id, +leituraMatch[2]);
+    if (!ch) return send(res, 404, { error: 'Capítulo não encontrado.' });
+    return send(res, 200, { chapter: { idx: ch.idx, title: ch.title, page_count: ch.page_count,
+      paragraphs: ch.body.split('\n\n') } });
+  }
+  const posicaoMatch = route.match(/^books\/(\d+)\/leitura\/posicao$/);
+  if (posicaoMatch && method === 'PUT') {
+    if (needAuth()) return;
+    const b = (await dbGet('SELECT * FROM books WHERE id=?', +posicaoMatch[1]));
+    if (!b || !pdConfig(b)) return send(res, 404, { error: 'Livro sem texto em domínio público.' });
+    const chapter = Math.max(0, Math.min(10000, Math.floor(+body.chapter || 0)));
+    const page = Math.max(0, Math.min(10000, Math.floor(+body.page || 0)));
+    await dbRun(`INSERT INTO reading_positions(user_id,book_id,chapter_idx,page_idx) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,book_id) DO UPDATE SET chapter_idx=excluded.chapter_idx,
+      page_idx=excluded.page_idx,updated_at=datetime('now')`, user.id, b.id, chapter, page);
+    return send(res, 200, { ok: true, position: { chapter, page } });
   }
   const bookMatch = route.match(/^books\/(\d+)$/);
   if (bookMatch && method === 'GET') {
@@ -1346,7 +1633,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 initDb().then(() => {
-  server.listen(PORT, () => console.log(`Biblibooks rodando em http://localhost:${PORT}`));
+  server.listen(PORT, () => { console.log(`Biblibooks rodando em http://localhost:${PORT}`);
+    prefetchPublicDomainTexts(); });
 }).catch(err => {
   console.error('Falha ao inicializar o banco de dados:', err.message);
   if (USE_PG) console.error('Confira a variável DATABASE_URL (connection string do Supabase/Neon) no Render.');
