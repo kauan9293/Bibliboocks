@@ -417,7 +417,8 @@ async function viewBook(id) {
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
     ${b.public_domain ? `<div class="pd-box">${pdBadge(b)}
       <p class="small">Texto completo dentro do Biblibooks, para folhear e ler capítulo a capítulo${b.text_lang !== 'pt' ? ` — em <strong>${esc(b.text_lang_label)}</strong>, porque a tradução em português ainda tem direitos do tradutor` : ''}. Sua posição de leitura fica salva.</p>
-      <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button></div>` : ''}
+      <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button>
+      <button type="button" class="btn secondary" id="kindleBtn">${icon('diary','icon icon-sm')} Ler no modo Kindle</button></div>` : ''}
     ${b.isbn ? `<p class="muted small">ISBN ${esc(b.isbn)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
@@ -444,6 +445,8 @@ async function viewBook(id) {
     </div></div>`;
   const readNow = document.getElementById('readNowBtn');
   if (readNow) readNow.onclick = () => openBookReader(b, { startAtSaved: true });
+  const kindleBtn = document.getElementById('kindleBtn');
+  if (kindleBtn) kindleBtn.onclick = () => openKindleReader(b);
   app.querySelectorAll('[data-buy-click]').forEach(a=>a.onclick=()=>{fetch('/api/purchase-links/'+a.dataset.buyClick+'/click',{method:'POST'}).catch(()=>{});});
   const bf=document.getElementById('buyForm');if(bf)bf.onsubmit=async e=>{e.preventDefault();
     const body=Object.fromEntries(new FormData(bf));body.is_affiliate=!!body.is_affiliate;
@@ -888,6 +891,7 @@ function openBookReader(b, opts = {}) {
           <button type="button" class="btn small secondary" id="readerFontMinus" aria-label="Diminuir a fonte">A−</button>
           <button type="button" class="btn small secondary" id="readerFontPlus" aria-label="Aumentar a fonte">A+</button>
         </span>
+        ${b.public_domain ? `<button type="button" class="btn small secondary" id="readerKindle">${icon('diary','icon icon-sm')} Modo Kindle</button>` : ''}
         <button type="button" class="btn" id="readerBack">Fechar o livro</button>
       </div>
     </div></div>`);
@@ -898,6 +902,7 @@ function openBookReader(b, opts = {}) {
   const nextBtn = document.getElementById('readerNext');
   const closeBtn = document.getElementById('readerClose');
   const backBtn = document.getElementById('readerBack');
+  const kindleBtn = document.getElementById('readerKindle');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const fromLoose = !reducedMotion && opts.fromLoose ? opts.fromLoose : null;
   /* A primeira abertura só depende dos dados do próprio livro. Ela nasce
@@ -1031,6 +1036,7 @@ function openBookReader(b, opts = {}) {
     backBtn.disabled = busy;
     tocBtn.disabled = busy || flipping;
     continueBtn.disabled = busy || flipping;
+    if (kindleBtn) kindleBtn.disabled = busy || flipping;
     overlay.setAttribute('aria-busy', busy ? 'true' : 'false');
   };
   function render(leafFront, leafBack, dir) {
@@ -1261,6 +1267,319 @@ function openBookReader(b, opts = {}) {
       else if (spread >= 1) render();
     }).catch(() => { /* sem texto agora: o folheio segue como antes */ });
   }
+  /* Alternância para o modo Kindle por cima do folheio; ao voltar, o
+     folheio pula para a mesma posição salva (sincronizada). */
+  if (kindleBtn) kindleBtn.onclick = () => {
+    if (flipping || openingLive || closingLive || closing) return;
+    openKindleReader(b, { onClose: pos => {
+      if (!pos || !leitura) return;
+      savedPos = pos;
+      jumpToPage(chapterPageIndex(pos.chapter, pos.page));
+    } });
+  };
+  return { close };
+}
+
+/* ---------- Modo leitura estilo Kindle ----------
+   Página única limpa, tipo e-ink: toque nas laterais avança/volta,
+   toque no centro mostra/esconde os controles, ajustes de fonte,
+   espaçamento e tema (claro/sépia/escuro) lembrados no aparelho e
+   na conta. A posição é a MESMA do folheio (capítulo + página),
+   convertida pela proporção dentro do capítulo, porque a paginação
+   do Kindle muda com a fonte — assim os dois modos ficam sincronizados. */
+function openKindleReader(b, opts = {}) {
+  document.getElementById('kindleOverlay')?.remove();
+  const prefs = (() => {
+    let p = {};
+    try { p = JSON.parse(localStorage.getItem('bb-kindle-prefs') || '{}'); } catch {}
+    const fromAccount = myPrefs().kindle;
+    if (fromAccount && typeof fromAccount === 'object') p = { ...p, ...fromAccount };
+    return {
+      theme: ['claro', 'sepia', 'escuro'].includes(p.theme) ? p.theme : 'claro',
+      font: Math.min(1.5, Math.max(0.85, parseFloat(p.font) || 1.05)),
+      spacing: [1.4, 1.6, 1.85].includes(parseFloat(p.spacing)) ? parseFloat(p.spacing) : 1.6,
+    };
+  })();
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="kindle-overlay" id="kindleOverlay" data-kindle-theme="${prefs.theme}"
+    role="dialog" aria-modal="true" aria-label="Modo Kindle: ${esc(b.title)}">
+    <div class="kindle-topbar">
+      <button type="button" class="kindle-bar-btn" id="kindleBack" aria-label="Voltar ao livro">← Voltar</button>
+      <div class="kindle-top-title"><strong>${esc(b.title)}</strong><span>${esc(b.author)}</span></div>
+      <button type="button" class="kindle-bar-btn" id="kindleTocBtn" aria-label="Sumário de capítulos">☰</button>
+      <button type="button" class="kindle-bar-btn kindle-aa" id="kindleAaBtn" aria-label="Ajustes de leitura">Aa</button>
+    </div>
+    <div class="kindle-page-wrap" id="kindlePageWrap" tabindex="0"
+      aria-label="Página de leitura. Toque à direita para avançar, à esquerda para voltar e no centro para mostrar os controles.">
+      <article class="kindle-page" id="kindlePage"><p class="kindle-loading">Abrindo o livro…</p></article>
+    </div>
+    <div class="kindle-panel" id="kindleToc" hidden>
+      <div class="kindle-panel-head"><strong>Sumário</strong>
+        <button type="button" class="kindle-bar-btn" data-kindle-close-panel aria-label="Fechar sumário">✕</button></div>
+      <ol class="kindle-toc-list" id="kindleTocList"></ol>
+    </div>
+    <div class="kindle-panel kindle-settings" id="kindleSettings" hidden>
+      <div class="kindle-panel-head"><strong>Ajustes de leitura</strong>
+        <button type="button" class="kindle-bar-btn" data-kindle-close-panel aria-label="Fechar ajustes">✕</button></div>
+      <div class="kindle-set-row"><span>Tamanho da fonte</span>
+        <span class="kindle-seg">
+          <button type="button" id="kindleFontMinus" aria-label="Diminuir a fonte">A−</button>
+          <span class="kindle-font-val" id="kindleFontVal"></span>
+          <button type="button" id="kindleFontPlus" aria-label="Aumentar a fonte">A+</button>
+        </span></div>
+      <div class="kindle-set-row"><span>Espaçamento</span>
+        <span class="kindle-seg" id="kindleSpacingSeg">
+          <button type="button" data-spacing="1.4">Compacto</button>
+          <button type="button" data-spacing="1.6">Normal</button>
+          <button type="button" data-spacing="1.85">Amplo</button>
+        </span></div>
+      <div class="kindle-set-row"><span>Tema</span>
+        <span class="kindle-seg kindle-themes" id="kindleThemeSeg">
+          <button type="button" data-theme="claro" class="kindle-theme-claro">Claro</button>
+          <button type="button" data-theme="sepia" class="kindle-theme-sepia">Sépia</button>
+          <button type="button" data-theme="escuro" class="kindle-theme-escuro">Escuro</button>
+        </span></div>
+    </div>
+    <div class="kindle-bottombar">
+      <div class="kindle-progress"><i id="kindleProgressBar"></i></div>
+      <div class="kindle-bottom-info">
+        <span id="kindleChapterInfo"></span>
+        <span id="kindlePercent"></span>
+      </div>
+    </div>
+  </div>`);
+  const overlay = document.getElementById('kindleOverlay');
+  const pageWrap = document.getElementById('kindlePageWrap');
+  const pageEl = document.getElementById('kindlePage');
+  const tocPanel = document.getElementById('kindleToc');
+  const settingsPanel = document.getElementById('kindleSettings');
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  let meta = null, chapter = 0, page = 0, closed = false, busy = false;
+  let savedFolheioPos = null;
+  const chapterCache = new Map(); // idx -> {title, paragraphs, pages}
+  const charsPerPage = () => {
+    let chars = 1750 / (prefs.font * prefs.font) / (prefs.spacing / 1.6);
+    if (innerWidth < 600) chars *= 0.78;
+    return Math.round(Math.min(2600, Math.max(650, chars)));
+  };
+  const paginate = paragraphs => {
+    const limit = charsPerPage();
+    const out = []; let cur = [], used = 0;
+    const flush = () => { if (cur.length) { out.push(cur); cur = []; used = 0; } };
+    for (const p of paragraphs) {
+      let rest = p;
+      while (rest.length > limit) {
+        flush();
+        let cut = rest.lastIndexOf(' ', limit);
+        if (cut < limit * 0.5) cut = limit;
+        out.push([rest.slice(0, cut).trim()]);
+        rest = rest.slice(cut).trim();
+      }
+      if (!rest) continue;
+      if (used > 0 && used + rest.length > limit) flush();
+      cur.push(rest); used += rest.length + 2;
+    }
+    flush();
+    return out.length ? out : [[]];
+  };
+  const applyPrefs = () => {
+    overlay.dataset.kindleTheme = prefs.theme;
+    pageEl.style.fontSize = prefs.font + 'rem';
+    pageEl.style.lineHeight = prefs.spacing;
+    document.getElementById('kindleFontVal').textContent =
+      Math.round(prefs.font * 100) + '%';
+    overlay.querySelectorAll('#kindleSpacingSeg button').forEach(btn =>
+      btn.classList.toggle('active', parseFloat(btn.dataset.spacing) === prefs.spacing));
+    overlay.querySelectorAll('#kindleThemeSeg button').forEach(btn =>
+      btn.classList.toggle('active', btn.dataset.theme === prefs.theme));
+  };
+  let prefsTimer = null;
+  const savePrefs = () => {
+    localStorage.setItem('bb-kindle-prefs', JSON.stringify(prefs));
+    if (!me) return;
+    me.prefs = JSON.stringify({ ...myPrefs(), kindle: prefs });
+    clearTimeout(prefsTimer);
+    prefsTimer = setTimeout(() =>
+      api('/me/prefs', { method: 'PUT', body: { kindle: prefs } }).catch(() => {}), 600);
+  };
+  /* posição sincronizada: converte a página do Kindle para a página
+     equivalente do folheio (page_count do servidor) e salva a mesma. */
+  let saveTimer = null;
+  const savePosition = () => {
+    if (!meta) return;
+    const ch = meta.chapters[chapter];
+    const cached = chapterCache.get(chapter);
+    const kindlePages = cached ? cached.pages.length : 1;
+    const frac = kindlePages > 1 ? page / (kindlePages - 1) : 0;
+    const folheioPage = ch && ch.page_count > 1
+      ? Math.round(frac * (ch.page_count - 1)) : 0;
+    savedFolheioPos = { chapter, page: folheioPage };
+    localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedFolheioPos));
+    if (!me) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() =>
+      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedFolheioPos }).catch(() => {}), 700);
+  };
+  const totalChars = () => meta ? meta.chapters.reduce((s, c) => s + (c.chars || 0), 0) : 0;
+  const renderPage = () => {
+    const cached = chapterCache.get(chapter);
+    if (!cached || !meta) return;
+    page = Math.max(0, Math.min(page, cached.pages.length - 1));
+    const paras = cached.pages[page] || [];
+    pageEl.innerHTML =
+      (page === 0 ? `<h2 class="kindle-chapter-title">${esc(cached.title)}</h2>` : '') +
+      paras.map(p => `<p>${esc(p)}</p>`).join('') +
+      (chapter === meta.chapters.length - 1 && page === cached.pages.length - 1
+        ? '<p class="kindle-end">✦ Fim ✦</p>' : '');
+    pageWrap.scrollTop = 0;
+    const ch = meta.chapters[chapter];
+    const frac = cached.pages.length > 1 ? page / (cached.pages.length - 1) : 0;
+    const before = meta.chapters.slice(0, chapter).reduce((s, c) => s + (c.chars || 0), 0);
+    const pct = totalChars() ? Math.min(100, Math.round((before + frac * (ch.chars || 0)) / totalChars() * 100)) : 0;
+    document.getElementById('kindleProgressBar').style.width = pct + '%';
+    document.getElementById('kindlePercent').textContent = pct + '% lido';
+    const restantes = cached.pages.length - 1 - page;
+    document.getElementById('kindleChapterInfo').textContent =
+      `${ch.title} · página ${page + 1} de ${cached.pages.length}` +
+      (restantes > 0 ? ` · faltam ${restantes} ${restantes === 1 ? 'página' : 'páginas'} do capítulo` : ' · fim do capítulo');
+    overlay.querySelectorAll('#kindleTocList button').forEach(btn =>
+      btn.classList.toggle('active', +btn.dataset.chapter === chapter));
+    savePosition();
+    if (page >= cached.pages.length - 2 && chapter + 1 < meta.chapters.length)
+      loadChapter(chapter + 1).catch(() => {});
+  };
+  async function loadChapter(idx) {
+    if (chapterCache.has(idx)) return chapterCache.get(idx);
+    const { chapter: ch } = await api(`/books/${b.id}/leitura/${idx}`);
+    const entry = { title: ch.title, paragraphs: ch.paragraphs, pages: paginate(ch.paragraphs) };
+    chapterCache.set(idx, entry);
+    while (chapterCache.size > 4) {
+      const oldest = chapterCache.keys().next().value;
+      if (oldest === idx || oldest === chapter) break;
+      chapterCache.delete(oldest);
+    }
+    return entry;
+  }
+  async function goTo(idx, targetPage) {
+    if (busy || closed || !meta) return;
+    idx = Math.max(0, Math.min(idx, meta.chapters.length - 1));
+    busy = true;
+    try {
+      const entry = await loadChapter(idx);
+      chapter = idx;
+      page = targetPage === 'last' ? entry.pages.length - 1
+        : Math.max(0, Math.min(targetPage || 0, entry.pages.length - 1));
+      renderPage();
+    } catch (err) {
+      pageEl.innerHTML = `<p class="kindle-loading">Não foi possível carregar o capítulo. ${esc(err.message || '')}</p>`;
+    } finally { busy = false; }
+  }
+  const next = () => {
+    const cached = chapterCache.get(chapter);
+    if (!cached || busy) return;
+    if (page < cached.pages.length - 1) { page++; renderPage(); }
+    else if (chapter + 1 < meta.chapters.length) goTo(chapter + 1, 0);
+  };
+  const prev = () => {
+    if (busy) return;
+    if (page > 0) { page--; renderPage(); }
+    else if (chapter > 0) goTo(chapter - 1, 'last');
+  };
+  /* controles somem e voltam ao tocar no centro */
+  let hideTimer = null;
+  const showControls = () => {
+    overlay.classList.remove('kindle-controls-hidden');
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (tocPanel.hidden && settingsPanel.hidden)
+        overlay.classList.add('kindle-controls-hidden');
+    }, 3500);
+  };
+  const toggleControls = () => {
+    if (overlay.classList.contains('kindle-controls-hidden')) showControls();
+    else { clearTimeout(hideTimer); overlay.classList.add('kindle-controls-hidden'); }
+  };
+  let touchStart = null;
+  pageWrap.addEventListener('pointerdown', e => { touchStart = { x: e.clientX, y: e.clientY }; });
+  pageWrap.addEventListener('pointerup', e => {
+    if (!touchStart) return;
+    const dx = e.clientX - touchStart.x, dy = e.clientY - touchStart.y;
+    touchStart = null;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) { dx < 0 ? next() : prev(); return; }
+    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;
+    const ratio = e.clientX / innerWidth;
+    if (ratio < 0.3) prev();
+    else if (ratio > 0.7) next();
+    else toggleControls();
+  });
+  const closePanel = () => { tocPanel.hidden = true; settingsPanel.hidden = true; showControls(); };
+  overlay.querySelectorAll('[data-kindle-close-panel]').forEach(btn => btn.onclick = closePanel);
+  document.getElementById('kindleTocBtn').onclick = () => {
+    settingsPanel.hidden = true; tocPanel.hidden = !tocPanel.hidden; showControls();
+  };
+  document.getElementById('kindleAaBtn').onclick = () => {
+    tocPanel.hidden = true; settingsPanel.hidden = !settingsPanel.hidden; showControls();
+  };
+  const repaginate = () => {
+    const cached = chapterCache.get(chapter);
+    const frac = cached && cached.pages.length > 1 ? page / (cached.pages.length - 1) : 0;
+    for (const entry of chapterCache.values()) entry.pages = paginate(entry.paragraphs);
+    if (cached) page = Math.round(frac * (cached.pages.length - 1));
+    applyPrefs(); savePrefs(); renderPage();
+  };
+  document.getElementById('kindleFontMinus').onclick = () => {
+    prefs.font = Math.max(0.85, Math.round((prefs.font - 0.1) * 10) / 10); repaginate(); };
+  document.getElementById('kindleFontPlus').onclick = () => {
+    prefs.font = Math.min(1.5, Math.round((prefs.font + 0.1) * 10) / 10); repaginate(); };
+  overlay.querySelectorAll('#kindleSpacingSeg button').forEach(btn => btn.onclick = () => {
+    prefs.spacing = parseFloat(btn.dataset.spacing); repaginate(); });
+  overlay.querySelectorAll('#kindleThemeSeg button').forEach(btn => btn.onclick = () => {
+    prefs.theme = btn.dataset.theme; applyPrefs(); savePrefs(); });
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(hideTimer); clearTimeout(saveTimer); clearTimeout(prefsTimer);
+    document.removeEventListener('keydown', onKey, true);
+    document.body.style.overflow = prevOverflow;
+    overlay.remove();
+    opts.onClose?.(savedFolheioPos);
+  };
+  document.getElementById('kindleBack').onclick = close;
+  const onKey = e => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      if (!tocPanel.hidden || !settingsPanel.hidden) closePanel(); else close();
+    }
+    else if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); next(); }
+    else if (e.key === 'ArrowLeft') prev();
+  };
+  document.addEventListener('keydown', onKey, true);
+  applyPrefs();
+  showControls();
+  pageWrap.focus();
+  api(`/books/${b.id}/leitura`).then(async d => {
+    if (closed) return;
+    if (!d.available) throw new Error('Texto não disponível.');
+    meta = d;
+    document.getElementById('kindleTocList').innerHTML = d.chapters.map(ch =>
+      `<li><button type="button" data-chapter="${ch.idx}">${esc(ch.title)}</button></li>`).join('');
+    overlay.querySelectorAll('#kindleTocList button').forEach(btn => btn.onclick = () => {
+      closePanel(); goTo(+btn.dataset.chapter, 0);
+    });
+    let pos = d.position || null;
+    if (!pos) { try { pos = JSON.parse(localStorage.getItem('bb-pos-' + b.id) || 'null'); } catch {} }
+    const startChapter = pos ? Math.min(pos.chapter || 0, d.chapters.length - 1) : 0;
+    const entry = await loadChapter(startChapter);
+    chapter = startChapter;
+    const chMeta = d.chapters[startChapter];
+    const frac = pos && chMeta.page_count > 1 ? (pos.page || 0) / (chMeta.page_count - 1) : 0;
+    page = Math.round(frac * (entry.pages.length - 1));
+    renderPage();
+  }).catch(err => {
+    if (!closed) pageEl.innerHTML =
+      `<p class="kindle-loading">Não foi possível abrir a leitura agora. ${esc(err.message || '')}</p>`;
+  });
   return { close };
 }
 
