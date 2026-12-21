@@ -154,11 +154,65 @@ applyAppearance();
 function myPrefs() { try { return JSON.parse(me?.prefs || '{}'); } catch { return {}; } }
 function adoptAccountAppearance(user) {
   try {
-    const saved = JSON.parse(user?.prefs || '{}').appearance;
-    if (saved) { appearance = { ...DEFAULT_APPEARANCE, ...saved }; applyAppearance();
+    const prefs = JSON.parse(user?.prefs || '{}');
+    if (prefs.appearance) { appearance = { ...DEFAULT_APPEARANCE, ...prefs.appearance }; applyAppearance();
       localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance)); }
+    const savedBg = prefs.pageBg || prefs.kindle?.pageBg;
+    if (PAGE_BGS.some(([k]) => k === savedBg)) {
+      pageBg = savedBg; applyPageBg();
+      try { localStorage.setItem(PAGE_BG_KEY, pageBg); } catch {}
+    }
   } catch {}
 }
+/* ---------- fundo/cor das páginas de leitura ----------
+   Um módulo só para os dois modos (livro aberto/folheio e Kindle):
+   branco, creme, amarelado (papel envelhecido, o padrão), sépia,
+   cinza e escuro. Vale na hora, fica salvo no aparelho e na conta,
+   e o texto muda junto para continuar legível em cada fundo. */
+const PAGE_BGS = [
+  ['branco','Branco','#ffffff'], ['creme','Creme','#faf3e1'],
+  ['amarelado','Amarelado','#f6e7bd'], ['sepia','Sépia','#e7d3ac'],
+  ['cinza','Cinza','#e8e8e6'], ['escuro','Escuro','#191919']];
+const PAGE_BG_KEY = 'bb-page-bg';
+let pageBg = 'amarelado';
+try {
+  const savedBg = localStorage.getItem(PAGE_BG_KEY);
+  if (PAGE_BGS.some(([k]) => k === savedBg)) pageBg = savedBg;
+} catch {}
+function applyPageBg() {
+  document.documentElement.dataset.pageBg = pageBg;
+  document.querySelectorAll('[data-page-bg-option]').forEach(btn => {
+    const on = btn.dataset.pageBgOption === pageBg;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const swatch = PAGE_BGS.find(([k]) => k === pageBg)?.[2] || '#f6e7bd';
+  document.querySelectorAll('.page-bg-current-dot')
+    .forEach(dot => { dot.style.background = swatch; });
+}
+async function setPageBg(key) {
+  if (!PAGE_BGS.some(([k]) => k === key)) return;
+  pageBg = key; applyPageBg();
+  try { localStorage.setItem(PAGE_BG_KEY, pageBg); } catch {}
+  if (me) {
+    me.prefs = JSON.stringify({ ...myPrefs(), pageBg });
+    try { await api('/me/prefs', { method:'PUT', body:{ pageBg } }); } catch {}
+  }
+}
+function pageBgSwatchesHtml() {
+  return PAGE_BGS.map(([k, label, swatch]) =>
+    `<button type="button" class="page-bg-swatch" data-page-bg-option="${k}"
+      aria-pressed="false" aria-label="Fundo ${label}" title="Fundo ${label}">
+      <span class="page-bg-dot" style="background:${swatch}"></span><span>${label}</span>
+    </button>`).join('');
+}
+function bindPageBgSwatches(root, onPick) {
+  root.querySelectorAll('[data-page-bg-option]').forEach(btn => {
+    btn.onclick = () => { setPageBg(btn.dataset.pageBgOption); onPick?.(); };
+  });
+  applyPageBg();
+}
+applyPageBg();
 /* contas recentes neste aparelho (só nome/@usuário, nunca senha) */
 const ACCOUNTS_KEY = 'biblibooks-accounts';
 function recentAccounts() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]'); } catch { return []; } }
@@ -891,6 +945,15 @@ function openBookReader(b, opts = {}) {
           <button type="button" class="btn small secondary" id="readerFontMinus" aria-label="Diminuir a fonte">A−</button>
           <button type="button" class="btn small secondary" id="readerFontPlus" aria-label="Aumentar a fonte">A+</button>
         </span>
+        <span class="reader-bg-wrap">
+          <button type="button" class="btn small secondary" id="readerBgBtn"
+            aria-haspopup="true" aria-expanded="false" aria-label="Trocar o fundo da página">
+            <span class="page-bg-current-dot" aria-hidden="true"></span>Fundo</button>
+          <span class="reader-bg-panel" id="readerBgPanel" hidden>
+            <strong>Fundo da página</strong>
+            <span class="page-bg-swatches">${pageBgSwatchesHtml()}</span>
+          </span>
+        </span>
         ${b.public_domain ? `<button type="button" class="btn small secondary" id="readerKindle">${icon('diary','icon icon-sm')} Modo Kindle</button>` : ''}
         <button type="button" class="btn" id="readerBack">Fechar o livro</button>
       </div>
@@ -903,6 +966,19 @@ function openBookReader(b, opts = {}) {
   const closeBtn = document.getElementById('readerClose');
   const backBtn = document.getElementById('readerBack');
   const kindleBtn = document.getElementById('readerKindle');
+  const bgBtn = document.getElementById('readerBgBtn');
+  const bgPanel = document.getElementById('readerBgPanel');
+  const closeBgPanel = () => {
+    bgPanel.hidden = true; bgBtn.setAttribute('aria-expanded', 'false');
+  };
+  bindPageBgSwatches(overlay, closeBgPanel);
+  bgBtn.onclick = () => {
+    bgPanel.hidden = !bgPanel.hidden;
+    bgBtn.setAttribute('aria-expanded', bgPanel.hidden ? 'false' : 'true');
+  };
+  overlay.addEventListener('pointerdown', e => {
+    if (!bgPanel.hidden && !e.target.closest('.reader-bg-wrap')) closeBgPanel();
+  });
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const fromLoose = !reducedMotion && opts.fromLoose ? opts.fromLoose : null;
   /* A primeira abertura só depende dos dados do próprio livro. Ela nasce
@@ -1037,6 +1113,7 @@ function openBookReader(b, opts = {}) {
     tocBtn.disabled = busy || flipping;
     continueBtn.disabled = busy || flipping;
     if (kindleBtn) kindleBtn.disabled = busy || flipping;
+    bgBtn.disabled = busy || flipping;
     overlay.setAttribute('aria-busy', busy ? 'true' : 'false');
   };
   function render(leafFront, leafBack, dir) {
@@ -1188,7 +1265,8 @@ function openBookReader(b, opts = {}) {
   };
   const onKey = e => {
     if (closing || openingLive || closingLive) return;
-    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    if (e.key === 'Escape') { e.stopPropagation();
+      if (!bgPanel.hidden) closeBgPanel(); else close(); }
     else if (e.key === 'ArrowRight') turn(1);
     else if (e.key === 'ArrowLeft') turn(-1);
   };
@@ -1283,7 +1361,7 @@ function openBookReader(b, opts = {}) {
 /* ---------- Modo leitura estilo Kindle ----------
    Página única limpa, tipo e-ink: toque nas laterais avança/volta,
    toque no centro mostra/esconde os controles, ajustes de fonte,
-   espaçamento e tema (claro/sépia/escuro) lembrados no aparelho e
+   espaçamento e fundo da página (branco/creme/amarelado/sépia/cinza/escuro)
    na conta. A posição é a MESMA do folheio (capítulo + página),
    convertida pela proporção dentro do capítulo, porque a paginação
    do Kindle muda com a fonte — assim os dois modos ficam sincronizados. */
@@ -1294,14 +1372,21 @@ function openKindleReader(b, opts = {}) {
     try { p = JSON.parse(localStorage.getItem('bb-kindle-prefs') || '{}'); } catch {}
     const fromAccount = myPrefs().kindle;
     if (fromAccount && typeof fromAccount === 'object') p = { ...p, ...fromAccount };
+    /* quem já tinha tema salvo no Kindle (claro/sépia/escuro) mantém a
+       escolha, agora como fundo da página valendo nos dois modos */
+    let hasBgChoice = false;
+    try { hasBgChoice = !!localStorage.getItem(PAGE_BG_KEY); } catch {}
+    if (!hasBgChoice && !myPrefs().pageBg && !p.pageBg && p.theme) {
+      const legacy = { claro:'branco', sepia:'sepia', escuro:'escuro' }[p.theme];
+      if (legacy) setPageBg(legacy);
+    }
     return {
-      theme: ['claro', 'sepia', 'escuro'].includes(p.theme) ? p.theme : 'claro',
       font: Math.min(1.5, Math.max(0.85, parseFloat(p.font) || 1.05)),
       spacing: [1.4, 1.6, 1.85].includes(parseFloat(p.spacing)) ? parseFloat(p.spacing) : 1.6,
     };
   })();
   document.body.insertAdjacentHTML('beforeend', `
-  <div class="kindle-overlay" id="kindleOverlay" data-kindle-theme="${prefs.theme}"
+  <div class="kindle-overlay" id="kindleOverlay" data-page-bg="${pageBg}"
     role="dialog" aria-modal="true" aria-label="Modo Kindle: ${esc(b.title)}">
     <div class="kindle-topbar">
       <button type="button" class="kindle-bar-btn" id="kindleBack" aria-label="Voltar ao livro">← Voltar</button>
@@ -1333,12 +1418,9 @@ function openKindleReader(b, opts = {}) {
           <button type="button" data-spacing="1.6">Normal</button>
           <button type="button" data-spacing="1.85">Amplo</button>
         </span></div>
-      <div class="kindle-set-row"><span>Tema</span>
-        <span class="kindle-seg kindle-themes" id="kindleThemeSeg">
-          <button type="button" data-theme="claro" class="kindle-theme-claro">Claro</button>
-          <button type="button" data-theme="sepia" class="kindle-theme-sepia">Sépia</button>
-          <button type="button" data-theme="escuro" class="kindle-theme-escuro">Escuro</button>
-        </span></div>
+      <div class="kindle-set-row kindle-set-col"><span>Fundo da página</span>
+        <span class="page-bg-swatches" id="kindlePageBg">${pageBgSwatchesHtml()}</span>
+      </div>
     </div>
     <div class="kindle-bottombar">
       <div class="kindle-progress"><i id="kindleProgressBar"></i></div>
@@ -1384,24 +1466,23 @@ function openKindleReader(b, opts = {}) {
     return out.length ? out : [[]];
   };
   const applyPrefs = () => {
-    overlay.dataset.kindleTheme = prefs.theme;
+    overlay.dataset.pageBg = pageBg; applyPageBg();
     pageEl.style.fontSize = prefs.font + 'rem';
     pageEl.style.lineHeight = prefs.spacing;
     document.getElementById('kindleFontVal').textContent =
       Math.round(prefs.font * 100) + '%';
     overlay.querySelectorAll('#kindleSpacingSeg button').forEach(btn =>
       btn.classList.toggle('active', parseFloat(btn.dataset.spacing) === prefs.spacing));
-    overlay.querySelectorAll('#kindleThemeSeg button').forEach(btn =>
-      btn.classList.toggle('active', btn.dataset.theme === prefs.theme));
   };
   let prefsTimer = null;
   const savePrefs = () => {
-    localStorage.setItem('bb-kindle-prefs', JSON.stringify(prefs));
+    const saved = { ...prefs, pageBg };
+    localStorage.setItem('bb-kindle-prefs', JSON.stringify(saved));
     if (!me) return;
-    me.prefs = JSON.stringify({ ...myPrefs(), kindle: prefs });
+    me.prefs = JSON.stringify({ ...myPrefs(), kindle: saved, pageBg });
     clearTimeout(prefsTimer);
     prefsTimer = setTimeout(() =>
-      api('/me/prefs', { method: 'PUT', body: { kindle: prefs } }).catch(() => {}), 600);
+      api('/me/prefs', { method: 'PUT', body: { kindle: saved, pageBg } }).catch(() => {}), 600);
   };
   /* posição sincronizada: converte a página do Kindle para a página
      equivalente do folheio (page_count do servidor) e salva a mesma. */
@@ -1534,8 +1615,7 @@ function openKindleReader(b, opts = {}) {
     prefs.font = Math.min(1.5, Math.round((prefs.font + 0.1) * 10) / 10); repaginate(); };
   overlay.querySelectorAll('#kindleSpacingSeg button').forEach(btn => btn.onclick = () => {
     prefs.spacing = parseFloat(btn.dataset.spacing); repaginate(); });
-  overlay.querySelectorAll('#kindleThemeSeg button').forEach(btn => btn.onclick = () => {
-    prefs.theme = btn.dataset.theme; applyPrefs(); savePrefs(); });
+  bindPageBgSwatches(overlay, () => { applyPrefs(); savePrefs(); });
   const close = () => {
     if (closed) return;
     closed = true;

@@ -1830,3 +1830,111 @@ html[data-theme="dark"] .badge.pd-badge{background:rgba(34,197,94,.16);color:#a7
   .kindle-overlay,.kindle-panel{animation:none}
   .kindle-topbar,.kindle-bottombar,.kindle-progress i{transition:none}
 }
+
+/* ---------- v39: fundo/cor das páginas de leitura ----------
+   Um módulo só para folheio e Kindle: branco, creme, amarelado
+   (papel envelhecido, padrão), sépia, cinza e escuro. As variáveis
+   mudam fundo, texto e detalhes juntos, sempre com contraste. */
+:root{--page-bg:#f6e7bd;--page-bg-2:#eed9a4;--page-ink:#3a2c14;
+  --page-muted:#715a2e;--page-accent:#96690f;--page-border:rgba(122,94,52,.4);
+  --page-bar:rgba(246,231,189,.96);--page-shade:rgba(122,94,52,.34)}
+html[data-page-bg="branco"]{--page-bg:#ffffff;--page-bg-2:#f2f2ef;--page-ink:#1c1a17;
+  --page-muted:#6b675e;--page-accent:#146eb4;--page-border:rgba(60,55,45,.28);
+  --page-bar:rgba(255,255,255,.96);--page-shade:rgba(90,85,70,.18)}
+html[data-page-bg="creme"]{--page-bg:#faf3e1;--page-bg-2:#f1e5c8;--page-ink:#33291b;
+  --page-muted:#6d5a3c;--page-accent:#8a6a35;--page-border:rgba(122,94,52,.35);
+  --page-bar:rgba(250,243,225,.96);--page-shade:rgba(122,94,52,.28)}
+html[data-page-bg="amarelado"]{--page-bg:#f6e7bd;--page-bg-2:#eed9a4;--page-ink:#3a2c14;
+  --page-muted:#715a2e;--page-accent:#96690f;--page-border:rgba(122,94,52,.42);
+  --page-bar:rgba(246,231,189,.96);--page-shade:rgba(122,94,52,.36)}
+html[data-page-bg="sepia"]{--page-bg:#e7d3ac;--page-bg-2:#dbc294;--page-ink:#43301c;
+  --page-muted:#755a36;--page-accent:#8a5a1e;--page-border:rgba(110,82,44,.42);
+  --page-bar:rgba(231,211,172,.96);--page-shade:rgba(110,82,44,.4)}
+html[data-page-bg="cinza"]{--page-bg:#e8e8e6;--page-bg-2:#d8d8d4;--page-ink:#232323;
+  --page-muted:#5f5f5c;--page-accent:#4b5563;--page-border:rgba(40,40,40,.28);
+  --page-bar:rgba(232,232,230,.96);--page-shade:rgba(60,60,60,.22)}
+html[data-page-bg="escuro"]{--page-bg:#191919;--page-bg-2:#101010;--page-ink:#ece7db;
+  --page-muted:#a79f8f;--page-accent:#d9b36a;--page-border:rgba(236,231,219,.3);
+  --page-bar:rgba(25,25,25,.96);--page-shade:rgba(0,0,0,.55)}
+/* amostras visuais de escolha (folheio e ajustes do Kindle) */
+.page-bg-swatches{display:flex;flex-wrap:wrap;gap:.45rem}
+.page-bg-swatch{display:inline-flex;align-items:center;gap:.45rem;min-height:38px;
+  padding:.42rem .68rem;border-radius:999px;cursor:pointer;font:inherit;font-size:.85rem;
+  border:1px solid var(--page-border);background:transparent;color:inherit}
+.page-bg-swatch:hover{border-color:var(--page-accent)}
+.page-bg-swatch.active{border-color:var(--page-accent);font-weight:700;
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--page-accent) 45%,transparent)}
+.page-bg-dot{width:20px;height:20px;flex:none;border-radius:50%;
+  border:1px solid rgba(0,0,0,.28);box-shadow:inset 0 0 0 2px rgba(255,255,255,.3)}
+.page-bg-current-dot{display:inline-block;width:14px;height:14px;border-radius:50%;
+  border:1px solid rgba(255,255,255,.55);vertical-align:-2px;margin-right:.4rem}
+/* controle discreto no folheio */
+.reader-bg-wrap{position:relative;display:inline-flex}
+.reader-bg-panel{position:absolute;right:0;bottom:calc(100% + 10px);z-index:30;
+  width:min(320px,86vw);display:flex;flex-direction:column;gap:.6rem;padding:.85rem;
+  border-radius:16px;background:var(--page-bar);color:var(--page-ink);
+  border:1px solid var(--page-border);box-shadow:0 18px 44px rgba(0,0,0,.45);text-align:left}
+.reader-bg-panel[hidden]{display:none}
+.reader-bg-panel strong{font-size:.92rem}
+/* folheio: páginas, folha virando e bloco de folhas no fundo escolhido */
+.reader-page,.reader-leaf-face{color:var(--page-ink);
+  background:
+    radial-gradient(115% 80% at 50% -6%,color-mix(in srgb,var(--page-bg) 55%,#ffffff),transparent 52%),
+    radial-gradient(90% 70% at 50% 112%,var(--page-shade),transparent 60%),
+    repeating-linear-gradient(0deg,color-mix(in srgb,var(--page-ink) 5%,transparent) 0 1px,transparent 1px 3px),
+    linear-gradient(180deg,var(--page-bg),var(--page-bg) 58%,var(--page-bg-2))}
+.reader-left,.reader-leaf-back{
+  background:
+    linear-gradient(90deg,color-mix(in srgb,var(--page-bg) 70%,#ffffff),transparent 14%,transparent 58%,var(--page-shade) 92%,color-mix(in srgb,var(--page-ink) 45%,transparent) 99%),
+    radial-gradient(120% 85% at 34% -4%,color-mix(in srgb,var(--page-bg) 55%,#ffffff),transparent 55%),
+    linear-gradient(180deg,var(--page-bg),var(--page-bg) 58%,var(--page-bg-2))}
+.reader-right,.reader-leaf-front{
+  background:
+    linear-gradient(-90deg,color-mix(in srgb,var(--page-bg) 70%,#ffffff),transparent 14%,transparent 58%,var(--page-shade) 92%,color-mix(in srgb,var(--page-ink) 45%,transparent) 99%),
+    radial-gradient(120% 85% at 66% -4%,color-mix(in srgb,var(--page-bg) 55%,#ffffff),transparent 55%),
+    linear-gradient(180deg,var(--page-bg),var(--page-bg) 58%,var(--page-bg-2))}
+.reader-page-inner h2,.reader-page-inner h3,.reader-page-inner h4{color:var(--page-ink)}
+.reader-page-inner h3{border-bottom-color:var(--page-border)}
+.rp-kicker,.rp-author-top,.rp-small,.rp-genre,.rp-meta,.rp-books span,
+.rp-quotes cite,.rp-review span,.rp-empty-note,.rp-back-foot,.rp-edition dt,
+.rp-note-meta,.rp-cont,.reader-pagenum{color:var(--page-muted)}
+.rp-dropcap::first-letter,.rp-ornament{color:var(--page-accent)}
+.rp-edition dl div,.rp-review,.rp-note{border-bottom-color:var(--page-border)}
+.rp-quotes blockquote{border-left-color:var(--page-accent)}
+.rp-progress{background:color-mix(in srgb,var(--page-ink) 18%,transparent)}
+.rp-progress i{background:linear-gradient(90deg,var(--page-accent),color-mix(in srgb,var(--page-accent) 65%,#ffffff))}
+.rp-lines{background:repeating-linear-gradient(180deg,transparent 0 30px,var(--page-border) 30px 31px)}
+.reader-block,.reader-bottom-block{
+  background:
+    linear-gradient(180deg,color-mix(in srgb,var(--page-bg) 80%,#ffffff),var(--page-bg-2) 55%,color-mix(in srgb,var(--page-bg-2) 60%,var(--page-ink))),
+    repeating-linear-gradient(0deg,var(--page-bg) 0 2px,color-mix(in srgb,var(--page-bg-2) 70%,var(--page-ink)) 2px 3px,var(--page-bg-2) 3px 5px)}
+.reader-left::after,.reader-leaf-back::after{
+  background:linear-gradient(90deg,var(--page-shade),color-mix(in srgb,var(--page-bg) 75%,#ffffff) 45%,transparent),
+    repeating-linear-gradient(0deg,var(--page-bg) 0 2px,var(--page-bg-2) 2px 3px)}
+.reader-right::after,.reader-leaf-front::after{
+  background:linear-gradient(-90deg,var(--page-shade),color-mix(in srgb,var(--page-bg) 75%,#ffffff) 45%,transparent),
+    repeating-linear-gradient(0deg,var(--page-bg) 0 2px,var(--page-bg-2) 2px 3px)}
+/* Kindle: o fundo escolhido vale na página, barras e painéis */
+.kindle-overlay{--k-bg:var(--page-bg);--k-ink:var(--page-ink);
+  --k-muted:var(--page-muted);--k-bar:var(--page-bar);
+  --k-border:var(--page-border);--k-accent:var(--page-accent)}
+.kindle-set-col{flex-direction:column;align-items:flex-start}
+.kindle-set-col .page-bg-swatches{width:100%}
+/* fundo escuro: luz suave, sem clarear a página a ponto de cansar */
+html[data-page-bg="escuro"] .reader-page,html[data-page-bg="escuro"] .reader-leaf-face{
+  background:
+    radial-gradient(115% 80% at 50% -6%,rgba(255,255,255,.09),transparent 52%),
+    repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0 1px,transparent 1px 3px),
+    linear-gradient(180deg,#1d1d1d,#191919 58%,#121212)}
+html[data-page-bg="escuro"] .reader-left,html[data-page-bg="escuro"] .reader-leaf-back{
+  background:
+    linear-gradient(90deg,rgba(255,255,255,.07),transparent 14%,transparent 58%,rgba(0,0,0,.5) 92%,rgba(0,0,0,.75) 99%),
+    linear-gradient(180deg,#1d1d1d,#191919 58%,#121212)}
+html[data-page-bg="escuro"] .reader-right,html[data-page-bg="escuro"] .reader-leaf-front{
+  background:
+    linear-gradient(-90deg,rgba(255,255,255,.07),transparent 14%,transparent 58%,rgba(0,0,0,.5) 92%,rgba(0,0,0,.75) 99%),
+    linear-gradient(180deg,#1d1d1d,#191919 58%,#121212)}
+html[data-page-bg="escuro"] .reader-left::before,
+html[data-page-bg="escuro"] .reader-right::before,
+html[data-page-bg="escuro"] .reader-leaf-front::before,
+html[data-page-bg="escuro"] .reader-leaf-back::before{opacity:.25}
