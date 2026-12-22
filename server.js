@@ -244,6 +244,17 @@ CREATE TABLE IF NOT EXISTS password_resets(
   token_hash TEXT UNIQUE NOT NULL, expires_at TEXT NOT NULL,
   used_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS password_resets_user_idx ON password_resets(user_id);
+/* Foto de perfil (v62): uma por usuário. Upload fica como base64 (texto,
+   mesmo formato no Postgres e no SQLite) de uma imagem já recortada e
+   comprimida no cliente (~512px); avatar-Biblo guarda só a chave do
+   mascote desbloqueado. Remover apaga a linha (binário some do banco) e
+   a pessoa volta às iniciais. Listas nunca carregam o base64: só os
+   campos avatar_* e a URL /api/avatar/<id>?v=<version>. */
+CREATE TABLE IF NOT EXISTS user_avatars(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'upload', mime TEXT DEFAULT '', data TEXT DEFAULT '',
+  biblo_key TEXT DEFAULT '', biblo_name TEXT DEFAULT '', biblo_rarity TEXT DEFAULT '',
+  version INTEGER DEFAULT 1, updated_at TEXT DEFAULT (datetime('now')));
 `;
 /* Catálogo Oficial de Biblos: somente os 29 com foto no documento (31 fotos).
    Companheiros antigos (pré-catálogo) são preservados como clássicos dos
@@ -391,6 +402,127 @@ async function missionsSummary(userId, catalog, ownedIds) {
   }
   return { chapters_read: read, starter_keys: BIBLO_3D_KEYS,
     total_missions: MISSION_KEYS.length, unlocked_missions: unlockedMissions, next };
+}
+/* ---------- foto de perfil (v62) ---------- */
+const AVATAR_MAX_BYTES = 512 * 1024;   // binário já comprimido no cliente
+const AVATAR_MAX_DIM = 1024;           // cliente manda ~512px
+/* Campos leves que acompanham qualquer pessoa nas listas (nunca o
+   binário): o cliente monta a URL /api/avatar/<id>?v=<version> ou a
+   foto do Biblo. Uso: SELECT ..., AVATAR_COLS ... LEFT JOIN
+   user_avatars av ON av.user_id=u.id */
+const AVATAR_COLS = 'av.kind AS avatar_kind, av.biblo_key AS avatar_biblo_key, '
+  + 'av.biblo_name AS avatar_biblo_name, av.biblo_rarity AS avatar_biblo_rarity, '
+  + 'av.version AS avatar_version';
+const AVATAR_JOIN = 'LEFT JOIN user_avatars av ON av.user_id=u.id';
+function avatarFields(row) {
+  if (!row) return row;
+  return { avatar_kind: row.avatar_kind || null,
+    avatar_biblo_key: row.avatar_biblo_key || '',
+    avatar_biblo_name: row.avatar_biblo_name || '',
+    avatar_biblo_rarity: row.avatar_biblo_rarity || '',
+    avatar_version: row.avatar_version || 0 };
+}
+/* Validação de imagem de verdade no servidor: magic bytes + estrutura
+   (marcadores/chunks) + dimensões. Só JPEG, PNG e WebP — SVG, script
+   disfarçado e qualquer outro formato são recusados. O cliente já
+   recorta quadrado e comprime; aqui conferimos tamanho, dimensão e
+   proporção quase quadrada. */
+const CRC_TABLE = (() => { const t = []; for (let n = 0; n < 256; n++) {
+  let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
+function crc32(buf) { let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0; }
+function parseAvatarImage(buf) {
+  const fail = error => ({ error });
+  if (!buf || !buf.length) return fail('Nenhuma imagem foi enviada.');
+  if (buf.length > AVATAR_MAX_BYTES)
+    return fail('A foto ficou grande demais (máximo 512 KB depois do recorte). Tente outra imagem.');
+  const head = buf.slice(0, 512).toString('latin1').toLowerCase();
+  if (head.includes('<svg') || head.includes('<script') || head.includes('<html') || head.includes('<?php'))
+    return fail('Esse arquivo não é uma foto válida. Envie uma imagem JPEG, PNG ou WebP.');
+  let mime = '', width = 0, height = 0;
+  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    mime = 'image/jpeg';
+    if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9)
+      return fail('Essa imagem JPEG parece incompleta ou corrompida. Tente outra.');
+    let i = 2, sawSof = false, sawSos = false;
+    while (i + 4 <= buf.length) {
+      if (buf[i] !== 0xff) return fail('Essa imagem JPEG está corrompida. Tente outra.');
+      let marker = buf[i + 1];
+      while (marker === 0xff && i + 2 < buf.length) { i++; marker = buf[i + 1]; }
+      if (marker === 0xd9) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      const len = buf.readUInt16BE(i + 2);
+      if (len < 2 || i + 2 + len > buf.length) return fail('Essa imagem JPEG está corrompida. Tente outra.');
+      if ([0xc0, 0xc1, 0xc2].includes(marker)) {
+        height = buf.readUInt16BE(i + 5); width = buf.readUInt16BE(i + 7); sawSof = true;
+      }
+      if (marker === 0xda) { sawSos = true; break; } // início dos dados da imagem
+      i += 2 + len;
+    }
+    if (!sawSof || !sawSos) return fail('Essa imagem JPEG está corrompida. Tente outra.');
+  } else if (buf.length > 8 && buf.slice(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))) {
+    mime = 'image/png';
+    let i = 8, sawIhdr = false, sawIdat = false, sawIend = false;
+    while (i + 12 <= buf.length) {
+      const len = buf.readUInt32BE(i), type = buf.slice(i + 4, i + 8).toString('latin1');
+      if (i + 12 + len > buf.length) return fail('Essa imagem PNG está corrompida. Tente outra.');
+      if (crc32(buf.slice(i + 4, i + 8 + len)) !== buf.readUInt32BE(i + 8 + len))
+        return fail('Essa imagem PNG está corrompida. Tente outra.');
+      if (!sawIhdr && type !== 'IHDR') return fail('Essa imagem PNG está corrompida. Tente outra.');
+      if (type === 'IHDR') { width = buf.readUInt32BE(i + 8); height = buf.readUInt32BE(i + 12); sawIhdr = true; }
+      if (type === 'IDAT') sawIdat = true;
+      if (['tEXt', 'zTXt', 'iTXt'].includes(type))
+        return fail('Essa imagem traz texto embutido e não foi aceita. Envie a foto recortada pelo Biblibooks.');
+      if (type === 'IEND') { sawIend = true; break; }
+      i += 12 + len;
+    }
+    if (!sawIhdr || !sawIdat || !sawIend) return fail('Essa imagem PNG está corrompida. Tente outra.');
+  } else if (buf.length > 20 && buf.slice(0, 4).toString('latin1') === 'RIFF'
+      && buf.slice(8, 12).toString('latin1') === 'WEBP') {
+    mime = 'image/webp';
+    if (buf.readUInt32LE(4) + 8 > buf.length) return fail('Essa imagem WebP está corrompida. Tente outra.');
+    let i = 12, saw = false;
+    while (i + 8 <= buf.length) {
+      const type = buf.slice(i, i + 4).toString('latin1'), len = buf.readUInt32LE(i + 4);
+      if (i + 8 + len > buf.length) return fail('Essa imagem WebP está corrompida. Tente outra.');
+      const d = i + 8;
+      if (type === 'VP8X' && len >= 10) {
+        width = buf.readUIntLE(d + 4, 3) + 1; height = buf.readUIntLE(d + 7, 3) + 1; saw = true;
+      } else if (type === 'VP8L' && len >= 5 && buf[d] === 0x2f) {
+        const bits = buf.readUInt32LE(d + 1);
+        width = (bits & 0x3fff) + 1; height = ((bits >> 14) & 0x3fff) + 1; saw = true;
+      } else if (type === 'VP8 ' && len >= 10
+          && buf[d + 3] === 0x9d && buf[d + 4] === 0x01 && buf[d + 5] === 0x2a) {
+        width = buf.readUInt16LE(d + 6) & 0x3fff; height = buf.readUInt16LE(d + 8) & 0x3fff; saw = true;
+      }
+      if (saw) break;
+      i += 8 + len + (len % 2);
+    }
+    if (!saw) return fail('Essa imagem WebP está corrompida. Tente outra.');
+  } else {
+    return fail('Esse arquivo não é uma foto válida. Envie uma imagem JPEG, PNG ou WebP (SVG não é aceito).');
+  }
+  if (!width || !height || width < 32 || height < 32)
+    return fail('A foto é pequena demais. Escolha uma imagem maior um pouco.');
+  if (width > AVATAR_MAX_DIM || height > AVATAR_MAX_DIM)
+    return fail('A foto é grande demais. Recorte pelo Biblibooks para ela ficar leve.');
+  const ratio = width / height;
+  if (ratio < 0.75 || ratio > 1.34)
+    return fail('A foto de perfil precisa ser quase quadrada. Use o recorte do Biblibooks.');
+  return { mime, width, height };
+}
+async function saveAvatar(userId, fields) {
+  const prev = await dbGet('SELECT version FROM user_avatars WHERE user_id=?', userId);
+  const version = (prev?.version || 0) + 1;
+  await dbRun(`INSERT INTO user_avatars(user_id,kind,mime,data,biblo_key,biblo_name,biblo_rarity,version,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,datetime('now'))
+    ON CONFLICT(user_id) DO UPDATE SET kind=excluded.kind,mime=excluded.mime,data=excluded.data,
+      biblo_key=excluded.biblo_key,biblo_name=excluded.biblo_name,biblo_rarity=excluded.biblo_rarity,
+      version=excluded.version,updated_at=excluded.updated_at`,
+    userId, fields.kind, fields.mime || '', fields.data || '', fields.biblo_key || '',
+    fields.biblo_name || '', fields.biblo_rarity || '', version);
+  return version;
 }
 async function logActivity(userId,action){if(userId)(await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', userId,action));}
 /* Data de nascimento obrigatória: ela define as restrições por faixa etária,
@@ -1047,12 +1179,16 @@ function parseCookies(req) {
 async function currentUser(req) {
   const token = parseCookies(req).bb_session;
   if (!token) return null;
-  return (await dbGet(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?`, token)) || null;
+  return (await dbGet(`SELECT u.*, ${AVATAR_COLS} FROM sessions s JOIN users u ON u.id=s.user_id
+    ${AVATAR_JOIN} WHERE s.token=?`, token)) || null;
 }
 function publicUser(u) {
   if (!u) return null;
   const { pass_hash, ...rest } = u;
-  return { ...rest, age: ageOf(u), needs_birthdate: needsBirthdate(u) };
+  return { ...rest, ...avatarFields(u), age: ageOf(u), needs_birthdate: needsBirthdate(u) };
+}
+async function userWithAvatar(userId) {
+  return dbGet(`SELECT u.*, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, userId);
 }
 function userPrefs(u) { try { return JSON.parse(u?.prefs || '{}'); } catch { return {}; } }
 async function notify(userId, text, link = '', kind = 'sistema') {
@@ -1069,9 +1205,14 @@ function send(res, status, data, headers = {}) {
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
-    req.on('data', c => { size += c.length; if (size > 1_000_000) { reject(new Error('corpo muito grande')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('JSON inválido')); } });
+    let size = 0, tooBig = false; const chunks = [];
+    req.on('data', c => { size += c.length;
+      if (size > 1_000_000) { tooBig = true; chunks.length = 0; if (size > 8_000_000) req.destroy(); }
+      else if (!tooBig) chunks.push(c); });
+    req.on('end', () => {
+      if (tooBig) return reject(new Error('O envio ficou grande demais. Se for uma foto, recorte pelo Biblibooks para ela ficar leve.'));
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { reject(new Error('JSON inválido')); } });
     req.on('error', reject);
   });
 }
@@ -1122,7 +1263,7 @@ async function api(req, res, url) {
   const method = req.method;
   const needAuth = () => { if (!user) { send(res, 401, { error: 'Faça login para continuar.' }); return true; } return false; };
   let body = {};
-  if (method !== 'GET') { try { body = await readBody(req); } catch (e) { return send(res, 400, { error: e.message }); } }
+  if (method !== 'GET') { try { body = await readBody(req); } catch (e) { return send(res, /grande demais/.test(e.message) ? 413 : 400, { error: e.message }); } }
 
   /* autenticação */
   if (route === 'auth/register' && method === 'POST') {
@@ -1205,7 +1346,7 @@ async function api(req, res, url) {
     (await dbRun('UPDATE users SET name=?, bio=?, role=?, username=?, email=?, birthdate=? WHERE id=?', esc(body.name).trim() || user.name, body.bio !== undefined ? esc(body.bio) : user.bio,
         ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : user.role,
         username, email, birth.birthdate, user.id));
-    return send(res, 200, { user: publicUser((await dbGet('SELECT * FROM users WHERE id=?', user.id))) });
+    return send(res, 200, { user: publicUser(await userWithAvatar(user.id)) });
   }
   if (route === 'me/password' && method === 'POST') {
     if (needAuth()) return;
@@ -1217,6 +1358,88 @@ async function api(req, res, url) {
     const token = parseCookies(req).bb_session;
     (await dbRun('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, token || ''));
     return send(res, 200, { ok: true });
+  }
+  /* foto de perfil (v62): upload recortado/comprimido no cliente ou
+     Biblo desbloqueado. Só o dono troca a própria foto; a imagem é
+     servida por rota própria com cache + ETag (listas usam só a URL). */
+  const avatarImgMatch = route.match(/^avatar\/(\d+)$/);
+  if (avatarImgMatch && (method === 'GET' || method === 'HEAD')) {
+    const row = await dbGet('SELECT * FROM user_avatars WHERE user_id=?', +avatarImgMatch[1]);
+    if (!row) return send(res, 404, { error: 'Sem foto de perfil.' });
+    let buf = null, mime = row.mime;
+    if (row.kind === 'biblo') {
+      const photos = BIBLOS_PHOTOS[row.biblo_key] || [];
+      if (!photos.length) return send(res, 404, { error: 'Sem foto de perfil.' });
+      buf = Buffer.from(photos[0], 'base64'); mime = 'image/webp';
+    } else {
+      if (!row.data) return send(res, 404, { error: 'Sem foto de perfil.' });
+      buf = Buffer.from(row.data, 'base64');
+    }
+    const etag = `"av-${row.user_id}-${row.version}-${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}"`;
+    const headers = { 'Content-Type': mime, 'Content-Length': buf.length, ETag: etag,
+      'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Disposition': 'inline' };
+    if (String(req.headers['if-none-match'] || '').includes(etag)) {
+      res.writeHead(304, headers); return res.end();
+    }
+    res.writeHead(200, headers);
+    return res.end(method === 'HEAD' ? undefined : buf);
+  }
+  if (route === 'me/avatar/upload' && method === 'POST') {
+    if (needAuth()) return;
+    if (rateLimited('avatar-upload:' + user.id, 20, 60 * 60 * 1000)
+        || rateLimited('avatar-upload-ip:' + clientIp(req), 60, 60 * 60 * 1000))
+      return send(res, 429, { error: 'Muitas trocas de foto em pouco tempo. Aguarde um pouco e tente de novo.' });
+    const raw = String(body.image || '');
+    const m = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return send(res, 400, { error: 'Envie a foto recortada pelo Biblibooks (JPEG, PNG ou WebP). SVG não é aceito.' });
+    if (m[2].length > Math.ceil(AVATAR_MAX_BYTES * 4 / 3) + 8)
+      return send(res, 413, { error: 'A foto ficou grande demais (máximo 512 KB depois do recorte). Tente outra imagem.' });
+    let buf;
+    try { buf = Buffer.from(m[2], 'base64'); } catch { buf = null; }
+    const parsed = parseAvatarImage(buf);
+    if (parsed.error) return send(res, 400, { error: parsed.error });
+    if (parsed.mime !== m[1])
+      return send(res, 400, { error: 'O tipo da imagem não confere com o arquivo enviado. Tente de novo pelo recorte.' });
+    await saveAvatar(user.id, { kind: 'upload', mime: parsed.mime, data: buf.toString('base64') });
+    await logActivity(user.id, 'trocou a foto de perfil');
+    return send(res, 200, { user: publicUser(await userWithAvatar(user.id)) });
+  }
+  if (route === 'me/avatar/biblo' && method === 'POST') {
+    if (needAuth()) return;
+    if (rateLimited('avatar-biblo:' + user.id, 60, 60 * 60 * 1000))
+      return send(res, 429, { error: 'Muitas trocas de foto em pouco tempo. Aguarde um pouco e tente de novo.' });
+    /* mesma regra das missões (v61): reaproveita o desbloqueio existente */
+    await ensureMissionBackfill(user.id);
+    await ensureStarterBiblos(user.id);
+    await unlockMissions(user.id);
+    const key = esc(body.catalog_key).trim();
+    const companion = key
+      ? await dbGet('SELECT * FROM companions WHERE catalog_key=? AND is_legacy=0', key)
+      : await dbGet('SELECT * FROM companions WHERE id=? AND is_legacy=0', +body.companion_id || 0);
+    if (!companion) return send(res, 404, { error: 'Biblo não encontrado no catálogo.' });
+    const owned = await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND companion_id=?',
+      user.id, companion.id);
+    if (!owned) {
+      const mission = MISSION_BY_KEY.get(companion.catalog_key);
+      const read = await chaptersReadCount(user.id);
+      const remaining = mission ? Math.max(0, mission.threshold - read) : 0;
+      return send(res, 403, { error: mission
+        ? `${companion.name || companion.species} ainda está bloqueado: leia mais ${remaining} ${remaining === 1 ? 'capítulo' : 'capítulos'} de clássicos em domínio público para desbloquear e usar como foto de perfil.`
+        : 'Você ainda não desbloqueou este Biblo.' });
+    }
+    await saveAvatar(user.id, { kind: 'biblo', biblo_key: companion.catalog_key,
+      biblo_name: companion.name || companion.species, biblo_rarity: companion.rarity });
+    await logActivity(user.id, `usou o Biblo ${companion.name || companion.species} como foto de perfil`);
+    return send(res, 200, { user: publicUser(await userWithAvatar(user.id)) });
+  }
+  if (route === 'me/avatar' && method === 'DELETE') {
+    if (needAuth()) return;
+    await dbRun('DELETE FROM user_avatars WHERE user_id=?', user.id);
+    await logActivity(user.id, 'removeu a foto de perfil');
+    return send(res, 200, { user: publicUser(await userWithAvatar(user.id)) });
   }
   if (route === 'me' && method === 'DELETE') {
     if (needAuth()) return;
@@ -1241,6 +1464,7 @@ async function api(req, res, url) {
         'DELETE FROM chapter_progress WHERE user_id=?',
         'DELETE FROM mission_backfill WHERE user_id=?',
         'DELETE FROM password_resets WHERE user_id=?',
+        'DELETE FROM user_avatars WHERE user_id=?',
         'DELETE FROM shelf_collaborators WHERE user_id=?',
         'DELETE FROM moods WHERE user_id=?',
         'DELETE FROM activity_log WHERE user_id=?',
@@ -1276,7 +1500,7 @@ async function api(req, res, url) {
   async function startSession(res2, userId) { await ensureOfficialClub(userId);
     const token = crypto.randomBytes(32).toString('hex');
     (await dbRun('INSERT INTO sessions(token,user_id) VALUES(?,?)', token, userId));
-    const u = (await dbGet('SELECT * FROM users WHERE id=?', userId));
+    const u = await userWithAvatar(userId);
     send(res2, 200, { user: publicUser(u) },
       { 'Set-Cookie': `bb_session=${token}; HttpOnly; Path=/; Max-Age=${60*60*24*30}; SameSite=Lax` });
   }
@@ -1405,9 +1629,9 @@ async function api(req, res, url) {
     if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const editions = (await dbAll('SELECT publisher,year,isbn,format,pages FROM editions WHERE book_id=? ORDER BY id', b.id));
-    const quotes = (await dbAll(`SELECT p.text,p.created_at,u.name,u.username FROM posts p JOIN users u ON u.id=p.user_id
+    const quotes = (await dbAll(`SELECT p.text,p.created_at,p.user_id,u.name,u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       WHERE p.book_id=? AND p.kind='quote' ORDER BY p.id DESC LIMIT 12`, b.id));
-    const reviews = (await dbAll(`SELECT d.rating,d.review,u.name,u.username FROM diary d JOIN users u ON u.id=d.user_id
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d JOIN users u ON u.id=d.user_id ${AVATAR_JOIN}
       WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 12`, b.id));
     const otherBooks = (await dbAll('SELECT id,title,year,genre,pages FROM books WHERE author=? AND id<>? ORDER BY year,title LIMIT 12', b.author, b.id));
     const myDiary = user ? (await dbAll(`SELECT started_at,finished_at,progress_pages,rating,review,notes,emotions,
@@ -1510,8 +1734,8 @@ async function api(req, res, url) {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.created_at,u.name,u.username FROM diary d
-      JOIN users u ON u.id=d.user_id WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 50`, b.id));
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.created_at,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d
+      JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 50`, b.id));
     const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>?${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
     return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar });
   }
@@ -1614,7 +1838,7 @@ async function api(req, res, url) {
 
   /* comunidade: publicações, curtidas, comentários, seguir */
   if (route === 'posts' && method === 'GET') {
-    const rows = (await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
+    const rows = (await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 100`));
     return send(res, 200, { posts: await mapPosts(rows, user?.id) });
   }
@@ -1638,7 +1862,7 @@ async function api(req, res, url) {
   }
   const commentMatch = route.match(/^posts\/(\d+)\/comments$/);
   if (commentMatch && method === 'GET') {
-    const rows = (await dbAll(`SELECT c.*, u.name, u.username FROM comments c JOIN users u ON u.id=c.user_id
+    const rows = (await dbAll(`SELECT c.*, u.name, u.username, ${AVATAR_COLS} FROM comments c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN}
       WHERE c.post_id=? ORDER BY c.id`, +commentMatch[1]));
     return send(res, 200, { comments: rows });
   }
@@ -1659,7 +1883,7 @@ async function api(req, res, url) {
   }
   if (route === 'users' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '')}%`;
-    const rows = (await dbAll(`SELECT id,name,username,bio,role FROM users WHERE name LIKE ? OR username LIKE ? LIMIT 50`, q, q));
+    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
     return send(res, 200, { users: await Promise.all(rows.map(async u => ({ ...u,
       following: user ? !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)) : false }))) });
   }
@@ -1676,7 +1900,7 @@ async function api(req, res, url) {
   }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
-    const u = (await dbGet('SELECT id,name,username,bio,role,created_at,prefs FROM users WHERE id=?', +profileMatch[1]));
+    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(u).private_profile;
     const canSee = !isPrivate || (user && (user.id === u.id ||
@@ -1688,7 +1912,7 @@ async function api(req, res, url) {
       followers: (await dbGet('SELECT COUNT(*) c FROM follows WHERE followed_id=?', u.id)).c,
       following: (await dbGet('SELECT COUNT(*) c FROM follows WHERE follower_id=?', u.id)).c,
     };
-    const posts = canSee ? await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
+    const posts = canSee ? await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id)), user?.id) : [];
     return send(res, 200, { profile: u, stats, posts, achievements: await achievements(u.id) });
   }
@@ -1720,7 +1944,7 @@ async function api(req, res, url) {
   }
   const clubPosts = route.match(/^clubs\/(\d+)\/posts$/);
   if (clubPosts && method === 'GET') {
-    const rows = (await dbAll(`SELECT cp.*, u.name, u.username FROM club_posts cp JOIN users u ON u.id=cp.user_id
+    const rows = (await dbAll(`SELECT cp.*, u.name, u.username, ${AVATAR_COLS} FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
       WHERE cp.club_id=? ORDER BY cp.id DESC LIMIT 100`, +clubPosts[1]));
     return send(res, 200, { posts: rows });
   }
@@ -1749,9 +1973,9 @@ async function api(req, res, url) {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     return send(res, 200, {
       books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} LIMIT 20`, q, q)), user?.id),
-      users: (await dbAll('SELECT id,name,username,bio,role FROM users WHERE name LIKE ? OR username LIKE ? LIMIT 20', q, q)),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
       clubs: (await dbAll('SELECT * FROM clubs WHERE name LIKE ? OR description LIKE ? LIMIT 20', q, q)),
-      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
+      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.text LIKE ? ORDER BY p.id DESC LIMIT 20`, q)), user?.id),
     });
   }
@@ -1842,7 +2066,7 @@ async function api(req, res, url) {
         (await dbGet("SELECT COUNT(*) c FROM reports WHERE status='aberta'")).c },
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
-      users: (await dbAll('SELECT id,name,username,email,role,is_admin,created_at FROM users ORDER BY id DESC LIMIT 100')),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
       email: mailStatus(),
     });
   }
@@ -1872,7 +2096,7 @@ async function api(req, res, url) {
       LEFT JOIN reading_positions rp ON rp.book_id=b.id AND rp.user_id=?
       WHERE l.status='lendo' OR rp.book_id IS NOT NULL
       ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)), user.id) : [];
-    const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
+    const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 10`)), user?.id);
     const unread = user ? (await dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c : 0;
     return send(res, 200, { featured: await bookWithStats(featured, user?.id), trending, continuing, activity, unread });
@@ -1882,7 +2106,7 @@ async function api(req, res, url) {
   /* ===== módulos completos ===== */
   const R=async(re,fn)=>{const m=route.match(re);if(m){await fn(m);return true;}return false;};
   // bloqueios e privacidade
-  if(route==='blocks'&&method==='GET'){if(needAuth())return;return send(res,200,{blocked:(await dbAll('SELECT u.id,u.name,u.username FROM blocks b JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=?', user.id))});}
+  if(route==='blocks'&&method==='GET'){if(needAuth())return;return send(res,200,{blocked:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM blocks b JOIN users u ON u.id=b.blocked_id ${AVATAR_JOIN} WHERE b.blocker_id=?`, user.id))});}
   if(await R(/^users\/(\d+)\/block$/,async m=>{if(needAuth())return;const t=+m[1];const has=(await dbGet('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id,t));
     if(has)(await dbRun('DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id,t));
     else{(await dbRun('INSERT INTO blocks VALUES(?,?)', user.id,t));(await dbRun('DELETE FROM follows WHERE (follower_id=? AND followed_id=?) OR (follower_id=? AND followed_id=?)', user.id,t,t,user.id));}
@@ -1901,7 +2125,7 @@ async function api(req, res, url) {
       (SELECT created_at FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1) last_at FROM conversations c
       JOIN conv_members m ON m.conv_id=c.id WHERE m.user_id=?
       ORDER BY COALESCE((SELECT created_at FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1),c.created_at) DESC`, user.id));
-    return send(res,200,{conversations:await Promise.all(rows.map(async c=>({...c,members:(await dbAll('SELECT u.id,u.name,u.username FROM conv_members m JOIN users u ON u.id=m.user_id WHERE m.conv_id=?', c.id))})))});}
+    return send(res,200,{conversations:await Promise.all(rows.map(async c=>({...c,members:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id=?`, c.id))})))});}
   if(route==='conversations'&&method==='POST'){if(needAuth())return;
     const ids=[...new Set((body.member_ids||[]).map(Number).filter(i=>i&&i!==user.id))];
     if(!ids.length)return send(res,400,{error:'Escolha ao menos uma pessoa.'});
@@ -1921,7 +2145,7 @@ async function api(req, res, url) {
     await logActivity(user.id,'iniciou uma conversa');return send(res,201,{id:cid});}
   if(await R(/^conversations\/(\d+)\/messages$/,async m=>{if(needAuth())return;const cid=+m[1];
     if(!(await dbGet('SELECT 1 FROM conv_members WHERE conv_id=? AND user_id=?', cid,user.id)))return send(res,403,{error:'Você não participa desta conversa.'});
-    if(method==='GET')return send(res,200,{messages:(await dbAll('SELECT ms.*,u.name,u.username FROM messages ms JOIN users u ON u.id=ms.user_id WHERE ms.conv_id=? ORDER BY ms.id LIMIT 300', cid))});
+    if(method==='GET')return send(res,200,{messages:(await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? ORDER BY ms.id LIMIT 300`, cid))});
     if(method==='POST'){const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
       (await dbRun('INSERT INTO messages(conv_id,user_id,text) VALUES(?,?,?)', cid,user.id,text));
       for(const mem of (await dbAll('SELECT user_id FROM conv_members WHERE conv_id=? AND user_id<>?', cid,user.id)))
@@ -1943,7 +2167,7 @@ async function api(req, res, url) {
     else (await dbRun('INSERT INTO room_members VALUES(?,?)', id,user.id));
     send(res,200,{joined:!has});}))return;
   if(await R(/^rooms\/(\d+)\/posts$/,async m=>{const id=+m[1];
-    if(method==='GET')return send(res,200,{posts:(await dbAll('SELECT p.*,u.name,u.username FROM room_posts p JOIN users u ON u.id=p.user_id WHERE p.room_id=? ORDER BY p.id DESC LIMIT 100', id))});
+    if(method==='GET')return send(res,200,{posts:(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM room_posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} WHERE p.room_id=? ORDER BY p.id DESC LIMIT 100`, id))});
     if(needAuth())return;
     if(!(await dbGet('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?', id,user.id)))return send(res,403,{error:'Entre na sala para participar.'});
     const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
@@ -1954,7 +2178,7 @@ async function api(req, res, url) {
   if(route==='match'&&method==='GET'){if(needAuth())return;
     const mine=(await dbAll('SELECT book_id,status FROM library WHERE user_id=?', user.id));
     const myBooks=new Set(mine.map(x=>x.book_id));
-    const others=(await dbAll('SELECT id,name,username,bio,role FROM users WHERE id<>?', user.id));
+    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
     const scored=(await Promise.all(others.map(async u=>{const theirs=(await dbAll('SELECT book_id FROM library WHERE user_id=?', u.id)).map(x=>x.book_id);
       const common=theirs.filter(b=>myBooks.has(b));
       const genres=(await dbAll(`SELECT b.genre,COUNT(*) c FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? GROUP BY b.genre`, u.id));
@@ -1969,7 +2193,7 @@ async function api(req, res, url) {
     return send(res,200,{matches:scored.slice(0,30)});}
 
   // premiações, enquetes e batalhas
-  if(route==='polls'&&method==='GET'){const rows=(await dbAll('SELECT p.*,u.name,u.username FROM polls p JOIN users u ON u.id=p.user_id ORDER BY p.id DESC LIMIT 50'));
+  if(route==='polls'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM polls p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} ORDER BY p.id DESC LIMIT 50`));
     return send(res,200,{polls:await Promise.all(rows.map(async p=>({...p,options:(await dbAll(`SELECT o.*,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) votes,
       b.cover_url,b.title book_title FROM poll_options o LEFT JOIN books b ON b.id=o.book_id WHERE o.poll_id=?`, p.id)),
       my_vote:user?(await dbGet('SELECT option_id FROM poll_votes WHERE poll_id=? AND user_id=?', p.id,user.id))?.option_id||null:null})))});}
@@ -2053,8 +2277,8 @@ async function api(req, res, url) {
       WHERE d.user_id=? AND d.finished_at<>'' ORDER BY d.finished_at`, user.id));
     const favs=(await dbAll(`SELECT b.* FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? AND l.favorite=1`, user.id));
     return send(res,200,{exhibits:finished.map(d=>({...d,emotions:JSON.parse(d.emotions||'[]')})),favorites:await mapBooks(favs,user.id)});}
-  if(route==='map-pins'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username,b.title book_title FROM map_pins p
-    JOIN users u ON u.id=p.user_id LEFT JOIN books b ON b.id=p.book_id WHERE p.is_public=1 OR p.user_id=? ORDER BY p.id DESC LIMIT 100`, user?.id||0));
+  if(route==='map-pins'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM map_pins p
+    JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=p.book_id WHERE p.is_public=1 OR p.user_id=? ORDER BY p.id DESC LIMIT 100`, user?.id||0));
     return send(res,200,{pins:rows});}
   if(route==='map-pins'&&method==='POST'){if(needAuth())return;const place=esc(body.place).trim();if(!place)return send(res,400,{error:'Informe o lugar.'});
     (await dbRun('INSERT INTO map_pins(user_id,place,city,country,note,book_id,is_public) VALUES(?,?,?,?,?,?,?)', user.id,place,esc(body.city),esc(body.country)||'Brasil',esc(body.note),+body.book_id||null,body.is_public===false?0:1));
@@ -2113,8 +2337,8 @@ async function api(req, res, url) {
     send(res,201,{ok:true});}))return;
 
   // destaques patrocinados e links de compra/afiliados
-  if(route==='highlights'&&method==='GET'){return send(res,200,{highlights:(await dbAll(`SELECT h.*,u.name,u.username,b.title book_title,b.cover_url
-    FROM highlights h JOIN users u ON u.id=h.user_id LEFT JOIN books b ON b.id=h.book_id WHERE h.status='ativo' ORDER BY h.id DESC LIMIT 50`))});}
+  if(route==='highlights'&&method==='GET'){return send(res,200,{highlights:(await dbAll(`SELECT h.*,u.name,u.username, ${AVATAR_COLS},b.title book_title,b.cover_url
+    FROM highlights h JOIN users u ON u.id=h.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=h.book_id WHERE h.status='ativo' ORDER BY h.id DESC LIMIT 50`))});}
   if(route==='highlights'&&method==='POST'){if(needAuth())return;
     if(!['autor','editora','influenciador'].includes(user.role)&&!user.is_admin)return send(res,403,{error:'Destaques são para autores, editoras e influenciadores.'});
     const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título do destaque.'});
@@ -2130,8 +2354,8 @@ async function api(req, res, url) {
     const l=(await dbGet('SELECT url FROM purchase_links WHERE id=?', +m[1]));send(res,200,{url:l?.url||''});}))return;
 
   // galeria de fãs com moderação
-  if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username,b.title book_title FROM gallery g
-    JOIN users u ON u.id=g.user_id LEFT JOIN books b ON b.id=g.book_id
+  if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM gallery g
+    JOIN users u ON u.id=g.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=g.book_id
     WHERE g.status='aprovada' OR g.user_id=? OR ?=1 ORDER BY g.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{items:rows});}
   if(route==='gallery'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Dê um título à ilustração.'});
@@ -2146,7 +2370,7 @@ async function api(req, res, url) {
 
   // estantes colaborativas
   if(await R(/^shelves\/(\d+)\/collaborators$/,async m=>{const sid=+m[1];
-    if(method==='GET')return send(res,200,{collaborators:(await dbAll('SELECT u.id,u.name,u.username FROM shelf_collaborators c JOIN users u ON u.id=c.user_id WHERE c.shelf_id=?', sid))});
+    if(method==='GET')return send(res,200,{collaborators:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM shelf_collaborators c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN} WHERE c.shelf_id=?`, sid))});
     if(needAuth())return;const shelf=(await dbGet('SELECT * FROM shelves WHERE id=?', sid));
     if(!shelf||shelf.user_id!==user.id)return send(res,403,{error:'Apenas o dono da estante convida colaboradores.'});
     const target=(await dbGet('SELECT * FROM users WHERE username=? OR id=?', esc(body.username).toLowerCase(),+body.user_id||0));
@@ -2179,17 +2403,17 @@ async function api(req, res, url) {
     return send(res,200,{events:[...diary,...posts,...moods,...releases].filter(e=>e.date).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,200)});}
   if(route==='saved'&&method==='GET'){if(needAuth())return;
     const items=(await dbAll('SELECT * FROM saved_items WHERE user_id=?', user.id));
-    const savedPosts=(await Promise.all(items.filter(i=>i.kind==='post').map(async i=>(await dbGet('SELECT p.*,u.name,u.username FROM posts p JOIN users u ON u.id=p.user_id WHERE p.id=?', i.ref_id))))).filter(Boolean);
+    const savedPosts=(await Promise.all(items.filter(i=>i.kind==='post').map(async i=>(await dbGet(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} WHERE p.id=?`, i.ref_id))))).filter(Boolean);
     const savedBooks=(await Promise.all(items.filter(i=>i.kind==='book').map(async i=>(await dbGet('SELECT * FROM books WHERE id=?', i.ref_id))))).filter(Boolean);
     return send(res,200,{posts:await mapPosts(savedPosts,user.id),books:await mapBooks(savedBooks,user.id)});}
 
   // oportunidades, materiais extras, suporte e institucional
-  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll('SELECT o.*,u.name,u.username FROM opportunities o JOIN users u ON u.id=o.user_id ORDER BY o.id DESC LIMIT 50'))});}
+  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll(`SELECT o.*,u.name,u.username, ${AVATAR_COLS} FROM opportunities o JOIN users u ON u.id=o.user_id ${AVATAR_JOIN} ORDER BY o.id DESC LIMIT 50`))});}
   if(route==='opportunities'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
     (await dbRun('INSERT INTO opportunities(user_id,title,kind,description,link,deadline) VALUES(?,?,?,?,?,?)', user.id,title,esc(body.kind)||'oportunidade',esc(body.description),esc(body.link),esc(body.deadline)));
     return send(res,201,{ok:true});}
-  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name,b.title book_title FROM extra_materials m
-    JOIN users u ON u.id=m.user_id LEFT JOIN books b ON b.id=m.book_id ORDER BY m.id DESC LIMIT 50`))});}
+  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name, ${AVATAR_COLS},b.title book_title FROM extra_materials m
+    JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=m.book_id ORDER BY m.id DESC LIMIT 50`))});}
   if(route==='materials'&&method==='POST'){if(needAuth())return;
     if(!['autor','editora','influenciador'].includes(user.role)&&!user.is_admin)return send(res,403,{error:'Materiais extras são de autores/editoras.'});
     const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
@@ -2231,6 +2455,15 @@ async function api(req, res, url) {
       support:(await dbAll("SELECT t.*,u.username FROM support_tickets t LEFT JOIN users u ON u.id=t.user_id WHERE t.status='aberto' ORDER BY t.id DESC")),
       verifications:(await dbAll("SELECT v.*,u.username FROM verification_requests v JOIN users u ON u.id=v.user_id WHERE v.status='pendente' ORDER BY v.id DESC")),
       recent_activity:(await dbAll('SELECT a.*,u.username FROM activity_log a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30'))});}
+  if(await R(/^admin\/users\/(\d+)\/avatar$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
+    if(method!=='DELETE')return send(res,405,{error:'Método não permitido.'});
+    const target=await dbGet('SELECT id,name,username FROM users WHERE id=?', +m[1]);
+    if(!target)return send(res,404,{error:'Usuário não encontrado.'});
+    const had=await dbGet('SELECT kind FROM user_avatars WHERE user_id=?', target.id);
+    await dbRun('DELETE FROM user_avatars WHERE user_id=?', target.id);
+    if(had){await logActivity(target.id,'foto de perfil removida pela moderação');
+      await notify(target.id,'Sua foto de perfil foi removida pela moderação por não seguir as regras de convivência. Você voltou às iniciais e pode escolher outra foto em Configurações.','#/configuracoes','sistema');}
+    send(res,200,{ok:true,had_avatar:!!had,username:target.username});}))return;
   if(await R(/^admin\/users\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     if(body.is_admin!==undefined)(await dbRun('UPDATE users SET is_admin=? WHERE id=?', body.is_admin?1:0,+m[1]));
     if(body.role)(await dbRun('UPDATE users SET role=? WHERE id=?', esc(body.role),+m[1]));

@@ -1,5 +1,5 @@
 'use strict';
-/* Biblibooks — service worker (PWA) · assets v61
+/* Biblibooks — service worker (PWA) · assets v62
    Estratégia para NUNCA prender o usuário numa versão velha:
    - HTML, app.js e styles.css: NETWORK-FIRST (busca a versão nova;
      o cache só entra se a rede falhar). Publicou versão nova, ela
@@ -13,7 +13,7 @@
    - API: nunca cacheada aqui (dados da conta). Livros baixados para
      ler offline ficam no IndexedDB do aparelho, fora destes caches,
      então atualizar o site nunca apaga um download. */
-const VERSION = 'v61';
+const VERSION = 'v62';
 const SHELL_CACHE = 'bb-shell-' + VERSION;
 const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
 const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];

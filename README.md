@@ -65,6 +65,30 @@ ativo** (e o selo de desbloqueado na coleção):
   capítulos faltam. Ao concluir o capítulo que completa uma missão, um
   aviso discreto aparece durante a leitura.
 
+## Foto de perfil: foto própria ou Biblo desbloqueado
+
+Em **Configurações → Foto de perfil** (ou tocando na foto do seu perfil, ou
+em **Foto de perfil** no menu da conta no topo) dá para:
+
+- **Escolher da galeria** ou **tirar foto** com a câmera do celular:
+  arraste para enquadrar no círculo, ajuste o zoom e salve. A foto é
+  recortada quadrada e comprimida no próprio aparelho (~512px, WebP ou
+  JPEG) antes de enviar; o servidor confere a imagem de verdade (só
+  JPEG/PNG/WebP, sem SVG, tamanho e dimensões limitados) e guarda no
+  banco permanente, servida em `/api/avatar/<id>` com cache/ETag.
+- **Usar um Biblo**: só aparecem os Biblos **desbloqueados** da conta
+  (Yumi, Mochi, Onyx e Stellaryth desde o início; os demais pelas missões
+  de leitura). O servidor recusa Biblo bloqueado mesmo via API. A foto
+  aparece em círculo com fundo e anel da cor da raridade.
+- **Remover foto**: volta às iniciais e apaga a imagem enviada do banco.
+
+A foto aparece no topo/menu da conta, no perfil próprio e público, nos
+posts e comentários, na lista de leitores, no match e nas mensagens; sem
+foto (ou se a imagem falhar) caem as iniciais. Só o dono troca a própria
+foto, com limite de trocas por hora. No **painel administrativo**, a
+coluna “Foto de perfil” permite remover uma foto imprópria (com
+confirmação); a pessoa volta às iniciais e é avisada por notificação.
+
 ## Aplicativo instalável e leitura offline (PWA)
 
 O Biblibooks pode ser instalado na tela inicial do celular/computador

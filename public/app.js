@@ -73,6 +73,7 @@ const ICON_PATHS = {
   cookie:'<path d="M20 12.5A8 8 0 1 1 11.5 4c.3 1.7 1.6 2.7 3.2 2.6-.2 1.7.9 3 2.6 3.2 1 .1 1.9.8 2.7 2.7Z"/><circle cx="9" cy="10" r=".8"/><circle cx="13" cy="15" r=".8"/><circle cx="8.5" cy="15.5" r=".8"/>',
   plane:'<path d="M3 11.5 21 4l-6 17-3.5-7z"/><path d="M11.5 14 21 4"/>',
   image:'<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m5 18 5-5 3.5 3.5L17 13l2.5 2.5"/>',
+  camera:'<path d="M4 8.5h2.8L9 5.5h6l2.2 3H20V19H4z"/><circle cx="12" cy="13.5" r="3.6"/>',
   masks:'<path d="M4 5c2.7 1 5.3 1 8 0v5c0 3.5-1.8 6-4 6s-4-2.5-4-6z"/><path d="M12 8c2.7 1 5.3 1 8 0v5c0 3.5-1.8 6-4 6-1 0-1.9-.5-2.6-1.4"/><circle cx="6.8" cy="9.5" r=".7"/><circle cx="9.2" cy="9.5" r=".7"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
   warning:'<path d="M12 4 21 20H3z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".7"/>',
@@ -225,6 +226,10 @@ function saveLastUser(user) {
     localStorage.setItem(LAST_USER_KEY, JSON.stringify({
       id: user.id, name: user.name, username: user.username, role: user.role,
       is_admin: user.is_admin, prefs: user.prefs, age: user.age,
+      avatar_kind: user.avatar_kind || null, avatar_biblo_key: user.avatar_biblo_key || '',
+      avatar_biblo_name: user.avatar_biblo_name || '',
+      avatar_biblo_rarity: user.avatar_biblo_rarity || '',
+      avatar_version: user.avatar_version || 0,
       needs_birthdate: false, offline: true }));
   } catch {}
 }
@@ -234,7 +239,11 @@ function lastUserSnapshot() {
 function rememberAccount(user) {
   if (!user) return;
   saveLastUser(user);
-  const list = [{ name:user.name, username:user.username },
+  const list = [{ id:user.id, name:user.name, username:user.username,
+      avatar_kind:user.avatar_kind || null, avatar_biblo_key:user.avatar_biblo_key || '',
+      avatar_biblo_name:user.avatar_biblo_name || '',
+      avatar_biblo_rarity:user.avatar_biblo_rarity || '',
+      avatar_version:user.avatar_version || 0 },
     ...recentAccounts().filter(a => a.username !== user.username)].slice(0, 5);
   try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list)); } catch {}
 }
@@ -330,7 +339,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57, mantido na v61)
+   PWA + leitura offline (assets v57, mantido na v62)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -339,7 +348,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v61';
+const APP_VERSION = 'v62';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -893,6 +902,29 @@ function showBirthdateGate() {
   };
 }
 const initials = name => esc(String(name || '?').split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase());
+/* Foto de perfil (v62): componente único de avatar. Sem foto (ou se a
+   imagem falhar) caem as iniciais; upload vem de /api/avatar/<id>?v=…;
+   Biblo usa a foto recortada do mascote sobre fundo/anel da raridade. */
+const rarityClassOf = r => ({ 'comum':'comum', 'raro':'raro', 'épico':'epico', 'lendário':'lendario' }[r] || 'comum');
+function avatarHtml(person, size) {
+  const p = person || {};
+  const id = p.id ?? p.user_id;
+  const style = size ? ` style="width:${size}px;height:${size}px;font-size:${Math.max(10, Math.round(size * .34))}px"` : '';
+  const label = p.avatar_kind === 'biblo' && p.avatar_biblo_name
+    ? `Foto de perfil de ${p.name || ''}: Biblo ${p.avatar_biblo_name}` : `Foto de perfil de ${p.name || ''}`;
+  let img = '', cls = 'avatar';
+  if (p.avatar_kind === 'biblo' && p.avatar_biblo_key) {
+    cls += ' avatar-biblo avatar-rarity-' + rarityClassOf(p.avatar_biblo_rarity);
+    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=41" alt="" loading="lazy" onerror="this.remove()">`;
+  } else if (p.avatar_kind === 'upload' && id) {
+    cls += ' avatar-photo';
+    img = `<img src="/api/avatar/${id}?v=${p.avatar_version || 1}" alt="" loading="lazy" onerror="this.remove()">`;
+  }
+  return `<span class="${cls}"${style} role="img" aria-label="${esc(label)}"><span class="avatar-initials" aria-hidden="true">${initials(p.name)}</span>${img}</span>`;
+}
+const bibloAvatarPerson = c => ({ name: c.name || c.species, avatar_kind: 'biblo',
+  avatar_biblo_key: c.catalog_key, avatar_biblo_name: c.name || c.species,
+  avatar_biblo_rarity: c.rarity });
 function coverImg(b, cls = 'cover') {
   if (b.cover_url) return `<img class="${cls}" src="${esc(b.cover_url)}" alt="Capa de ${esc(b.title)}" loading="lazy"
     onerror="this.outerHTML='<div class=\\'${cls} cover-fallback\\'>${esc(b.title).replace(/'/g, '')}</div>'">`;
@@ -998,7 +1030,7 @@ function bindMoodPicker(root = document) {
   });
 }
 function postCard(p) {
-  return `<article class="card post"><div class="post-head"><div class="avatar">${initials(p.name)}</div>
+  return `<article class="card post"><div class="post-head">${avatarHtml(p)}
     <div><strong>${esc(p.name)}</strong> <span class="muted">@${esc(p.username)}</span>
     <div class="muted small">${esc(p.kind)} · ${esc((p.created_at || '').slice(0, 16))}</div></div></div>
     <p>${linkify(p.text)}</p>
@@ -1019,7 +1051,7 @@ function bindPosts(root = document) {
   root.querySelectorAll('[data-comments]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('comments-' + btn.dataset.comments);
     const { comments } = await api(`/posts/${btn.dataset.comments}/comments`);
-    box.innerHTML = comments.map(c => `<p class="small"><strong>${esc(c.name)}</strong> @${esc(c.username)}: ${linkify(c.text)}</p>`).join('')
+    box.innerHTML = comments.map(c => `<div class="comment-row">${avatarHtml(c, 30)}<p class="small"><strong>${esc(c.name)}</strong> <span class="muted">@${esc(c.username)}</span><br>${linkify(c.text)}</p></div>`).join('')
       + (me ? `<form data-comment-form="${btn.dataset.comments}" class="row" style="margin-top:.5rem">
           <input name="text" placeholder="Escreva um comentário…" required><button class="btn small" style="flex:none">Comentar</button></form>` : '');
     const form = box.querySelector('form');
@@ -1053,7 +1085,7 @@ function nav() {
   document.getElementById('userArea').innerHTML = me
     ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">${icon('bell')}<span id="unreadBadge"></span></a>
        <span class="profile-wrap"><button class="user-chip" id="profileBtn" aria-haspopup="menu" aria-expanded="false">
-         <span class="avatar">${initials(me.name)}</span>@${esc(me.username)} ${icon('chevron','icon icon-sm')}</button></span>`
+         ${avatarHtml(me, 34)}@${esc(me.username)} ${icon('chevron','icon icon-sm')}</button></span>`
     : `<a class="btn small" href="#/entrar">Entrar</a>`;
   const pbtn = document.getElementById('profileBtn');
   if (pbtn) pbtn.onclick = e => {
@@ -1062,9 +1094,10 @@ function nav() {
     if (document.getElementById('profileMenu')) { closeProfileMenu(); pbtn.setAttribute('aria-expanded','false'); return; }
     pbtn.setAttribute('aria-expanded','true');
     wrap.insertAdjacentHTML('beforeend', `<div class="profile-menu" id="profileMenu" role="menu">
-      <div class="pm-head"><span class="avatar">${initials(me.name)}</span>
+      <div class="pm-head">${avatarHtml(me)}
         <div><strong>${esc(me.name)}</strong><span class="muted small">@${esc(me.username)} · ${esc(me.role)}</span></div></div>
       <a href="#/perfil/${me.id}">${icon('user','icon icon-sm')} Meu perfil</a>
+      <a href="#/configuracoes?foto=1">${icon('camera','icon icon-sm')} Foto de perfil</a>
       <a href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
       <button id="pmSwitch">${icon('swap','icon icon-sm')} Trocar de conta</button>
       <button id="pmLogout">${icon('logout','icon icon-sm')} Sair</button></div>`);
@@ -1199,7 +1232,8 @@ async function viewBook(id) {
     ${b.isbn ? `<p class="muted small">ISBN ${esc(b.isbn)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
-      <strong>${esc(r.name)}</strong> <span class="muted">@${esc(r.username)}</span> ${r.rating ? icon('star','icon icon-sm star-ic') + ' ' + r.rating : ''}
+      <div class="post-head">${avatarHtml(r, 38)}<div><strong>${esc(r.name)}</strong> <span class="muted">@${esc(r.username)}</span>
+      ${r.rating ? '<div class="small">' + icon('star','icon icon-sm star-ic') + ' ' + r.rating + '</div>' : ''}</div></div>
       <p>${linkify(r.review)}</p></div>`).join('') : '<div class="empty">Nenhuma resenha ainda.</div>'}
     <h2 class="section">${icon('cart','icon icon-sm')} Onde comprar</h2>
     ${buyLinks.length?buyLinks.map(l=>`<p><a class="btn small secondary" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer ${l.is_affiliate?'sponsored':''}" data-buy-click="${l.id}">${esc(l.store)}${l.price?' · '+esc(l.price):''} ↗</a>
@@ -2683,7 +2717,7 @@ async function viewCommunity() {
     </div>
     <aside class="community-aside">
     <h2 class="section" style="margin-top:0">${icon('users','icon icon-sm')} Leitores do Biblibooks</h2>
-    <div class="grid">${users.map(u => `<div class="card"><div class="avatar">${initials(u.name)}</div>
+    <div class="grid">${users.map(u => `<div class="card">${avatarHtml(u)}
       <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
       <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div><p class="small">${esc(u.bio)}</p>
       ${me && me.id !== u.id ? `<button class="btn small ${u.following ? 'secondary' : ''}" data-follow="${u.id}">
@@ -2724,7 +2758,7 @@ async function viewClubs() {
   app.querySelectorAll('[data-club-talk]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('club-talk-' + btn.dataset.clubTalk);
     const { posts } = await api(`/clubs/${btn.dataset.clubTalk}/posts`);
-    box.innerHTML = posts.map(p => `<p class="small"><strong>${esc(p.name)}</strong> @${esc(p.username)}: ${linkify(p.text)}</p>`).join('')
+    box.innerHTML = posts.map(p => `<div class="comment-row">${avatarHtml(p, 30)}<p class="small"><strong>${esc(p.name)}</strong> <span class="muted">@${esc(p.username)}</span><br>${linkify(p.text)}</p></div>`).join('')
       + (me ? `<form data-club-form="${btn.dataset.clubTalk}" class="row" style="margin-top:.5rem">
           <input name="text" placeholder="Mensagem para o clube…" required>
           <button class="btn small" style="flex:none">Enviar</button></form>` : '');
@@ -2789,7 +2823,10 @@ async function viewUniverso() {
 }
 async function viewProfile(id) {
   const { profile: u, stats, posts, achievements } = await api('/users/' + id);
-  app.innerHTML = `<div class="card"><div class="post-head"><div class="avatar" style="width:64px;height:64px;font-size:1.4rem">${initials(u.name)}</div>
+  const ownProfile = me && me.id === u.id;
+  app.innerHTML = `<div class="card"><div class="post-head">${ownProfile
+      ? `<a href="#/configuracoes?foto=1" class="avatar-edit-link" aria-label="Trocar minha foto de perfil">${avatarHtml(u, 72)}<span class="avatar-edit-badge">${icon('camera','icon icon-sm')}</span></a>`
+      : avatarHtml(u, 72)}
     <div><h1 style="margin:0">${esc(u.name)}</h1><div class="muted">@${esc(u.username)} · ${esc(u.role)}</div></div></div>
     <p>${esc(u.bio || 'Sem bio ainda.')}</p>
     <p class="small">${icon('check','icon icon-sm')} ${stats.read} lidos · ${icon('club','icon icon-sm')} ${stats.reading} lendo · ${icon('users','icon icon-sm')} ${stats.followers} seguidores · seguindo ${stats.following}</p>
@@ -2797,7 +2834,8 @@ async function viewProfile(id) {
     ${me && me.id !== u.id ? `<div class="actions">
       <a class="btn small" href="#/mensagens">${icon('message','icon icon-sm')} Enviar mensagem</a>
       <button class="btn small danger" id="blockBtn">${icon('ban','icon icon-sm')} Bloquear / desbloquear</button></div>` : ''}
-    ${me && me.id === u.id ? `<div class="actions"><a class="btn small" href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
+    ${me && me.id === u.id ? `<div class="actions"><a class="btn small" href="#/configuracoes?foto=1">${icon('camera','icon icon-sm')} Foto de perfil</a>
+      <a class="btn small secondary" href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
       ${['autor','editora'].includes(me.role) ? `<a class="btn small secondary" href="#/escritorio">${icon('pen','icon icon-sm')} Meu escritório</a>` : ''}
       ${me.is_admin ? `<a class="btn small secondary" href="#/admin">${icon('shield','icon icon-sm')} Painel administrativo</a>` : ''}
       <button class="btn small secondary" id="logoutBtn">Sair</button></div>` : ''}</div>
@@ -2852,7 +2890,234 @@ async function bindSettingsAppCard() {
     document.addEventListener('bb-downloads-changed', paint);
   }
 }
-async function viewSettings() {
+
+/* ---------- foto de perfil (v62): upload com recorte + Biblo ---------- */
+function avatarStatusText() {
+  if (me.avatar_kind === 'upload') return 'Você está usando uma foto enviada por você.';
+  if (me.avatar_kind === 'biblo')
+    return `Você está usando o Biblo ${me.avatar_biblo_name} (${me.avatar_biblo_rarity}) como foto.`;
+  return 'Você está usando suas iniciais. Envie uma foto ou use um Biblo desbloqueado.';
+}
+function settingsAvatarCardHtml() {
+  return `<section class="card settings-card" id="avatarCard"><h2>${icon('camera','icon icon-sm')} Foto de perfil</h2>
+      <div class="avatar-editor-head">${avatarHtml(me, 88)}
+        <div><strong>${esc(me.name)}</strong><div class="muted small">@${esc(me.username)}</div>
+        <p class="muted small" style="margin:.35rem 0 0">${esc(avatarStatusText())}</p></div></div>
+      <div class="actions avatar-actions">
+        <label class="btn small" for="avatarGalleryInput">${icon('image','icon icon-sm')} Escolher da galeria</label>
+        <label class="btn small secondary" for="avatarCameraInput">${icon('camera','icon icon-sm')} Tirar foto</label>
+        <button type="button" class="btn small secondary" id="avatarBibloBtn">${icon('paw','icon icon-sm')} Usar um Biblo</button>
+        ${me.avatar_kind ? `<button type="button" class="btn small danger" id="avatarRemoveBtn">${icon('trash','icon icon-sm')} Remover foto</button>` : ''}
+      </div>
+      <input type="file" id="avatarGalleryInput" accept="image/*" hidden>
+      <input type="file" id="avatarCameraInput" accept="image/*" capture="environment" hidden>
+      <p class="muted small">A foto é recortada em círculo e comprimida no seu aparelho antes de enviar.
+        Ela aparece no topo, no seu perfil, nos posts, comentários, mensagens e no match.
+        Só você pode trocar a sua foto.</p>
+      <div id="avatarCrop" hidden>
+        <h3 style="margin:.9rem 0 .4rem">Ajuste o recorte</h3>
+        <p class="muted small">Arraste a foto para enquadrar e use o zoom. O círculo é como ela vai aparecer.</p>
+        <div class="avatar-crop-stage" id="avatarCropStage">
+          <img id="avatarCropImg" alt="Foto escolhida para recortar" draggable="false">
+          <div class="avatar-crop-mask" aria-hidden="true"></div>
+        </div>
+        <label for="avatarZoom">Zoom</label>
+        <input type="range" id="avatarZoom" min="1" max="3" step="0.01" value="1">
+        <div class="actions">
+          <button type="button" class="btn small" id="avatarSaveBtn">${icon('check','icon icon-sm')} Salvar foto</button>
+          <button type="button" class="btn small secondary" id="avatarCropCancelBtn">Cancelar</button>
+        </div>
+      </div>
+      <div id="avatarBibloPicker" hidden>
+        <h3 style="margin:.9rem 0 .4rem">Usar um Biblo desbloqueado</h3>
+        <p class="muted small">Só aparecem os Biblos que você já desbloqueou. Ler capítulos dos
+          clássicos em domínio público desbloqueia os demais, um a um.</p>
+        <div id="avatarBibloGrid"><p class="muted small">Carregando seus Biblos…</p></div>
+        <div class="actions">
+          <button type="button" class="btn small" id="avatarBibloSaveBtn" disabled>${icon('check','icon icon-sm')} Usar este Biblo</button>
+          <button type="button" class="btn small secondary" id="avatarBibloCancelBtn">Cancelar</button>
+        </div>
+      </div>
+    </section>`;
+}
+async function refreshAfterAvatarChange(msg) {
+  rememberAccount(me); nav(); toast(msg);
+  await render();
+  document.getElementById('avatarCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function bindSettingsAvatarCard() {
+  const card = document.getElementById('avatarCard');
+  if (!card || card.dataset.bound) return;
+  card.dataset.bound = '1';
+  const cropBox = document.getElementById('avatarCrop');
+  const stage = document.getElementById('avatarCropStage');
+  const cropImg = document.getElementById('avatarCropImg');
+  const zoom = document.getElementById('avatarZoom');
+  let source = null; // canvas já orientado e reduzido (máx. 1600px)
+  let S = 0, baseScale = 1, scale = 1, offX = 0, offY = 0, drag = null;
+
+  const clampOffsets = () => {
+    const w = source.width * scale, h = source.height * scale;
+    offX = Math.min(0, Math.max(S - w, offX));
+    offY = Math.min(0, Math.max(S - h, offY));
+  };
+  const paintCrop = () => {
+    clampOffsets();
+    cropImg.style.width = (source.width * scale) + 'px';
+    cropImg.style.height = (source.height * scale) + 'px';
+    cropImg.style.transform = `translate(${offX}px, ${offY}px)`;
+  };
+  const openCrop = canvas => {
+    source = canvas;
+    cropBox.hidden = false;
+    document.getElementById('avatarBibloPicker').hidden = true;
+    cropImg.src = canvas.toDataURL('image/jpeg', .92);
+    requestAnimationFrame(() => {
+      S = stage.clientWidth || 300;
+      baseScale = S / Math.min(source.width, source.height);
+      scale = baseScale; zoom.value = '1';
+      offX = (S - source.width * scale) / 2;
+      offY = (S - source.height * scale) / 2;
+      paintCrop();
+      cropBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+  async function decodeToCanvas(file) {
+    let bmp = null;
+    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch { try { bmp = await createImageBitmap(file); } catch {} }
+    let w, h, draw;
+    if (bmp) { w = bmp.width; h = bmp.height; draw = ctx => ctx.drawImage(bmp, 0, 0); }
+    else {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
+        w = img.naturalWidth; h = img.naturalHeight; draw = ctx => ctx.drawImage(img, 0, 0);
+      } finally { setTimeout(() => URL.revokeObjectURL(url), 4000); }
+    }
+    if (!w || !h) throw new Error('dimensões inválidas');
+    const maxDim = 1600, k = Math.min(1, maxDim / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * k));
+    canvas.height = Math.max(1, Math.round(h * k));
+    const ctx = canvas.getContext('2d');
+    ctx.scale(k, k); draw(ctx);
+    if (bmp && bmp.close) bmp.close();
+    return canvas;
+  }
+  async function onFileChosen(file) {
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024)
+      return toast('Essa foto é grande demais. Escolha uma imagem de até 25 MB.');
+    try { openCrop(await decodeToCanvas(file)); }
+    catch { toast('Não consegui abrir essa imagem neste aparelho. Tente uma foto JPEG ou PNG da galeria.'); }
+  }
+  for (const id of ['avatarGalleryInput', 'avatarCameraInput']) {
+    const input = document.getElementById(id);
+    input.onchange = () => { onFileChosen(input.files && input.files[0]); input.value = ''; };
+  }
+  zoom.oninput = () => {
+    if (!source) return;
+    const cx = (S / 2 - offX) / scale, cy = (S / 2 - offY) / scale;
+    scale = baseScale * Number(zoom.value || 1);
+    offX = S / 2 - cx * scale; offY = S / 2 - cy * scale;
+    paintCrop();
+  };
+  stage.addEventListener('pointerdown', e => {
+    if (!source) return;
+    drag = { x: e.clientX, y: e.clientY, offX, offY };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!drag) return;
+    offX = drag.offX + (e.clientX - drag.x);
+    offY = drag.offY + (e.clientY - drag.y);
+    paintCrop();
+  });
+  const endDrag = () => { drag = null; };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  document.getElementById('avatarCropCancelBtn').onclick = () => { cropBox.hidden = true; source = null; };
+  document.getElementById('avatarSaveBtn').onclick = async () => {
+    if (!source) return;
+    const btn = document.getElementById('avatarSaveBtn');
+    btn.disabled = true;
+    try {
+      const out = document.createElement('canvas');
+      out.width = 512; out.height = 512;
+      const ctx = out.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 512, 512);
+      ctx.drawImage(source, -offX / scale, -offY / scale, S / scale, S / scale, 0, 0, 512, 512);
+      const toBlob = (type, q) => new Promise(r => out.toBlob(r, type, q));
+      let blob = await toBlob('image/webp', .85);
+      if (!blob || blob.type !== 'image/webp') blob = await toBlob('image/jpeg', .87);
+      if (blob && blob.size > 500 * 1024) blob = await toBlob('image/jpeg', .68);
+      if (!blob) throw new Error('compressão falhou');
+      const dataUrl = await new Promise((resolve, reject) => {
+        const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject;
+        r.readAsDataURL(blob); });
+      const { user } = await api('/me/avatar/upload', { method: 'POST', body: { image: dataUrl } });
+      me = user;
+      await refreshAfterAvatarChange('Foto de perfil salva!');
+    } catch (err) { toast(err.message || 'Não foi possível salvar a foto. Tente de novo.'); }
+    finally { btn.disabled = false; }
+  };
+  const removeBtn = document.getElementById('avatarRemoveBtn');
+  if (removeBtn) removeBtn.onclick = async () => {
+    if (!confirm('Remover sua foto de perfil? Você volta a aparecer com suas iniciais.')) return;
+    try {
+      const { user } = await api('/me/avatar', { method: 'DELETE' });
+      me = user;
+      await refreshAfterAvatarChange('Foto removida. Você voltou às iniciais.');
+    } catch (err) { toast(err.message); }
+  };
+  /* Usar um Biblo: só os desbloqueados da conta (o servidor confere de novo) */
+  const picker = document.getElementById('avatarBibloPicker');
+  const grid = document.getElementById('avatarBibloGrid');
+  const bibloSaveBtn = document.getElementById('avatarBibloSaveBtn');
+  let selectedBiblo = me.avatar_kind === 'biblo' ? me.avatar_biblo_key : '';
+  document.getElementById('avatarBibloCancelBtn').onclick = () => { picker.hidden = true; };
+  document.getElementById('avatarBibloBtn').onclick = async () => {
+    cropBox.hidden = true;
+    picker.hidden = false;
+    picker.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    try {
+      const { mine, missions } = await api('/companions');
+      const unlocked = (mine || []).filter(c => !c.is_legacy);
+      grid.innerHTML = `<div class="avatar-biblo-grid">${unlocked.map(c => `
+        <button type="button" class="avatar-biblo-option${c.catalog_key === selectedBiblo ? ' selected' : ''}"
+          data-biblo-key="${esc(c.catalog_key)}" aria-pressed="${c.catalog_key === selectedBiblo}">
+          ${avatarHtml(bibloAvatarPerson(c), 76)}
+          <strong>${esc(c.name || c.species)}</strong>
+          <span class="badge biblo-rarity-${rarityClassOf(c.rarity)}">${esc(c.rarity)}</span>
+        </button>`).join('')}</div>
+        ${missions && missions.next ? `<p class="muted small">${icon('lock','icon icon-sm')}
+          Leia mais ${missions.next.remaining} ${missions.next.remaining === 1 ? 'capítulo' : 'capítulos'}
+          de um clássico em domínio público para desbloquear ${esc(missions.next.name)}.</p>` : ''}`;
+      bibloSaveBtn.disabled = !selectedBiblo;
+      grid.querySelectorAll('[data-biblo-key]').forEach(btn => btn.onclick = () => {
+        selectedBiblo = btn.dataset.bibloKey;
+        grid.querySelectorAll('[data-biblo-key]').forEach(b => {
+          b.classList.toggle('selected', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn)); });
+        bibloSaveBtn.disabled = false;
+      });
+    } catch (err) { grid.innerHTML = `<p class="muted small">${esc(err.message)}</p>`; }
+  };
+  bibloSaveBtn.onclick = async () => {
+    if (!selectedBiblo) return;
+    bibloSaveBtn.disabled = true;
+    try {
+      const { user } = await api('/me/avatar/biblo',
+        { method: 'POST', body: { catalog_key: selectedBiblo } });
+      me = user;
+      await refreshAfterAvatarChange('Biblo definido como sua foto de perfil!');
+    } catch (err) { toast(err.message); bibloSaveBtn.disabled = false; }
+  };
+}
+
+async function viewSettings(params) {
   if (!me) return viewAuth();
   if (me.offline) {
     const segOff = (group, options, current) => `<div class="seg" role="group">${options.map(([v, ic, t]) =>
@@ -2879,6 +3144,7 @@ async function viewSettings() {
     <button type="button" class="switch" role="switch" aria-checked="${!!on}" data-switch="${key}" aria-label="${title}"></button></div>`;
   app.innerHTML = `<h1 class="page-title">${icon('gear','icon title-ic')} Configurações</h1>
   <div class="settings-grid">
+    ${settingsAvatarCardHtml()}
     <section class="card settings-card"><h2>${icon('palette','icon icon-sm')} Aparência</h2>
       <p class="muted small">Vale na hora e fica salvo neste aparelho e na sua conta.</p>
       <label style="margin-top:.8rem">Tema</label>
@@ -3012,6 +3278,10 @@ async function viewSettings() {
     if (blocked.length) document.getElementById('blocksBox').innerHTML = '<h3>Usuários bloqueados</h3>' +
       blocked.map(b => `<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join(''); } catch {}
   bindSettingsAppCard();
+  bindSettingsAvatarCard();
+  if (params && params.get('foto') === '1')
+    setTimeout(() => document.getElementById('avatarCard')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   document.getElementById('backupBtn').onclick = async () => {
     const data = await api('/backup');
     const a = document.createElement('a');
@@ -3079,10 +3349,12 @@ async function viewAdmin() {
           <td>@${esc(r.reporter)}</td><td>${esc(r.status)}</td>
           <td>${r.status === 'aberta' ? `<button class="btn small" data-resolve="${r.id}">Resolver</button>` : ''}</td></tr>`).join('')}
         </table></div>` : `<div class="empty">Nenhuma denúncia. ${icon('party','icon icon-sm')}</div>`}
-      <h2 class="section">${icon('users','icon icon-sm')} Usuários recentes</h2><div class="card"><table>
-        <tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Admin</th><th>Cadastro</th></tr>
-        ${d.users.map(u => `<tr><td>${esc(u.name)}</td><td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
-          <td>${u.is_admin ? 'sim' : 'não'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td></tr>`).join('')}</table></div>`;
+      <h2 class="section">${icon('users','icon icon-sm')} Usuários recentes</h2><div class="card"><div class="table-scroll"><table>
+        <tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Admin</th><th>Cadastro</th><th>Foto de perfil</th></tr>
+        ${d.users.map(u => `<tr><td><span class="admin-user-cell">${avatarHtml(u, 38)}<span>${esc(u.name)}${u.avatar_kind === 'biblo' ? `<span class="muted small"><br>Biblo ${esc(u.avatar_biblo_name)}</span>` : ''}</span></span></td>
+          <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
+          <td>${u.is_admin ? 'sim' : 'não'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
+          <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
     try{const full=await api('/admin/full');
       app.innerHTML+=`<h2 class="section">${icon('shield','icon icon-sm')} Filas de moderação</h2>
       <div class="grid">${Object.entries(full.counts).map(([k,v])=>`<div class="card"><h3>${esc(k.replace(/_/g,' '))}</h3>
@@ -3118,6 +3390,10 @@ async function viewAdmin() {
     }catch(e){}
     app.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
       await api('/admin/reports/' + b.dataset.resolve, { method: 'PUT', body: { status: 'resolvida' } }); render(); });
+    app.querySelectorAll('[data-admin-remove-avatar]').forEach(b => b.onclick = async () => {
+      if (!confirm(`Remover a foto de perfil de @${b.dataset.username}? A pessoa volta às iniciais e é avisada.`)) return;
+      try { await api(`/admin/users/${b.dataset.adminRemoveAvatar}/avatar`, { method: 'DELETE' });
+        toast('Foto de perfil removida.'); render(); } catch (err) { toast(err.message); } });
   } catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 async function viewSearch(q) {
@@ -3125,7 +3401,7 @@ async function viewSearch(q) {
   app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Busca por “${esc(q)}”</h1>
     <h2 class="section">${icon('shelf','icon icon-sm')} Livros</h2>${d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>` : '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Leitores</h2>${d.users.map(u =>
-      `<p><a href="#/perfil/${u.id}">${esc(u.name)}</a> <span class="muted">@${esc(u.username)} · ${esc(u.role)}</span></p>`).join('') || '<p class="muted">Nada encontrado.</p>'}
+      `<div class="reader-row">${avatarHtml(u, 38)}<p><a href="#/perfil/${u.id}">${esc(u.name)}</a> <span class="muted">@${esc(u.username)} · ${esc(u.role)}</span></p></div>`).join('') || '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Clubes</h2>${d.clubs.map(c => `<p><a href="#/clubes">${esc(c.name)}</a></p>`).join('') || '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('message','icon icon-sm')} Publicações</h2>${d.posts.length ? d.posts.map(postCard).join('') : '<p class="muted">Nada encontrado.</p>'}`;
   bindPosts();
@@ -3173,7 +3449,7 @@ function viewAuth() {
       ${switching ? '<p class="muted small">Você saiu da conta anterior. Entre com outra conta ou crie uma nova.</p>' : ''}
       ${recent.length ? `<p class="muted small" style="margin-bottom:.2rem">Contas recentes neste aparelho:</p>
         <div class="account-chips">${recent.map(a =>
-          `<button type="button" class="chip" data-account="${esc(a.username)}"><span class="avatar" style="width:26px;height:26px;font-size:.68rem">${initials(a.name)}</span> @${esc(a.username)}</button>`).join('')}</div>` : ''}
+          `<button type="button" class="chip" data-account="${esc(a.username)}">${avatarHtml(a, 26)} @${esc(a.username)}</button>`).join('')}</div>` : ''}
       <form id="loginForm">
       <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required autocomplete="username"></div>
       <div class="field"><label>Senha</label><input name="password" type="password" required autocomplete="current-password"></div>
@@ -3296,12 +3572,16 @@ async function viewMessages(){if(!me)return viewAuth();
  <div class="field"><label>Nome do grupo (opcional)</label><input name="name"></div>
  <button class="btn">Iniciar conversa</button>
  <p class="muted small">Mensagens privadas são apenas para maiores de 18 anos. Você pode bloquear usuários no perfil deles.</p></form></div>
- ${conversations.length?conversations.map(c=>`<div class="card" style="margin-bottom:.7rem">
-  <strong>${c.kind==='grupo'?icon('users','icon icon-sm')+' '+(esc(c.name)||'Grupo'):icon('message','icon icon-sm')+' '+esc(c.members.filter(m=>m.id!==me.id).map(m=>m.name).join(', ')||'Conversa')}</strong>
-  <span class="muted small">${c.members.map(m=>'@'+esc(m.username)).join(' ')}</span>
+ ${conversations.length?conversations.map(c=>{const others=c.members.filter(m=>m.id!==me.id);
+  return `<div class="card" style="margin-bottom:.7rem">
+  <div class="post-head">${c.kind==='grupo'
+    ? `<span class="avatar-stack">${others.slice(0,3).map(m=>avatarHtml(m,34)).join('') || avatarHtml(me,34)}</span>`
+    : avatarHtml(others[0]||me,40)}
+  <div><strong>${c.kind==='grupo'?icon('users','icon icon-sm')+' '+(esc(c.name)||'Grupo'):esc(others.map(m=>m.name).join(', ')||'Conversa')}</strong>
+  <div class="muted small">${c.members.map(m=>'@'+esc(m.username)).join(' ')}</div></div></div>
   ${c.last_text?`<p class="muted">${esc(c.last_text)}</p>`:''}
   <button class="btn small secondary" data-open-conv="${c.id}">Abrir conversa</button>
-  <div id="conv-${c.id}"></div></div>`).join(''):'<div class="empty">Nenhuma conversa ainda.</div>'}`;
+  <div id="conv-${c.id}"></div></div>`;}).join(''):'<div class="empty">Nenhuma conversa ainda.</div>'}`;
  document.getElementById('convForm').onsubmit=async e=>{e.preventDefault();
   const ids=[...e.target.members.selectedOptions].map(o=>+o.value);
   try{await api('/conversations',{method:'POST',body:{member_ids:ids,name:e.target.name.value}});render();}
@@ -3309,8 +3589,8 @@ async function viewMessages(){if(!me)return viewAuth();
  app.querySelectorAll('[data-open-conv]').forEach(btn=>btn.onclick=async()=>{
   const box=document.getElementById('conv-'+btn.dataset.openConv);
   const {messages}=await api(`/conversations/${btn.dataset.openConv}/messages`);
-  box.innerHTML=`<div style="margin-top:.7rem">${messages.map(m=>`<p class="small" style="${m.user_id===me.id?'text-align:right':''}">
-   <strong>${esc(m.name)}</strong>: ${linkify(m.text)} <span class="muted">${esc((m.created_at||'').slice(5,16))}</span></p>`).join('')||'<p class="muted small">Sem mensagens ainda.</p>'}</div>
+  box.innerHTML=`<div style="margin-top:.7rem">${messages.map(m=>`<div class="msg-row${m.user_id===me.id?' mine':''}">${avatarHtml(m,28)}
+   <p class="small"><strong>${esc(m.name)}</strong> <span class="muted">${esc((m.created_at||'').slice(5,16))}</span><br>${linkify(m.text)}</p></div>`).join('')||'<p class="muted small">Sem mensagens ainda.</p>'}</div>
    <form data-msg-form="${btn.dataset.openConv}" class="row"><input name="text" placeholder="Escreva uma mensagem…" required>
    <button class="btn small" style="flex:none">Enviar</button></form>`;
   const f=box.querySelector('form');f.onsubmit=async ev=>{ev.preventDefault();
@@ -3335,7 +3615,7 @@ async function viewRooms(){const [{rooms},{books}]=await Promise.all([api('/room
  app.querySelectorAll('[data-room-talk]').forEach(btn=>btn.onclick=async()=>{
   const box=document.getElementById('room-'+btn.dataset.roomTalk);
   const {posts}=await api(`/rooms/${btn.dataset.roomTalk}/posts`);
-  box.innerHTML=posts.map(p=>`<p class="small"><strong>${esc(p.name)}</strong>${p.page?' <span class="badge">pág. '+p.page+'</span>':''}: ${linkify(p.text)}</p>`).join('')
+  box.innerHTML=posts.map(p=>`<div class="comment-row">${avatarHtml(p,30)}<p class="small"><strong>${esc(p.name)}</strong>${p.page?' <span class="badge">pág. '+p.page+'</span>':''}<br>${linkify(p.text)}</p></div>`).join('')
    +(me?`<form data-room-form="${btn.dataset.roomTalk}" class="row" style="margin-top:.5rem">
      <input name="text" placeholder="Mensagem (sem spoilers além da sua página!)" required>
      <input name="page" type="number" placeholder="Página" style="flex:none;width:90px">
@@ -3349,7 +3629,7 @@ async function viewRooms(){const [{rooms},{books}]=await Promise.all([api('/room
 async function viewMatch(){if(!me)return viewAuth();const {matches}=await api('/match');
  app.innerHTML=`<h1>${icon('match','icon icon-sm')} Match Literário</h1>${subnav()}
  <p class="muted">Leitores com gostos parecidos com os seus, pela biblioteca e gêneros em comum.</p>
- ${matches.length?`<div class="grid">${matches.map(u=>`<div class="card"><div class="avatar">${initials(u.name)}</div>
+ ${matches.length?`<div class="grid">${matches.map(u=>`<div class="card">${avatarHtml(u)}
   <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
   <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div>
   <p><span class="badge gold">${icon('match','icon icon-sm')} ${u.score} pontos de afinidade</span></p>
@@ -4777,7 +5057,7 @@ async function render() {
     else if (seg[0] === 'radar') await viewRadar();
     else if (seg[0] === 'universo') await viewUniverso();
     else if (seg[0] === 'perfil') await viewProfile(seg[1]);
-    else if (seg[0] === 'configuracoes') await viewSettings();
+    else if (seg[0] === 'configuracoes') await viewSettings(params);
     else if (seg[0] === 'escritorio') await viewWorkspace();
     else if (seg[0] === 'notificacoes') await viewNotifications();
     else if (seg[0] === 'admin') await viewAdmin();
