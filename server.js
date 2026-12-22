@@ -282,7 +282,7 @@ function companionView(c) {
   if (!c) return c;
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
-    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=64` : '' };
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=65` : '' };
 }
 
 /* ---------- missões de leitura dos Biblos (v61) ----------
@@ -1128,11 +1128,30 @@ async function migrateChatAndPush() {
   console.log(`Chat v64: ${dupIds.length} mensagem(ns) duplicada(s) antiga(s) removida(s) (cópia em messages_dup_backup_v64).`);
 }
 
+/* Moderação (v65): feed só do admin; o resto do conteúdo público
+   criado por usuário entra pendente até o admin aprovar. Conteúdo
+   antigo ganha 'aprovado' pelo padrão da coluna (não volta à fila). */
+async function migrateModeration() {
+  for (const t of ['books','comments','clubs','club_posts','rooms','room_posts','polls',
+                   'map_pins','releases','opportunities','extra_materials','editions',
+                   'purchase_links','shelves']) {
+    try { await dbRun(`ALTER TABLE ${t} ADD COLUMN mod_status TEXT DEFAULT 'aprovado'`); } catch {}
+  }
+  try { await dbRun("ALTER TABLE diary ADD COLUMN review_status TEXT DEFAULT 'aprovado'"); } catch {}
+  try { await dbRun('ALTER TABLE releases ADD COLUMN created_by INTEGER'); } catch {}
+  await dbExec(`CREATE TABLE IF NOT EXISTS message_reactions(
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY(message_id,user_id))`);
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
   await dbExec(SCHEMA_2);
   await migrateChatAndPush();
+  await migrateModeration();
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
 for(const [e,n] of [['\u{1F989}','owl'],['\u{1F98A}','fox'],['\u{1F431}','cat'],['\u{1F419}','octopus'],['\u{1F525}','flame'],['\u{1F409}','dragon'],['\u{1F436}','dog'],['\u{1F98B}','butterfly']])
   (await dbRun('UPDATE companions SET emoji=? WHERE emoji=?', n,e));
@@ -1270,6 +1289,122 @@ async function notify(userId, text, link = '', kind = 'sistema', extra = {}) {
   }).catch(e => console.error('Push:', e.message));
 }
 
+/* ---------- moderação de conteúdo público (v65) ----------
+   Feed: só admin publica (trava na rota de posts). Todo o resto que
+   aparece publicamente para outros usuários entra PENDENTE quando
+   criado por usuário comum: invisível para os outros, autor vê com
+   selo "Aguardando aprovação", admin é notificado (central + aviso
+   na tela + push) e aprova/recusa na fila do painel. Conteúdo do
+   admin entra direto. Chat, biblioteca/diário pessoal, curtidas,
+   seguir e perfil/foto próprios continuam diretos. */
+const MOD_KINDS = {
+  comment:       { table: 'comments',         author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Comentário',            link: '#/comunidade' },
+  club:          { table: 'clubs',            author: 'owner_id',   status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Clube de leitura',      link: '#/clubes' },
+  club_post:     { table: 'club_posts',       author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Mensagem em clube',     link: '#/clubes' },
+  room:          { table: 'rooms',            author: 'owner_id',   status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Sala de leitura',       link: '#/salas' },
+  room_post:     { table: 'room_posts',       author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Mensagem em sala',      link: '#/salas' },
+  poll:          { table: 'polls',            author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Enquete/batalha',       link: '#/premiacoes' },
+  map_pin:       { table: 'map_pins',         author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Pin do mapa literário', link: '#/mapa' },
+  encyclopedia:  { table: 'encyclopedia',     author: 'author_id',  status: 'status',        pending: 'pendente', approved: 'publicado', rejected: 'recusado', label: 'Verbete da enciclopédia', link: '#/enciclopedia' },
+  radar:         { table: 'releases',         author: 'created_by', status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Divulgação no Radar',   link: '#/radar' },
+  highlight:     { table: 'highlights',       author: 'user_id',    status: 'status',        pending: 'pendente', approved: 'ativo',     rejected: 'recusado', label: 'Destaque patrocinado',  link: '#/destaques' },
+  opportunity:   { table: 'opportunities',    author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Oportunidade',          link: '#/oportunidades' },
+  material:      { table: 'extra_materials',  author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Material extra',        link: '#/materiais' },
+  edition:       { table: 'editions',         author: 'created_by', status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Edição de livro',       link: '#/explorar' },
+  purchase_link: { table: 'purchase_links',   author: 'added_by',   status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Link de compra',        link: '#/explorar' },
+  book:          { table: 'books',            author: 'created_by', status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Livro no catálogo',     link: '#/explorar' },
+  review:        { table: 'diary',            author: 'user_id',    status: 'review_status', pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Resenha/avaliação',     link: '#/diario' },
+  gallery:       { table: 'gallery',          author: 'user_id',    status: 'status',        pending: 'pendente', approved: 'aprovada',  rejected: 'recusada', label: 'Ilustração da galeria', link: '#/galeria' },
+  catalog:       { table: 'catalog_requests', author: 'user_id',    status: 'status',        pending: 'pendente', approved: 'aprovada',  rejected: 'recusada', label: 'Solicitação de catálogo', link: '#/enciclopedia' },
+  shelf:         { table: 'shelves',          author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Estante pública',       link: '#/biblioteca' },
+};
+const modStatusFor = (user, kind) => user && user.is_admin ? MOD_KINDS[kind].approved : MOD_KINDS[kind].pending;
+const PENDING_NOTE = 'Enviado para aprovação do administrador. Só você vê por enquanto; você será avisado quando for aprovado.';
+function modTitlePreview(kind, r) {
+  const t = r.title || r.name || r.place || r.store || '';
+  const body = r.text || r.description || r.body || r.review || r.details || r.note || r.synopsis || '';
+  const preview = String(body || t || '').slice(0, 140);
+  return { title: String(t || preview).slice(0, 120), preview };
+}
+async function notifyAdmins(author, label, preview, link, pushTitle) {
+  const admins = await dbAll('SELECT id FROM users WHERE is_admin=1');
+  for (const a of admins) {
+    if (author && a.id === author.id) continue;
+    await notify(a.id,
+      `${author ? author.name : 'Um usuário'} enviou ${label.toLowerCase()} para aprovação${preview ? `: “${String(preview).slice(0, 90)}”` : ''}.`,
+      link, 'moderacao',
+      { actor_id: author?.id || null, push_title: pushTitle || 'Aguardando aprovação',
+        push_body: `${author ? author.name : 'Usuário'} · ${label}${preview ? ': ' + String(preview).slice(0, 80) : ''}` });
+  }
+}
+/* Chamado logo depois de inserir conteúdo de usuário comum: avisa o
+   admin uma única vez (na criação). Admin nunca entra na fila. */
+async function submitForApproval(user, kind, id, preview) {
+  if (!user || user.is_admin) return false;
+  const cfg = MOD_KINDS[kind];
+  await notifyAdmins(user, cfg.label, preview, `#/admin?mod=${kind}:${id}`);
+  return true;
+}
+async function pendingModerationItems(onlyAuthorId = null) {
+  const items = [];
+  for (const [kind, cfg] of Object.entries(MOD_KINDS)) {
+    const rows = await dbAll(`SELECT t.*, u.name AS author_name, u.username AS author_username,
+        ${AVATAR_COLS.replaceAll('ua.', 'ua.')}
+      FROM ${cfg.table} t LEFT JOIN users u ON u.id=t.${cfg.author} ${AVATAR_JOIN}
+      WHERE t.${cfg.status}=? ${onlyAuthorId ? `AND t.${cfg.author}=?` : ''}
+      ORDER BY t.id DESC LIMIT 100`,
+      ...(onlyAuthorId ? [cfg.pending, onlyAuthorId] : [cfg.pending]));
+    for (const r of rows) {
+      const { title, preview } = modTitlePreview(kind, r);
+      items.push({ kind, label: cfg.label, id: r.id, title, preview,
+        author_id: r[cfg.author], author_name: r.author_name, author_username: r.author_username,
+        avatar_kind: r.avatar_kind, avatar_biblo_key: r.avatar_biblo_key,
+        avatar_biblo_name: r.avatar_biblo_name, avatar_biblo_rarity: r.avatar_biblo_rarity,
+        avatar_version: r.avatar_version, image_url: r.image_url || r.cover_url || '',
+        created_at: r.created_at || '', link: cfg.link });
+    }
+  }
+  return items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
+}
+async function decideModeration(kind, id, decision, admin) {
+  const cfg = MOD_KINDS[kind];
+  if (!cfg) return { error: 'Tipo de conteúdo desconhecido.' };
+  const row = await dbGet(`SELECT * FROM ${cfg.table} WHERE id=?`, id);
+  if (!row) return { error: 'Item não encontrado.' };
+  const target = decision === 'aprovado' ? cfg.approved : cfg.rejected;
+  if (row[cfg.status] === target) return { ok: true, already: true };
+  if (row[cfg.status] !== cfg.pending) return { error: 'Este item já foi decidido.' };
+  await dbRun(`UPDATE ${cfg.table} SET ${cfg.status}=? WHERE id=?`, target, id);
+  const { title } = modTitlePreview(kind, row);
+  if (kind === 'catalog' && decision === 'aprovado' && row.kind === 'inclusao'
+      && !(await dbGet('SELECT 1 FROM books WHERE title=?', row.title))) {
+    const info = await dbRun(`INSERT INTO books(title,author,synopsis,isbn,cover_url,created_by,mod_status)
+      VALUES(?,?,?,?,?,?, 'aprovado')`, row.title, 'Autor a confirmar', row.details, row.isbn,
+      row.isbn ? cover(row.isbn) : '', row.user_id);
+    await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',
+      Number(info.lastInsertRowid), admin.id, 'inclusão aprovada', row.title);
+  }
+  const authorId = row[cfg.author];
+  if (authorId && authorId !== admin.id)
+    await notify(authorId, decision === 'aprovado'
+      ? `Seu conteúdo foi aprovado e já está no ar: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}.`
+      : `Seu conteúdo não foi aprovado desta vez: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}. Ele não aparece para os outros leitores.`,
+      cfg.link, 'moderacao', { actor_id: admin.id,
+        push_title: decision === 'aprovado' ? 'Conteúdo aprovado' : 'Conteúdo não aprovado',
+        push_body: `${cfg.label}${title ? ': ' + title : ''}` });
+  if (kind === 'comment' && decision === 'aprovado') {
+    const post = await dbGet('SELECT user_id FROM posts WHERE id=?', row.post_id);
+    if (post && post.user_id !== authorId && post.user_id !== admin.id) {
+      const commenter = await dbGet('SELECT name FROM users WHERE id=?', authorId);
+      await notify(post.user_id, `${commenter?.name || 'Alguém'} comentou na sua publicação.`,
+        '#/comunidade', 'comentarios', { actor_id: authorId });
+    }
+  }
+  return { ok: true, status: target };
+}
+const bookVisible = (b, user) => !!b && (b.mod_status === 'aprovado' || !b.mod_status
+  || (user && (user.is_admin || b.created_by === user.id)));
+
 /* ---------- Web Push (v64) — sem serviço pago ----------
    Protocolo padrão do navegador (RFC 8030/8291/8292) implementado
    com o crypto do Node: VAPID (JWT ES256) + payload cifrado
@@ -1387,7 +1522,7 @@ function readBody(req) {
 const STATUSES = ['quero-ler','lendo','lidos','quero-reler','em-pausa','abandonados'];
 async function bookWithStats(b, userId) {
   if (!b) return null;
-  const agg = (await dbGet('SELECT AVG(rating) avg, COUNT(*) c FROM diary WHERE book_id=? AND rating>0', b.id));
+  const agg = (await dbGet("SELECT AVG(rating) avg, COUNT(*) c FROM diary WHERE book_id=? AND rating>0 AND review_status='aprovado'", b.id));
   const mine = userId ? (await dbGet('SELECT status,favorite FROM library WHERE user_id=? AND book_id=?', userId, b.id)) : null;
   const pd = pdConfig(b);
   return { ...b, avg_rating: agg.avg ? Math.round(agg.avg * 10) / 10 : 0, ratings_count: agg.c,
@@ -1396,7 +1531,7 @@ async function bookWithStats(b, userId) {
 }
 async function postView(p, userId) {
   const likes = (await dbGet('SELECT COUNT(*) c FROM likes WHERE post_id=?', p.id)).c;
-  const comments = (await dbGet('SELECT COUNT(*) c FROM comments WHERE post_id=?', p.id)).c;
+  const comments = (await dbGet("SELECT COUNT(*) c FROM comments WHERE post_id=? AND mod_status='aprovado'", p.id)).c;
   const liked = userId ? !!(await dbGet('SELECT 1 FROM likes WHERE user_id=? AND post_id=?', userId, p.id)) : false;
   const book = p.book_id ? (await dbGet('SELECT id,title,author,cover_url FROM books WHERE id=?', p.book_id)) : null;
   return { ...p, likes, comments_count: comments, liked, book };
@@ -1677,8 +1812,9 @@ async function api(req, res, url) {
   if (route === 'books' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     const genre = url.searchParams.get('genre') || '';
-    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} ${genre ? 'AND genre=?' : ''}
-      ORDER BY title LIMIT 200`, ...(genre ? [q, q, genre] : [q, q])));
+    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
+      AND (mod_status='aprovado' OR created_by=? OR ?=1) ${genre ? 'AND genre=?' : ''}
+      ORDER BY title LIMIT 200`, ...(genre ? [q, q, user?.id || 0, user?.is_admin ? 1 : 0, genre] : [q, q, user?.id || 0, user?.is_admin ? 1 : 0])));
     return send(res, 200, { books: await mapBooks(rows, user?.id) });
   }
   /* Recomendação por tempo + humor: "tenho 10 minutos, quero algo
@@ -1701,7 +1837,7 @@ async function api(req, res, url) {
         (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
       FROM books b JOIN book_chapters bc ON bc.book_id=b.id
       JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0
-      WHERE bc.chars >= 900`);
+      WHERE bc.chars >= 900 AND b.mod_status='aprovado'`);
     /* Diário/biblioteca reais de quem está logado: gênero bem avaliado
        ganha um empurrão; livro já lido sai da frente (sem inventar). */
     const likedGenres = new Set(); const finished = new Set();
@@ -1760,7 +1896,8 @@ async function api(req, res, url) {
     const wholeRows = await dbAll(`SELECT b.*,
         (SELECT COALESCE(SUM(chars),0) FROM book_chapters t WHERE t.book_id=b.id) AS total_chars,
         (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
-      FROM books b JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0`);
+      FROM books b JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0
+      WHERE b.mod_status='aprovado'`);
     for (const r of wholeRows) {
       const cfg = pdConfig(r);
       if (!cfg || wholeSeen.has(r.id)) continue;
@@ -1786,22 +1923,25 @@ async function api(req, res, url) {
     if (!title || !author) return send(res, 400, { error: 'Título e autor são obrigatórios.' });
     const isbn = esc(body.isbn).replace(/[^0-9Xx]/g, '');
     const coverUrl = esc(body.cover_url).trim() || (isbn ? cover(isbn) : '');
-    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, esc(body.synopsis), esc(body.genre), +body.pages || 0,
-      +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id));
-    return send(res, 201, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid))), user.id) });
+    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, esc(body.synopsis), esc(body.genre), +body.pages || 0,
+      +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id,
+      modStatusFor(user, 'book')));
+    const pending = await submitForApproval(user, 'book', Number(info.lastInsertRowid), `${title} — ${author}`);
+    return send(res, 201, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid))), user.id),
+      pending, note: pending ? PENDING_NOTE : '' });
   }
   const folhearMatch = route.match(/^books\/(\d+)\/folhear$/);
   if (folhearMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +folhearMatch[1]));
-    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const editions = (await dbAll('SELECT publisher,year,isbn,format,pages FROM editions WHERE book_id=? ORDER BY id', b.id));
     const quotes = (await dbAll(`SELECT p.text,p.created_at,p.user_id,u.name,u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       WHERE p.book_id=? AND p.kind='quote' ORDER BY p.id DESC LIMIT 12`, b.id));
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d JOIN users u ON u.id=d.user_id ${AVATAR_JOIN}
-      WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 12`, b.id));
-    const otherBooks = (await dbAll('SELECT id,title,year,genre,pages FROM books WHERE author=? AND id<>? ORDER BY year,title LIMIT 12', b.author, b.id));
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d JOIN users u ON u.id=d.user_id ${AVATAR_JOIN}
+      WHERE d.book_id=? AND d.review<>'' AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 12`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
+    const otherBooks = (await dbAll("SELECT id,title,year,genre,pages FROM books WHERE author=? AND id<>? AND mod_status='aprovado' ORDER BY year,title LIMIT 12", b.author, b.id));
     const myDiary = user ? (await dbAll(`SELECT started_at,finished_at,progress_pages,rating,review,notes,emotions,
       favorite_character,favorite_couple,favorite_moment,song,format,created_at FROM diary
       WHERE user_id=? AND book_id=? ORDER BY id DESC`, user.id, b.id))
@@ -1813,7 +1953,7 @@ async function api(req, res, url) {
   const leituraMatch = route.match(/^books\/(\d+)\/leitura(?:\/(\d+))?$/);
   if (leituraMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +leituraMatch[1]));
-    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const cfg = pdConfig(b);
     if (!cfg) return send(res, 404, { error: 'Este livro não está em domínio público, então o texto completo não fica disponível no Biblibooks.', available: false });
@@ -1900,19 +2040,25 @@ async function api(req, res, url) {
   const bookMatch = route.match(/^books\/(\d+)$/);
   if (bookMatch && method === 'GET') {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
-    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.created_at,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d
-      JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>'' ORDER BY d.id DESC LIMIT 50`, b.id));
-    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>?${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d
+      JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>''
+      AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 50`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
+    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
     return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar });
   }
   if (bookMatch && method === 'PUT') { // trocar capa (quem cadastrou ou admin)
     if (needAuth()) return;
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!b || (b.created_by !== user.id && !user.is_admin)) return send(res, 403, { error: 'Sem permissão.' });
-    (await dbRun('UPDATE books SET cover_url=? WHERE id=?', esc(body.cover_url).trim(), b.id));
-    return send(res, 200, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', b.id)), user.id) });
+    const newCover = esc(body.cover_url).trim();
+    const backToPending = !user.is_admin && b.mod_status === 'aprovado' && newCover !== b.cover_url;
+    (await dbRun('UPDATE books SET cover_url=?, mod_status=? WHERE id=?', newCover,
+      backToPending ? 'pendente' : b.mod_status, b.id));
+    if (backToPending) await submitForApproval(user, 'book', b.id, `Nova capa de “${b.title}”`);
+    return send(res, 200, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', b.id)), user.id),
+      pending: backToPending, note: backToPending ? PENDING_NOTE : '' });
   }
 
   /* biblioteca e estantes */
@@ -1928,7 +2074,8 @@ async function api(req, res, url) {
   if (route === 'library' && method === 'POST') {
     if (needAuth()) return;
     const bookId = +body.book_id, status = STATUSES.includes(body.status) ? body.status : 'quero-ler';
-    if (!(await dbGet('SELECT 1 FROM books WHERE id=?', bookId))) return send(res, 404, { error: 'Livro não encontrado.' });
+    if (!bookVisible(await dbGet('SELECT * FROM books WHERE id=?', bookId), user))
+      return send(res, 404, { error: 'Livro não encontrado.' });
     (await dbRun(`INSERT INTO library(user_id,book_id,status,favorite) VALUES(?,?,?,?)
       ON CONFLICT(user_id,book_id) DO UPDATE SET status=excluded.status, favorite=excluded.favorite, updated_at=datetime('now')`, user.id, bookId, status, body.favorite ? 1 : 0));
     return send(res, 200, { ok: true });
@@ -1942,17 +2089,28 @@ async function api(req, res, url) {
   if (route === 'shelves' && method === 'POST') {
     if (needAuth()) return;
     const name = esc(body.name).trim(); if (!name) return send(res, 400, { error: 'Dê um nome à estante.' });
-    const info = (await dbRun('INSERT INTO shelves(user_id,name,description,color,is_public) VALUES(?,?,?,?,?)', user.id, name, esc(body.description), esc(body.color) || '#38bdf8', body.is_public === false ? 0 : 1));
-    return send(res, 201, { id: Number(info.lastInsertRowid) });
+    const isPublic = body.is_public === false ? 0 : 1;
+    const info = (await dbRun('INSERT INTO shelves(user_id,name,description,color,is_public,mod_status) VALUES(?,?,?,?,?,?)', user.id, name, esc(body.description), esc(body.color) || '#38bdf8', isPublic,
+      isPublic ? modStatusFor(user, 'shelf') : 'aprovado'));
+    const pending = isPublic && await submitForApproval(user, 'shelf', Number(info.lastInsertRowid), name);
+    return send(res, 201, { id: Number(info.lastInsertRowid), pending: !!pending, note: pending ? PENDING_NOTE : '' });
   }
   const shelfBook = route.match(/^shelves\/(\d+)\/books$/);
   if (shelfBook && (method === 'POST' || method === 'DELETE')) {
     if (needAuth()) return;
     const shelf = (await dbGet('SELECT * FROM shelves WHERE id=? AND user_id=?', +shelfBook[1], user.id));
     if (!shelf) return send(res, 404, { error: 'Estante não encontrada.' });
-    if (method === 'POST') (await dbRun('INSERT OR IGNORE INTO shelf_books VALUES(?,?)', shelf.id, +body.book_id));
-    else (await dbRun('DELETE FROM shelf_books WHERE shelf_id=? AND book_id=?', shelf.id, +body.book_id));
-    return send(res, 200, { ok: true });
+    if (method === 'POST') {
+      if (!bookVisible(await dbGet('SELECT * FROM books WHERE id=?', +body.book_id), user))
+        return send(res, 404, { error: 'Livro não encontrado.' });
+      (await dbRun('INSERT OR IGNORE INTO shelf_books VALUES(?,?)', shelf.id, +body.book_id));
+    } else (await dbRun('DELETE FROM shelf_books WHERE shelf_id=? AND book_id=?', shelf.id, +body.book_id));
+    let pending = false;
+    if (shelf.is_public && shelf.mod_status === 'aprovado' && !user.is_admin) {
+      await dbRun("UPDATE shelves SET mod_status='pendente' WHERE id=?", shelf.id);
+      pending = await submitForApproval(user, 'shelf', shelf.id, `Estante pública “${shelf.name}” atualizada`);
+    }
+    return send(res, 200, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
   }
   const shelfMatch = route.match(/^shelves\/(\d+)$/);
   if (shelfMatch && method === 'DELETE') {
@@ -1984,18 +2142,24 @@ async function api(req, res, url) {
   if (route === 'diary' && method === 'POST') {
     if (needAuth()) return;
     const bookId = +body.book_id;
-    if (!(await dbGet('SELECT 1 FROM books WHERE id=?', bookId))) return send(res, 404, { error: 'Livro não encontrado.' });
+    const diaryBook = await dbGet('SELECT * FROM books WHERE id=?', bookId);
+    if (!bookVisible(diaryBook, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     const rating = Math.min(5, Math.max(0, Math.round((+body.rating || 0) * 2) / 2));
     const emotions = Array.isArray(body.emotions) ? body.emotions.slice(0, 20).map(e => esc(e).slice(0, 40)) : [];
+    const hasPublicReview = !!(esc(body.review).trim() || rating > 0);
     const info = (await dbRun(`INSERT INTO diary(user_id,book_id,started_at,finished_at,progress_pages,rating,review,notes,
-      emotions,favorite_character,favorite_couple,favorite_moment,song,format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, user.id, bookId, esc(body.started_at), esc(body.finished_at), +body.progress_pages || 0, rating,
+      emotions,favorite_character,favorite_couple,favorite_moment,song,format,review_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, user.id, bookId, esc(body.started_at), esc(body.finished_at), +body.progress_pages || 0, rating,
         esc(body.review), esc(body.notes), JSON.stringify(emotions), esc(body.favorite_character),
-        esc(body.favorite_couple), esc(body.favorite_moment), esc(body.song), esc(body.format) || 'físico'));
+        esc(body.favorite_couple), esc(body.favorite_moment), esc(body.song), esc(body.format) || 'físico',
+        hasPublicReview ? modStatusFor(user, 'review') : 'aprovado'));
+    const pending = hasPublicReview && await submitForApproval(user, 'review', Number(info.lastInsertRowid),
+      `${diaryBook.title}${rating ? ` · ${rating} estrela(s)` : ''}${esc(body.review).trim() ? ': ' + esc(body.review).trim().slice(0, 90) : ''}`);
     if (body.finished_at) (await dbRun(`INSERT INTO library(user_id,book_id,status) VALUES(?,?,'lidos')
       ON CONFLICT(user_id,book_id) DO UPDATE SET status='lidos'`, user.id, bookId));
     else if (+body.progress_pages > 0) (await dbRun(`INSERT INTO library(user_id,book_id,status) VALUES(?,?,'lendo')
       ON CONFLICT(user_id,book_id) DO UPDATE SET status='lendo'`, user.id, bookId));
-    return send(res, 201, { id: Number(info.lastInsertRowid) });
+    return send(res, 201, { id: Number(info.lastInsertRowid), pending: !!pending,
+      note: pending ? 'Diário salvo. Sua resenha/avaliação pública aguarda aprovação do administrador.' : '' });
   }
   const diaryMatch = route.match(/^diary\/(\d+)$/);
   if (diaryMatch && method === 'DELETE') {
@@ -2006,12 +2170,13 @@ async function api(req, res, url) {
 
   /* comunidade: publicações, curtidas, comentários, seguir */
   if (route === 'posts' && method === 'GET') {
-    const rows = (await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const rows = (await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 100`));
     return send(res, 200, { posts: await mapPosts(rows, user?.id) });
   }
   if (route === 'posts' && method === 'POST') {
     if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'No feed, só a equipe do Biblibooks publica. Você pode curtir, comentar (com aprovação) e publicar nas outras áreas, que passam pela aprovação do administrador.' });
     const text = esc(body.text).trim(); if (!text) return send(res, 400, { error: 'Escreva algo para publicar.' });
     const kind = ['post','resenha','quote','ilustracao'].includes(body.kind) ? body.kind : 'post';
     const info = (await dbRun('INSERT INTO posts(user_id,kind,text,book_id,repost_of) VALUES(?,?,?,?,?)', user.id, kind, text, +body.book_id || null, +body.repost_of || null));
@@ -2031,7 +2196,8 @@ async function api(req, res, url) {
   const commentMatch = route.match(/^posts\/(\d+)\/comments$/);
   if (commentMatch && method === 'GET') {
     const rows = (await dbAll(`SELECT c.*, u.name, u.username, ${AVATAR_COLS} FROM comments c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN}
-      WHERE c.post_id=? ORDER BY c.id`, +commentMatch[1]));
+      WHERE c.post_id=? AND (c.mod_status='aprovado' OR c.user_id=? OR ?=1) ORDER BY c.id`,
+      +commentMatch[1], user?.id || 0, user?.is_admin ? 1 : 0));
     return send(res, 200, { comments: rows });
   }
   if (commentMatch && method === 'POST') {
@@ -2039,9 +2205,13 @@ async function api(req, res, url) {
     const post = (await dbGet('SELECT * FROM posts WHERE id=?', +commentMatch[1]));
     const text = esc(body.text).trim();
     if (!post || !text) return send(res, 400, { error: 'Comentário inválido.' });
-    (await dbRun('INSERT INTO comments(post_id,user_id,text) VALUES(?,?,?)', post.id, user.id, text));
-    if (post.user_id !== user.id) await notify(post.user_id, `${user.name} comentou na sua publicação.`, '#/comunidade', 'comentarios');
-    return send(res, 201, { ok: true });
+    const info = (await dbRun('INSERT INTO comments(post_id,user_id,text,mod_status) VALUES(?,?,?,?)',
+      post.id, user.id, text, modStatusFor(user, 'comment')));
+    const pending = await submitForApproval(user, 'comment', Number(info.lastInsertRowid), text);
+    if (!pending && post.user_id !== user.id)
+      await notify(post.user_id, `${user.name} comentou na sua publicação.`, '#/comunidade', 'comentarios',
+        { actor_id: user.id });
+    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
   }
   const postMatch = route.match(/^posts\/(\d+)$/);
   if (postMatch && method === 'DELETE') {
@@ -2051,7 +2221,7 @@ async function api(req, res, url) {
   }
   if (route === 'users' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '')}%`;
-    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
+    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
     return send(res, 200, { users: await Promise.all(rows.map(async u => ({ ...u,
       following: user ? !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)) : false }))) });
   }
@@ -2068,43 +2238,67 @@ async function api(req, res, url) {
   }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
-    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
+    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(u).private_profile;
-    const canSee = !isPrivate || (user && (user.id === u.id ||
-      !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id))));
-    delete u.prefs; u.private_profile = isPrivate;
+    const following = user ? !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)) : false;
+    const blocked = user && user.id !== u.id ? await blockedPair(user.id, u.id) : false;
+    const iBlocked = user ? !!(await dbGet('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id, u.id)) : false;
+    const canSee = !blocked && (!isPrivate || (user && (user.id === u.id || user.is_admin || following)));
+    delete u.prefs; u.private_profile = isPrivate; u.following = following;
+    u.blocked = blocked; u.i_blocked = iBlocked;
     const stats = {
       read: (await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'", u.id)).c,
       reading: (await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lendo'", u.id)).c,
       followers: (await dbGet('SELECT COUNT(*) c FROM follows WHERE followed_id=?', u.id)).c,
       following: (await dbGet('SELECT COUNT(*) c FROM follows WHERE follower_id=?', u.id)).c,
+      posts: (await dbGet('SELECT COUNT(*) c FROM posts WHERE user_id=?', u.id)).c,
+      reviews: (await dbGet("SELECT COUNT(*) c FROM diary WHERE user_id=? AND review<>'' AND review_status='aprovado'", u.id)).c,
+      clubs: (await dbGet('SELECT COUNT(*) c FROM club_members WHERE user_id=?', u.id)).c,
     };
-    const posts = canSee ? await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const posts = canSee ? await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id)), user?.id) : [];
-    return send(res, 200, { profile: u, stats, posts, achievements: await achievements(u.id) });
+    const companion = canSee ? await dbGet(`SELECT c.name,c.species,c.catalog_key,c.rarity,uc.nickname,uc.level
+      FROM user_companions uc JOIN companions c ON c.id=uc.companion_id
+      WHERE uc.user_id=? AND uc.is_active=1`, u.id) : null;
+    const shelves = canSee ? await Promise.all((await dbAll(
+      `SELECT * FROM shelves WHERE user_id=? AND is_public=1
+       AND (mod_status='aprovado' OR user_id=? OR ?=1) ORDER BY id`, u.id, user?.id || 0, user?.is_admin ? 1 : 0))
+      .map(async sh => ({ ...sh, books: await mapBooks((await dbAll(
+        `SELECT b.* FROM shelf_books sb JOIN books b ON b.id=sb.book_id
+         WHERE sb.shelf_id=? AND b.mod_status='aprovado'`, sh.id)), user?.id) }))) : [];
+    const reviews = canSee ? (await dbAll(`SELECT d.rating,d.review,d.created_at,b.id AS book_id,b.title,b.cover_url
+      FROM diary d JOIN books b ON b.id=d.book_id
+      WHERE d.user_id=? AND d.review<>'' AND d.review_status='aprovado' ORDER BY d.id DESC LIMIT 20`, u.id)) : [];
+    return send(res, 200, { profile: u, stats, posts, companion, shelves, reviews,
+      achievements: await achievements(u.id) });
   }
 
   /* clubes de leitura */
   if (route === 'clubs' && method === 'GET') {
-    const rows = (await dbAll(`SELECT c.*, u.name AS owner_name, b.title AS book_title, b.cover_url AS book_cover,
+    const rows = (await dbAll(`SELECT c.*, u.name AS owner_name, u.username AS owner_username, ${AVATAR_COLS},
+      b.title AS book_title, b.cover_url AS book_cover,
       (SELECT COUNT(*) FROM club_members m WHERE m.club_id=c.id) AS members FROM clubs c
-      JOIN users u ON u.id=c.owner_id LEFT JOIN books b ON b.id=c.current_book_id ORDER BY c.is_official DESC, c.id DESC`));
+      JOIN users u ON u.id=c.owner_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=c.current_book_id
+      WHERE c.mod_status='aprovado' OR c.owner_id=? OR ?=1
+      ORDER BY c.is_official DESC, c.id DESC`, user?.id || 0, user?.is_admin ? 1 : 0));
     return send(res, 200, { clubs: await Promise.all(rows.map(async c => ({ ...c,
       joined: user ? !!(await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', c.id, user.id)) : false }))) });
   }
   if (route === 'clubs' && method === 'POST') {
     if (needAuth()) return;
     const name = esc(body.name).trim(); if (!name) return send(res, 400, { error: 'Dê um nome ao clube.' });
-    const info = (await dbRun('INSERT INTO clubs(name,description,owner_id,current_book_id,schedule) VALUES(?,?,?,?,?)', name, esc(body.description), user.id, +body.current_book_id || null, esc(body.schedule)));
+    const info = (await dbRun('INSERT INTO clubs(name,description,owner_id,current_book_id,schedule,mod_status) VALUES(?,?,?,?,?,?)', name, esc(body.description), user.id, +body.current_book_id || null, esc(body.schedule), modStatusFor(user, 'club')));
     (await dbRun('INSERT INTO club_members VALUES(?,?)', Number(info.lastInsertRowid), user.id));
-    return send(res, 201, { id: Number(info.lastInsertRowid) });
+    const pending = await submitForApproval(user, 'club', Number(info.lastInsertRowid), name);
+    return send(res, 201, { id: Number(info.lastInsertRowid), pending, note: pending ? PENDING_NOTE : '' });
   }
   const clubJoin = route.match(/^clubs\/(\d+)\/join$/);
   if (clubJoin && method === 'POST') {
     if (needAuth()) return;
     const club = (await dbGet('SELECT * FROM clubs WHERE id=?', +clubJoin[1]));
-    if (!club) return send(res, 404, { error: 'Clube não encontrado.' });
+    if (!club || (club.mod_status !== 'aprovado' && club.owner_id !== user.id && !user.is_admin))
+      return send(res, 404, { error: 'Clube não encontrado.' });
     const has = (await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', club.id, user.id));
     if (has) (await dbRun('DELETE FROM club_members WHERE club_id=? AND user_id=?', club.id, user.id));
     else (await dbRun('INSERT INTO club_members VALUES(?,?)', club.id, user.id));
@@ -2112,8 +2306,12 @@ async function api(req, res, url) {
   }
   const clubPosts = route.match(/^clubs\/(\d+)\/posts$/);
   if (clubPosts && method === 'GET') {
+    const club = await dbGet('SELECT * FROM clubs WHERE id=?', +clubPosts[1]);
+    if (!club || (club.mod_status !== 'aprovado' && club.owner_id !== user?.id && !user?.is_admin))
+      return send(res, 404, { error: 'Clube não encontrado.' });
     const rows = (await dbAll(`SELECT cp.*, u.name, u.username, ${AVATAR_COLS} FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
-      WHERE cp.club_id=? ORDER BY cp.id DESC LIMIT 100`, +clubPosts[1]));
+      WHERE cp.club_id=? AND (cp.mod_status='aprovado' OR cp.user_id=? OR ?=1) ORDER BY cp.id DESC LIMIT 100`,
+      +clubPosts[1], user?.id || 0, user?.is_admin ? 1 : 0));
     return send(res, 200, { posts: rows });
   }
   if (clubPosts && method === 'POST') {
@@ -2121,29 +2319,37 @@ async function api(req, res, url) {
     if (!(await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', +clubPosts[1], user.id)))
       return send(res, 403, { error: 'Entre no clube para participar da conversa.' });
     const text = esc(body.text).trim(); if (!text) return send(res, 400, { error: 'Escreva uma mensagem.' });
-    (await dbRun('INSERT INTO club_posts(club_id,user_id,text) VALUES(?,?,?)', +clubPosts[1], user.id, text));
-    return send(res, 201, { ok: true });
+    const info = (await dbRun('INSERT INTO club_posts(club_id,user_id,text,mod_status) VALUES(?,?,?,?)',
+      +clubPosts[1], user.id, text, modStatusFor(user, 'club_post')));
+    const pending = await submitForApproval(user, 'club_post', Number(info.lastInsertRowid), text);
+    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
   }
 
   /* radar, busca geral, notificações, salvos, denúncias */
   if (route === 'radar' && method === 'GET') {
-    return send(res, 200, { releases: (await dbAll('SELECT * FROM releases ORDER BY id DESC')) });
+    return send(res, 200, { releases: (await dbAll(`SELECT r.*, u.name AS creator_name, u.username AS creator_username, ${AVATAR_COLS}
+      FROM releases r LEFT JOIN users u ON u.id=r.created_by ${AVATAR_JOIN}
+      WHERE r.mod_status='aprovado' OR r.created_by=? OR ?=1 ORDER BY r.id DESC`,
+      user?.id || 0, user?.is_admin ? 1 : 0)) });
   }
   if (route === 'radar' && method === 'POST') {
     if (needAuth()) return;
     if (!['autor','editora','influenciador'].includes(user.role) && !user.is_admin)
       return send(res, 403, { error: 'Apenas autores, editoras e influenciadores divulgam no Radar.' });
     const title = esc(body.title).trim(); if (!title) return send(res, 400, { error: 'Informe o título.' });
-    (await dbRun('INSERT INTO releases(title,author,release_date,kind,description,link) VALUES(?,?,?,?,?,?)', title, esc(body.author), esc(body.release_date), esc(body.kind) || 'lançamento', esc(body.description), esc(body.link)));
-    return send(res, 201, { ok: true });
+    const info = (await dbRun('INSERT INTO releases(title,author,release_date,kind,description,link,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?)', title, esc(body.author), esc(body.release_date), esc(body.kind) || 'lançamento', esc(body.description), esc(body.link), user.id, modStatusFor(user, 'radar')));
+    const pending = await submitForApproval(user, 'radar', Number(info.lastInsertRowid), title);
+    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
   }
   if (route === 'search' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     return send(res, 200, {
-      books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} LIMIT 20`, q, q)), user?.id),
-      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
-      clubs: (await dbAll('SELECT * FROM clubs WHERE name LIKE ? OR description LIKE ? LIMIT 20', q, q)),
-      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
+        AND (mod_status='aprovado' OR created_by=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)), user?.id),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
+      clubs: (await dbAll(`SELECT * FROM clubs WHERE (name LIKE ? OR description LIKE ?)
+        AND (mod_status='aprovado' OR owner_id=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)),
+      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.text LIKE ? ORDER BY p.id DESC LIMIT 20`, q)), user?.id),
     });
   }
@@ -2165,7 +2371,8 @@ async function api(req, res, url) {
     const chatUnread = (await dbGet(`SELECT COUNT(*) c FROM messages ms
       JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
       WHERE ms.user_id<>? AND ms.id>COALESCE(m.last_read_id,0)`, user.id, user.id)).c;
-    return send(res, 200, { notifications: rows, unread, chat_unread: chatUnread });
+    const modPending = user.is_admin ? (await pendingModerationItems()).length : 0;
+    return send(res, 200, { notifications: rows, unread, chat_unread: chatUnread, mod_pending: modPending });
   }
   if (route === 'notifications/read' && method === 'POST') {
     if (needAuth()) return;
@@ -2223,6 +2430,7 @@ async function api(req, res, url) {
   if (route === 'reports' && method === 'POST') {
     if (needAuth()) return;
     (await dbRun('INSERT INTO reports(reporter_id,target_kind,target_id,reason) VALUES(?,?,?,?)', user.id, esc(body.target_kind), +body.target_id, esc(body.reason)));
+    await notifyAdmins(user, 'Denúncia', `${esc(body.target_kind)}: ${esc(body.reason)}`, '#/admin', 'Nova denúncia');
     return send(res, 201, { ok: true });
   }
 
@@ -2279,6 +2487,26 @@ async function api(req, res, url) {
     });
   }
 
+  /* fila de aprovação (v65) + itens pendentes do próprio usuário */
+  if (route === 'admin/moderation' && method === 'GET') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const items = await pendingModerationItems();
+    return send(res, 200, { items, pending: items.length });
+  }
+  if (route === 'admin/moderation' && method === 'POST') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const decision = body.decision === 'aprovado' ? 'aprovado' : 'recusado';
+    const r = await decideModeration(esc(body.kind), +body.id, decision, user);
+    if (r.error) return send(res, 400, { error: r.error });
+    return send(res, 200, { ok: true, already: !!r.already, pending: (await pendingModerationItems()).length });
+  }
+  if (route === 'me/pending' && method === 'GET') {
+    if (needAuth()) return;
+    return send(res, 200, { items: await pendingModerationItems(user.id) });
+  }
+
   /* painel administrativo */
   if (route === 'admin' && method === 'GET') {
     if (needAuth()) return;
@@ -2286,7 +2514,8 @@ async function api(req, res, url) {
     const c = async t => (await dbGet(`SELECT COUNT(*) c FROM ${t}`)).c;
     return send(res, 200, {
       counts: { users: await c('users'), books: await c('books'), posts: await c('posts'), clubs: await c('clubs'), reports_open:
-        (await dbGet("SELECT COUNT(*) c FROM reports WHERE status='aberta'")).c },
+        (await dbGet("SELECT COUNT(*) c FROM reports WHERE status='aberta'")).c,
+        moderation_pending: (await pendingModerationItems()).length },
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
       users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
@@ -2303,9 +2532,9 @@ async function api(req, res, url) {
 
   /* início: destaque, continuar lendo, recomendações, atividades */
   if (route === 'home' && method === 'GET') {
-    const featured = (await dbGet(`SELECT * FROM books WHERE 1=1${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`));
+    const featured = (await dbGet(`SELECT * FROM books WHERE mod_status='aprovado'${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`));
     const trending = await mapBooks((await dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
-      WHERE 1=1${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
+      WHERE b.mod_status='aprovado'${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
     /* Continuar lendo: livros marcados como "lendo" OU com posição de
        leitura salva no texto em domínio público, o mais recente primeiro,
        já com capítulo/página/% para a tela inicial retomar em um toque. */
@@ -2319,7 +2548,7 @@ async function api(req, res, url) {
       LEFT JOIN reading_positions rp ON rp.book_id=b.id AND rp.user_id=?
       WHERE l.status='lendo' OR rp.book_id IS NOT NULL
       ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)), user.id) : [];
-    const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 10`)), user?.id);
     const unread = user ? (await dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c : 0;
     return send(res, 200, { featured: await bookWithStats(featured, user?.id), trending, continuing, activity, unread });
@@ -2340,6 +2569,7 @@ async function api(req, res, url) {
   if(route==='me/activity'&&method==='GET'){if(needAuth())return;return send(res,200,{activity:(await dbAll('SELECT * FROM activity_log WHERE user_id=? ORDER BY id DESC LIMIT 100', user.id))});}
   if(route==='me/verify'&&method==='POST'){if(needAuth())return;
     (await dbRun('INSERT INTO verification_requests(user_id,kind,details) VALUES(?,?,?)', user.id,esc(body.kind)||'identidade',esc(body.details)));
+    await notifyAdmins(user,'Solicitação de verificação',esc(body.kind)||'identidade','#/admin','Verificação pendente');
     return send(res,201,{ok:true,note:'Solicitação registrada. A verificação de identidade é feita pela equipe (estrutura interna; sem integração externa automática).'});}
 
   // chats privados e em grupo
@@ -2370,7 +2600,15 @@ async function api(req, res, url) {
     if(ageOf(user)<18)return send(res,403,{error:'Mensagens privadas são apenas para maiores de 18 anos (proteção de menores).'});
     if(ids.length===1){const ex=(await dbGet(`SELECT c.id FROM conversations c JOIN conv_members a ON a.conv_id=c.id AND a.user_id=?
       JOIN conv_members b ON b.conv_id=c.id AND b.user_id=? WHERE c.kind='privada'`, user.id,ids[0]));
-      if(ex)return send(res,200,{id:ex.id});}
+      if(ex)return send(res,200,{id:ex.id,existing:true});}
+    /* Nova conversa (privada ou grupo) só com quem a pessoa segue.
+       Conversa que já existe continua, mesmo se deixar de seguir. */
+    for(const i of ids){
+      if(!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id,i))){
+        const t=await dbGet('SELECT name,username FROM users WHERE id=?', i);
+        return send(res,403,{error:`Você só pode iniciar conversa com quem você segue. Siga ${t?'@'+t.username:'essa pessoa'} para conversar.`,code:'follow_to_chat',user_id:i});
+      }
+    }
     const info=(await dbRun('INSERT INTO conversations(kind,name,created_by) VALUES(?,?,?)', ids.length>1?'grupo':'privada',esc(body.name),user.id));
     const cid=Number(info.lastInsertRowid);
     for(const i of [user.id,...ids])(await dbRun('INSERT OR IGNORE INTO conv_members(conv_id,user_id) VALUES(?,?)', cid,i));
@@ -2386,12 +2624,32 @@ async function api(req, res, url) {
     return send(res,200,{ok:true,last_read_id:last});}))return;
   if(await R(/^conversations\/(\d+)\/messages$/,async m=>{if(needAuth())return;const cid=+m[1];
     if(!(await dbGet('SELECT 1 FROM conv_members WHERE conv_id=? AND user_id=?', cid,user.id)))return send(res,403,{error:'Você não participa desta conversa.'});
-    const msgView=async id=>(await dbGet(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.id=?`, id));
+    const reactionsFor=async ids=>{
+      if(!ids.length)return new Map();
+      const rows=await dbAll(`SELECT r.message_id,r.emoji,r.user_id,u.name FROM message_reactions r
+        JOIN users u ON u.id=r.user_id WHERE r.message_id IN (${ids.map(()=>'?').join(',')}) ORDER BY r.created_at`, ...ids);
+      const map=new Map();
+      for(const r of rows){
+        if(!map.has(r.message_id))map.set(r.message_id,{list:[],mine:''});
+        const entry=map.get(r.message_id);
+        let g=entry.list.find(x=>x.emoji===r.emoji);
+        if(!g){g={emoji:r.emoji,count:0,users:[]};entry.list.push(g);}
+        g.count++;g.users.push({id:r.user_id,name:r.name});
+        if(r.user_id===user.id)entry.mine=r.emoji;
+      }
+      return map;
+    };
+    const withReactions=async msgs=>{
+      const map=await reactionsFor(msgs.map(m=>m.id));
+      return msgs.map(m=>({...m,reactions:map.get(m.id)?.list||[],my_reaction:map.get(m.id)?.mine||''}));
+    };
+    const msgView=async id=>{const m=(await dbGet(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.id=?`, id));
+      return m?(await withReactions([m]))[0]:m;};
     if(method==='GET'){const afterId=+url.searchParams.get('after_id')||0;
       const messages=afterId
         ? (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id>? ORDER BY ms.id LIMIT 300`, cid,afterId))
         : (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id IN (SELECT id FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 300) ORDER BY ms.id`, cid,cid));
-      return send(res,200,{messages});}
+      return send(res,200,{messages:await withReactions(messages)});}
     if(method==='POST'){const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
       if(ageOf(user)<18)return send(res,403,{error:'Mensagens privadas são apenas para maiores de 18 anos (proteção de menores).'});
       for(const mem of (await dbAll('SELECT user_id FROM conv_members WHERE conv_id=? AND user_id<>?', cid,user.id)))
@@ -2418,32 +2676,80 @@ async function api(req, res, url) {
       return send(res,201,{ok:true,message:await msgView(mid)});}
     send(res,405,{error:'Método não permitido.'});}))return;
 
+  if(await R(/^conversations\/(\d+)\/messages\/(\d+)\/react$/,async m=>{if(needAuth())return;
+    const cid=+m[1],mid=+m[2];
+    if(!(await dbGet('SELECT 1 FROM conv_members WHERE conv_id=? AND user_id=?', cid,user.id)))
+      return send(res,403,{error:'Você não participa desta conversa.'});
+    const msg=await dbGet('SELECT * FROM messages WHERE id=? AND conv_id=?', mid,cid);
+    if(!msg)return send(res,404,{error:'Mensagem não encontrada.'});
+    const ALLOWED=['❤️','😂','😮','😢','😡','👍','👏','🔥','📚','🦊'];
+    const emoji=String(body.emoji||'');
+    if(!ALLOWED.includes(emoji))return send(res,400,{error:'Reação inválida.'});
+    const existing=await dbGet('SELECT emoji FROM message_reactions WHERE message_id=? AND user_id=?', mid,user.id);
+    let action;
+    if(existing&&existing.emoji===emoji){
+      await dbRun('DELETE FROM message_reactions WHERE message_id=? AND user_id=?', mid,user.id);action='removed';
+    }else{
+      await dbRun(`INSERT INTO message_reactions(message_id,user_id,emoji) VALUES(?,?,?)
+        ON CONFLICT(message_id,user_id) DO UPDATE SET emoji=excluded.emoji,created_at=datetime('now')`,
+        mid,user.id,emoji);action=existing?'changed':'added';
+      /* aviso discreto ao autor, sem spam: se já há aviso de reação
+         não lido desta conversa, não empilha outro */
+      if(msg.user_id!==user.id){
+        const unreadReact=await dbGet(`SELECT 1 FROM notifications WHERE user_id=? AND kind='reacoes'
+          AND conv_id=? AND is_read=0`, msg.user_id,cid);
+        if(!unreadReact)await notify(msg.user_id,`${user.name} reagiu ${emoji} à sua mensagem.`,
+          '#/mensagens/'+cid,'reacoes',{actor_id:user.id,conv_id:cid,
+            push_title:user.name,push_body:`Reagiu ${emoji} à sua mensagem`});
+      }
+    }
+    const rows=await dbAll(`SELECT r.emoji,r.user_id,u.name FROM message_reactions r
+      JOIN users u ON u.id=r.user_id WHERE r.message_id=? ORDER BY r.created_at`, mid);
+    const list=[];let mine='';
+    for(const r of rows){let g=list.find(x=>x.emoji===r.emoji);
+      if(!g){g={emoji:r.emoji,count:0,users:[]};list.push(g);}
+      g.count++;g.users.push({id:r.user_id,name:r.name});
+      if(r.user_id===user.id)mine=r.emoji;}
+    send(res,200,{ok:true,action,reactions:list,my_reaction:mine});}))return;
+
   // salas de leitura
-  if(route==='rooms'&&method==='GET'){const rows=(await dbAll(`SELECT r.*,u.name owner_name,b.title book_title,
-    (SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id) members FROM rooms r JOIN users u ON u.id=r.owner_id
-    LEFT JOIN books b ON b.id=r.book_id ORDER BY r.id DESC`));
+  if(route==='rooms'&&method==='GET'){const rows=(await dbAll(`SELECT r.*,u.name owner_name,u.username owner_username, ${AVATAR_COLS},b.title book_title,
+    (SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id) members FROM rooms r JOIN users u ON u.id=r.owner_id ${AVATAR_JOIN}
+    LEFT JOIN books b ON b.id=r.book_id
+    WHERE r.mod_status='aprovado' OR r.owner_id=? OR ?=1 ORDER BY r.id DESC`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{rooms:await Promise.all(rows.map(async r=>({...r,joined:user?!!(await dbGet('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?', r.id,user.id)):false})))});}
   if(route==='rooms'&&method==='POST'){if(needAuth())return;const name=esc(body.name).trim();if(!name)return send(res,400,{error:'Dê um nome à sala.'});
-    const info=(await dbRun('INSERT INTO rooms(name,description,book_id,owner_id,goal) VALUES(?,?,?,?,?)', name,esc(body.description),+body.book_id||null,user.id,esc(body.goal)));
-    (await dbRun('INSERT INTO room_members VALUES(?,?)', Number(info.lastInsertRowid),user.id));return send(res,201,{id:Number(info.lastInsertRowid)});}
+    const info=(await dbRun('INSERT INTO rooms(name,description,book_id,owner_id,goal,mod_status) VALUES(?,?,?,?,?,?)', name,esc(body.description),+body.book_id||null,user.id,esc(body.goal),modStatusFor(user,'room')));
+    (await dbRun('INSERT INTO room_members VALUES(?,?)', Number(info.lastInsertRowid),user.id));
+    const pending=await submitForApproval(user,'room',Number(info.lastInsertRowid),name);
+    return send(res,201,{id:Number(info.lastInsertRowid),pending,note:pending?PENDING_NOTE:''});}
   if(await R(/^rooms\/(\d+)\/join$/,async m=>{if(needAuth())return;const id=+m[1];
+    const room=await dbGet('SELECT * FROM rooms WHERE id=?', id);
+    if(!room||(room.mod_status!=='aprovado'&&room.owner_id!==user.id&&!user.is_admin))
+      return send(res,404,{error:'Sala não encontrada.'});
     const has=(await dbGet('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?', id,user.id));
     if(has)(await dbRun('DELETE FROM room_members WHERE room_id=? AND user_id=?', id,user.id));
     else (await dbRun('INSERT INTO room_members VALUES(?,?)', id,user.id));
     send(res,200,{joined:!has});}))return;
   if(await R(/^rooms\/(\d+)\/posts$/,async m=>{const id=+m[1];
-    if(method==='GET')return send(res,200,{posts:(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM room_posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} WHERE p.room_id=? ORDER BY p.id DESC LIMIT 100`, id))});
+    if(method==='GET'){const room=await dbGet('SELECT * FROM rooms WHERE id=?', id);
+      if(!room||(room.mod_status!=='aprovado'&&room.owner_id!==user?.id&&!user?.is_admin))
+        return send(res,404,{error:'Sala não encontrada.'});
+      return send(res,200,{posts:(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM room_posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+        WHERE p.room_id=? AND (p.mod_status='aprovado' OR p.user_id=? OR ?=1) ORDER BY p.id DESC LIMIT 100`,
+        id,user?.id||0,user?.is_admin?1:0))});}
     if(needAuth())return;
     if(!(await dbGet('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?', id,user.id)))return send(res,403,{error:'Entre na sala para participar.'});
     const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
-    (await dbRun('INSERT INTO room_posts(room_id,user_id,text,page) VALUES(?,?,?,?)', id,user.id,text,+body.page||0));
-    send(res,201,{ok:true});}))return;
+    const info=(await dbRun('INSERT INTO room_posts(room_id,user_id,text,page,mod_status) VALUES(?,?,?,?,?)', id,user.id,text,+body.page||0,modStatusFor(user,'room_post')));
+    const pending=await submitForApproval(user,'room_post',Number(info.lastInsertRowid),text);
+    send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}))return;
 
   // match literário
   if(route==='match'&&method==='GET'){if(needAuth())return;
     const mine=(await dbAll('SELECT book_id,status FROM library WHERE user_id=?', user.id));
     const myBooks=new Set(mine.map(x=>x.book_id));
-    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
+    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
     const scored=(await Promise.all(others.map(async u=>{const theirs=(await dbAll('SELECT book_id FROM library WHERE user_id=?', u.id)).map(x=>x.book_id);
       const common=theirs.filter(b=>myBooks.has(b));
       const genres=(await dbAll(`SELECT b.genre,COUNT(*) c FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? GROUP BY b.genre`, u.id));
@@ -2458,7 +2764,8 @@ async function api(req, res, url) {
     return send(res,200,{matches:scored.slice(0,30)});}
 
   // premiações, enquetes e batalhas
-  if(route==='polls'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM polls p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} ORDER BY p.id DESC LIMIT 50`));
+  if(route==='polls'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM polls p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    WHERE p.mod_status='aprovado' OR p.user_id=? OR ?=1 ORDER BY p.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{polls:await Promise.all(rows.map(async p=>({...p,options:(await dbAll(`SELECT o.*,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) votes,
       b.cover_url,b.title book_title FROM poll_options o LEFT JOIN books b ON b.id=o.book_id WHERE o.poll_id=?`, p.id)),
       my_vote:user?(await dbGet('SELECT option_id FROM poll_votes WHERE poll_id=? AND user_id=?', p.id,user.id))?.option_id||null:null})))});}
@@ -2466,11 +2773,14 @@ async function api(req, res, url) {
     const options=(body.options||[]).map(o=>({label:esc(o.label||o).trim(),book_id:+o.book_id||null})).filter(o=>o.label);
     if(!title||options.length<2)return send(res,400,{error:'Informe o título e ao menos 2 opções.'});
     const kind=['enquete','premiacao','batalha'].includes(body.kind)?body.kind:'enquete';
-    const info=(await dbRun('INSERT INTO polls(user_id,title,kind,ends_at) VALUES(?,?,?,?)', user.id,title,kind,esc(body.ends_at)));
+    const info=(await dbRun('INSERT INTO polls(user_id,title,kind,ends_at,mod_status) VALUES(?,?,?,?,?)', user.id,title,kind,esc(body.ends_at),modStatusFor(user,'poll')));
     const pid=Number(info.lastInsertRowid);
     for(const o of options)(await dbRun('INSERT INTO poll_options(poll_id,label,book_id) VALUES(?,?,?)', pid,o.label,o.book_id));
-    return send(res,201,{id:pid});}
+    const pending=await submitForApproval(user,'poll',pid,title);
+    return send(res,201,{id:pid,pending,note:pending?PENDING_NOTE:''});}
   if(await R(/^polls\/(\d+)\/vote$/,async m=>{if(needAuth())return;
+    const poll=await dbGet('SELECT * FROM polls WHERE id=?', +m[1]);
+    if(!poll||poll.mod_status!=='aprovado')return send(res,404,{error:'Enquete não encontrada.'});
     const opt=(await dbGet('SELECT * FROM poll_options WHERE id=? AND poll_id=?', +body.option_id,+m[1]));
     if(!opt)return send(res,400,{error:'Opção inválida.'});
     (await dbRun('INSERT INTO poll_votes VALUES(?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET option_id=excluded.option_id', +m[1],user.id,opt.id));
@@ -2543,11 +2853,15 @@ async function api(req, res, url) {
     const favs=(await dbAll(`SELECT b.* FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? AND l.favorite=1`, user.id));
     return send(res,200,{exhibits:finished.map(d=>({...d,emotions:JSON.parse(d.emotions||'[]')})),favorites:await mapBooks(favs,user.id)});}
   if(route==='map-pins'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM map_pins p
-    JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=p.book_id WHERE p.is_public=1 OR p.user_id=? ORDER BY p.id DESC LIMIT 100`, user?.id||0));
+    JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=p.book_id
+    WHERE (p.is_public=1 AND p.mod_status='aprovado') OR p.user_id=? OR ?=1 ORDER BY p.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{pins:rows});}
   if(route==='map-pins'&&method==='POST'){if(needAuth())return;const place=esc(body.place).trim();if(!place)return send(res,400,{error:'Informe o lugar.'});
-    (await dbRun('INSERT INTO map_pins(user_id,place,city,country,note,book_id,is_public) VALUES(?,?,?,?,?,?,?)', user.id,place,esc(body.city),esc(body.country)||'Brasil',esc(body.note),+body.book_id||null,body.is_public===false?0:1));
-    return send(res,201,{ok:true});}
+    const isPublic=body.is_public===false?0:1;
+    const info=(await dbRun('INSERT INTO map_pins(user_id,place,city,country,note,book_id,is_public,mod_status) VALUES(?,?,?,?,?,?,?,?)', user.id,place,esc(body.city),esc(body.country)||'Brasil',esc(body.note),+body.book_id||null,isPublic,
+      isPublic?modStatusFor(user,'map_pin'):'aprovado'));
+    const pending=isPublic&&await submitForApproval(user,'map_pin',Number(info.lastInsertRowid),place);
+    return send(res,201,{ok:true,pending:!!pending,note:pending?PENDING_NOTE:''});}
   if(await R(/^map-pins\/(\d+)$/,async m=>{if(needAuth())return;(await dbRun('DELETE FROM map_pins WHERE id=? AND user_id=?', +m[1],user.id));send(res,200,{ok:true});}))return;
   if(route==='passport'&&method==='GET'){if(needAuth())return;
     const stamps=(await dbAll(`SELECT b.genre,COUNT(*) c FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? AND l.status='lidos' GROUP BY b.genre`, user.id));
@@ -2557,25 +2871,28 @@ async function api(req, res, url) {
 
   // enciclopédia e catálogo colaborativo
   if(route==='encyclopedia'&&method==='GET'){const q=`%${esc(url.searchParams.get('q')||'')}%`;
-    return send(res,200,{entries:(await dbAll("SELECT e.*,u.name author_name FROM encyclopedia e LEFT JOIN users u ON u.id=e.author_id WHERE e.status='publicado' AND (e.title LIKE ? OR e.body LIKE ?) ORDER BY e.title LIMIT 100", q,q))});}
+    return send(res,200,{entries:(await dbAll(`SELECT e.*,u.name author_name,u.username author_username, ${AVATAR_COLS}
+      FROM encyclopedia e LEFT JOIN users u ON u.id=e.author_id ${AVATAR_JOIN}
+      WHERE (e.status='publicado' OR e.author_id=? OR ?=1) AND (e.title LIKE ? OR e.body LIKE ?)
+      ORDER BY e.title LIMIT 100`, user?.id||0,user?.is_admin?1:0,q,q))});}
   if(route==='encyclopedia'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título do verbete.'});
-    const info=(await dbRun('INSERT INTO encyclopedia(title,kind,body,author_id) VALUES(?,?,?,?)', title,esc(body.kind)||'verbete',esc(body.body),user.id));
-    return send(res,201,{id:Number(info.lastInsertRowid)});}
+    const info=(await dbRun('INSERT INTO encyclopedia(title,kind,body,author_id,status) VALUES(?,?,?,?,?)', title,esc(body.kind)||'verbete',esc(body.body),user.id,modStatusFor(user,'encyclopedia')));
+    const pending=await submitForApproval(user,'encyclopedia',Number(info.lastInsertRowid),title);
+    return send(res,201,{id:Number(info.lastInsertRowid),pending,note:pending?PENDING_NOTE:''});}
   if(route==='catalog/requests'&&method==='GET'){if(needAuth())return;
     const rows=user.is_admin?(await dbAll('SELECT r.*,u.username FROM catalog_requests r JOIN users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 100'))
       :(await dbAll('SELECT r.*,u.username FROM catalog_requests r JOIN users u ON u.id=r.user_id WHERE r.user_id=? ORDER BY r.id DESC', user.id));
     return send(res,200,{requests:rows});}
   if(route==='catalog/requests'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
-    (await dbRun('INSERT INTO catalog_requests(user_id,kind,title,details,isbn) VALUES(?,?,?,?,?)', user.id,esc(body.kind)||'inclusao',title,esc(body.details),esc(body.isbn).replace(/[^0-9Xx]/g,'')));
-    return send(res,201,{ok:true});}
+    const info=(await dbRun('INSERT INTO catalog_requests(user_id,kind,title,details,isbn) VALUES(?,?,?,?,?)', user.id,esc(body.kind)||'inclusao',title,esc(body.details),esc(body.isbn).replace(/[^0-9Xx]/g,'')));
+    if(user.is_admin){await decideModeration('catalog',Number(info.lastInsertRowid),'aprovado',user);
+      return send(res,201,{ok:true,pending:false});}
+    const pending=await submitForApproval(user,'catalog',Number(info.lastInsertRowid),title);
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}
   if(await R(/^catalog\/requests\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    const reqRow=(await dbGet('SELECT * FROM catalog_requests WHERE id=?', +m[1]));if(!reqRow)return send(res,404,{error:'Solicitação não encontrada.'});
-    const status=esc(body.status)||'aprovada';(await dbRun('UPDATE catalog_requests SET status=? WHERE id=?', status,reqRow.id));
-    if(status==='aprovada'&&reqRow.kind==='inclusao'&&!(await dbGet('SELECT 1 FROM books WHERE title=?', reqRow.title))){
-      const info=(await dbRun('INSERT INTO books(title,author,synopsis,isbn,cover_url,created_by) VALUES(?,?,?,?,?,?)', reqRow.title,esc(body.author)||'Autor a confirmar',reqRow.details,reqRow.isbn,reqRow.isbn?cover(reqRow.isbn):'',reqRow.user_id));
-      (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', Number(info.lastInsertRowid),user.id,'inclusão aprovada',reqRow.title));}
-    await notify(reqRow.user_id,`Sua solicitação de catálogo "${reqRow.title}" foi ${status}.`,'#/enciclopedia');
-    send(res,200,{ok:true});}))return;
+    const r=await decideModeration('catalog',+m[1],esc(body.status)==='recusada'?'recusado':'aprovado',user);
+    if(r.error)return send(res,400,{error:r.error});
+    send(res,200,{ok:true,already:!!r.already});}))return;
   if(route==='catalog/import-isbn'&&method==='POST'){if(needAuth())return;
     const isbn=esc(body.isbn).replace(/[^0-9Xx]/g,'');if(isbn.length<10)return send(res,400,{error:'ISBN inválido.'});
     let data=null;
@@ -2586,37 +2903,52 @@ async function api(req, res, url) {
     try{if(data.authors?.[0]?.key){const ar=await fetch(`https://openlibrary.org${data.authors[0].key}.json`,{signal:AbortSignal.timeout(8000)});
       if(ar.ok)author=(await ar.json()).name||author;}}catch{}
     const existing=(await dbGet('SELECT * FROM books WHERE isbn=?', isbn));
-    if(existing)return send(res,200,{book:await bookWithStats(existing,user.id),already:true});
-    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by) VALUES(?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,esc(typeof data.description==='string'?data.description:data.description?.value||''),
-        +data.number_of_pages||0,parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||0,isbn,cover(isbn),esc((data.publishers||[])[0]||''),user.id));
+    if(existing&&bookVisible(existing,user))return send(res,200,{book:await bookWithStats(existing,user.id),already:true});
+    if(existing)return send(res,200,{already:true,pending:true,note:'Este livro já foi enviado e aguarda aprovação do administrador.'});
+    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,esc(typeof data.description==='string'?data.description:data.description?.value||''),
+        +data.number_of_pages||0,parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||0,isbn,cover(isbn),esc((data.publishers||[])[0]||''),user.id,modStatusFor(user,'book')));
     const bid=Number(info.lastInsertRowid);
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'importação por ISBN',isbn));
-    return send(res,201,{book:await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', bid)),user.id)});}
+    const pending=await submitForApproval(user,'book',bid,`${esc(data.title)||'Sem título'} — ${author}`);
+    return send(res,201,{book:await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', bid)),user.id),
+      pending,note:pending?PENDING_NOTE:''});}
   if(await R(/^books\/(\d+)\/history$/,async m=>{return send(res,200,{history:(await dbAll(`SELECT h.*,u.username FROM catalog_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.book_id=? ORDER BY h.id DESC`, +m[1]))});}))return;
   if(await R(/^books\/(\d+)\/editions$/,async m=>{const bid=+m[1];
-    if(method==='GET')return send(res,200,{editions:(await dbAll('SELECT * FROM editions WHERE book_id=? ORDER BY year DESC', bid))});
+    if(method==='GET')return send(res,200,{editions:(await dbAll(`SELECT e.*,u.name creator_name,u.username creator_username, ${AVATAR_COLS}
+      FROM editions e LEFT JOIN users u ON u.id=e.created_by ${AVATAR_JOIN}
+      WHERE e.book_id=? AND (e.mod_status='aprovado' OR e.created_by=? OR ?=1) ORDER BY e.year DESC`,
+      bid,user?.id||0,user?.is_admin?1:0))});
     if(needAuth())return;
     const isbn=esc(body.isbn).replace(/[^0-9Xx]/g,'');
-    (await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by) VALUES(?,?,?,?,?,?,?,?)', bid,esc(body.publisher),+body.year||0,isbn,esc(body.format)||'físico',+body.pages||0,esc(body.cover_url)||(isbn?cover(isbn):''),user.id));
+    const info=(await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?,?)', bid,esc(body.publisher),+body.year||0,isbn,esc(body.format)||'físico',+body.pages||0,esc(body.cover_url)||(isbn?cover(isbn):''),user.id,modStatusFor(user,'edition')));
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'nova edição',esc(body.publisher)));
-    send(res,201,{ok:true});}))return;
+    const pending=await submitForApproval(user,'edition',Number(info.lastInsertRowid),esc(body.publisher)||'Nova edição');
+    send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}))return;
 
   // destaques patrocinados e links de compra/afiliados
   if(route==='highlights'&&method==='GET'){return send(res,200,{highlights:(await dbAll(`SELECT h.*,u.name,u.username, ${AVATAR_COLS},b.title book_title,b.cover_url
-    FROM highlights h JOIN users u ON u.id=h.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=h.book_id WHERE h.status='ativo' ORDER BY h.id DESC LIMIT 50`))});}
+    FROM highlights h JOIN users u ON u.id=h.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=h.book_id
+    WHERE h.status='ativo' OR h.user_id=? OR ?=1 ORDER BY h.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='highlights'&&method==='POST'){if(needAuth())return;
     if(!['autor','editora','influenciador'].includes(user.role)&&!user.is_admin)return send(res,403,{error:'Destaques são para autores, editoras e influenciadores.'});
     const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título do destaque.'});
-    (await dbRun('INSERT INTO highlights(user_id,book_id,title,description,link,sponsored) VALUES(?,?,?,?,?,1)', user.id,+body.book_id||null,title,esc(body.description),esc(body.link)));
-    return send(res,201,{ok:true,note:'Destaque identificado como patrocinado. Pagamento de campanhas: estrutura interna, sem cobrança externa.'});}
+    const info=(await dbRun('INSERT INTO highlights(user_id,book_id,title,description,link,sponsored,status) VALUES(?,?,?,?,?,1,?)', user.id,+body.book_id||null,title,esc(body.description),esc(body.link),modStatusFor(user,'highlight')));
+    const pending=await submitForApproval(user,'highlight',Number(info.lastInsertRowid),title);
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:'Destaque identificado como patrocinado. Pagamento de campanhas: estrutura interna, sem cobrança externa.'});}
   if(await R(/^books\/(\d+)\/purchase-links$/,async m=>{const bid=+m[1];
-    if(method==='GET')return send(res,200,{links:(await dbAll('SELECT * FROM purchase_links WHERE book_id=? ORDER BY clicks DESC', bid))});
+    if(method==='GET')return send(res,200,{links:(await dbAll(`SELECT l.*,u.name creator_name,u.username creator_username, ${AVATAR_COLS}
+      FROM purchase_links l LEFT JOIN users u ON u.id=l.added_by ${AVATAR_JOIN}
+      WHERE l.book_id=? AND (l.mod_status='aprovado' OR l.added_by=? OR ?=1) ORDER BY l.clicks DESC`,
+      bid,user?.id||0,user?.is_admin?1:0))});
     if(needAuth())return;const store=esc(body.store).trim(),url2=esc(body.url).trim();
     if(!store||!/^https?:\/\//.test(url2))return send(res,400,{error:'Informe a loja e uma URL válida.'});
-    (await dbRun('INSERT INTO purchase_links(book_id,store,url,price,is_affiliate,added_by) VALUES(?,?,?,?,?,?)', bid,store,url2,esc(body.price),body.is_affiliate?1:0,user.id));
-    send(res,201,{ok:true});}))return;
-  if(await R(/^purchase-links\/(\d+)\/click$/,async m=>{(await dbRun('UPDATE purchase_links SET clicks=clicks+1 WHERE id=?', +m[1]));
-    const l=(await dbGet('SELECT url FROM purchase_links WHERE id=?', +m[1]));send(res,200,{url:l?.url||''});}))return;
+    const info=(await dbRun('INSERT INTO purchase_links(book_id,store,url,price,is_affiliate,added_by,mod_status) VALUES(?,?,?,?,?,?,?)', bid,store,url2,esc(body.price),body.is_affiliate?1:0,user.id,modStatusFor(user,'purchase_link')));
+    const pending=await submitForApproval(user,'purchase_link',Number(info.lastInsertRowid),store);
+    send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}))return;
+  if(await R(/^purchase-links\/(\d+)\/click$/,async m=>{
+    const l=(await dbGet("SELECT url FROM purchase_links WHERE id=? AND mod_status='aprovado'", +m[1]));
+    if(l)await dbRun('UPDATE purchase_links SET clicks=clicks+1 WHERE id=?', +m[1]);
+    send(res,200,{url:l?.url||''});}))return;
 
   // galeria de fãs com moderação
   if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM gallery g
@@ -2624,14 +2956,13 @@ async function api(req, res, url) {
     WHERE g.status='aprovada' OR g.user_id=? OR ?=1 ORDER BY g.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{items:rows});}
   if(route==='gallery'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Dê um título à ilustração.'});
-    (await dbRun('INSERT INTO gallery(user_id,book_id,title,image_url,description,credit) VALUES(?,?,?,?,?,?)', user.id,+body.book_id||null,title,esc(body.image_url),esc(body.description),esc(body.credit)||user.name));
-    return send(res,201,{ok:true,note:'Enviado para análise da equipe de moderação.'});}
+    const info=(await dbRun('INSERT INTO gallery(user_id,book_id,title,image_url,description,credit,status) VALUES(?,?,?,?,?,?,?)', user.id,+body.book_id||null,title,esc(body.image_url),esc(body.description),esc(body.credit)||user.name,modStatusFor(user,'gallery')));
+    const pending=await submitForApproval(user,'gallery',Number(info.lastInsertRowid),title);
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:'Ilustração publicada.'});}
   if(await R(/^gallery\/(\d+)\/moderate$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    const status=body.status==='aprovada'?'aprovada':'recusada';
-    (await dbRun('UPDATE gallery SET status=? WHERE id=?', status,+m[1]));
-    const g=(await dbGet('SELECT * FROM gallery WHERE id=?', +m[1]));
-    if(g)await notify(g.user_id,`Sua ilustração "${g.title}" foi ${status}.`,'#/galeria');
-    send(res,200,{ok:true});}))return;
+    const r=await decideModeration('gallery',+m[1],body.status==='aprovada'?'aprovado':'recusado',user);
+    if(r.error)return send(res,400,{error:r.error});
+    send(res,200,{ok:true,already:!!r.already});}))return;
 
   // estantes colaborativas
   if(await R(/^shelves\/(\d+)\/collaborators$/,async m=>{const sid=+m[1];
@@ -2673,17 +3004,21 @@ async function api(req, res, url) {
     return send(res,200,{posts:await mapPosts(savedPosts,user.id),books:await mapBooks(savedBooks,user.id)});}
 
   // oportunidades, materiais extras, suporte e institucional
-  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll(`SELECT o.*,u.name,u.username, ${AVATAR_COLS} FROM opportunities o JOIN users u ON u.id=o.user_id ${AVATAR_JOIN} ORDER BY o.id DESC LIMIT 50`))});}
+  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll(`SELECT o.*,u.name,u.username, ${AVATAR_COLS} FROM opportunities o JOIN users u ON u.id=o.user_id ${AVATAR_JOIN}
+    WHERE o.mod_status='aprovado' OR o.user_id=? OR ?=1 ORDER BY o.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='opportunities'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
-    (await dbRun('INSERT INTO opportunities(user_id,title,kind,description,link,deadline) VALUES(?,?,?,?,?,?)', user.id,title,esc(body.kind)||'oportunidade',esc(body.description),esc(body.link),esc(body.deadline)));
-    return send(res,201,{ok:true});}
-  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name, ${AVATAR_COLS},b.title book_title FROM extra_materials m
-    JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=m.book_id ORDER BY m.id DESC LIMIT 50`))});}
+    const info=(await dbRun('INSERT INTO opportunities(user_id,title,kind,description,link,deadline,mod_status) VALUES(?,?,?,?,?,?,?)', user.id,title,esc(body.kind)||'oportunidade',esc(body.description),esc(body.link),esc(body.deadline),modStatusFor(user,'opportunity')));
+    const pending=await submitForApproval(user,'opportunity',Number(info.lastInsertRowid),title);
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}
+  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM extra_materials m
+    JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=m.book_id
+    WHERE m.mod_status='aprovado' OR m.user_id=? OR ?=1 ORDER BY m.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='materials'&&method==='POST'){if(needAuth())return;
     if(!['autor','editora','influenciador'].includes(user.role)&&!user.is_admin)return send(res,403,{error:'Materiais extras são de autores/editoras.'});
     const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
-    (await dbRun('INSERT INTO extra_materials(user_id,book_id,title,kind,url,description) VALUES(?,?,?,?,?,?)', user.id,+body.book_id||null,title,esc(body.kind)||'material',esc(body.url),esc(body.description)));
-    return send(res,201,{ok:true});}
+    const info=(await dbRun('INSERT INTO extra_materials(user_id,book_id,title,kind,url,description,mod_status) VALUES(?,?,?,?,?,?,?)', user.id,+body.book_id||null,title,esc(body.kind)||'material',esc(body.url),esc(body.description),modStatusFor(user,'material')));
+    const pending=await submitForApproval(user,'material',Number(info.lastInsertRowid),title);
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}
   if(route==='support'&&method==='GET'){if(needAuth())return;
     const rows=user.is_admin?(await dbAll('SELECT t.*,u.username FROM support_tickets t LEFT JOIN users u ON u.id=t.user_id ORDER BY t.id DESC LIMIT 100'))
       :(await dbAll('SELECT t.*,u.username FROM support_tickets t LEFT JOIN users u ON u.id=t.user_id WHERE t.user_id=? ORDER BY t.id DESC', user.id));
@@ -2691,6 +3026,7 @@ async function api(req, res, url) {
   if(route==='support'&&method==='POST'){const subject=esc(body.subject).trim(),message=esc(body.message).trim();
     if(!subject||!message)return send(res,400,{error:'Informe assunto e mensagem.'});
     (await dbRun('INSERT INTO support_tickets(user_id,subject,message) VALUES(?,?,?)', user?.id||null,subject,message));
+    await notifyAdmins(user,'Chamado de suporte',subject,'#/suporte','Novo chamado de suporte');
     return send(res,201,{ok:true});}
   if(await R(/^support\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     (await dbRun('UPDATE support_tickets SET status=?,reply=? WHERE id=?', esc(body.status)||'respondido',esc(body.reply),+m[1]));
@@ -2711,7 +3047,8 @@ async function api(req, res, url) {
   if(route==='admin/full'&&method==='GET'){if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     const c=async t=>(await dbGet(`SELECT COUNT(*) c FROM ${t}`)).c;
     return send(res,200,{counts:{users:await c('users'),books:await c('books'),posts:await c('posts'),clubs:await c('clubs'),rooms:await c('rooms'),
-      conversations:await c('conversations'),messages:await c('messages'),polls:await c('polls'),gallery_pending:(await dbGet("SELECT COUNT(*) c FROM gallery WHERE status='pendente'")).c,
+      conversations:await c('conversations'),messages:await c('messages'),polls:await c('polls'),moderation_pending:(await pendingModerationItems()).length,
+      gallery_pending:(await dbGet("SELECT COUNT(*) c FROM gallery WHERE status='pendente'")).c,
       catalog_pending:(await dbGet("SELECT COUNT(*) c FROM catalog_requests WHERE status='pendente'")).c,
       support_open:(await dbGet("SELECT COUNT(*) c FROM support_tickets WHERE status='aberto'")).c,
       reports_open:(await dbGet("SELECT COUNT(*) c FROM reports WHERE status='aberta'")).c},
@@ -2836,9 +3173,9 @@ async function shareBook(req, res, param) {
   const base = appBaseUrl(req);
   let book = null;
   const idMatch = param.match(/^(\d+)(?:-.*)?$/);
-  if (idMatch) book = await dbGet('SELECT * FROM books WHERE id=?', +idMatch[1]);
+  if (idMatch) book = await dbGet("SELECT * FROM books WHERE id=? AND mod_status='aprovado'", +idMatch[1]);
   if (!book && param) { // só o slug: procura pelo título (catálogo é pequeno)
-    const rows = await dbAll('SELECT * FROM books ORDER BY id LIMIT 5000');
+    const rows = await dbAll("SELECT * FROM books WHERE mod_status='aprovado' ORDER BY id LIMIT 5000");
     book = rows.find(b => slugify(b.title) === param) || null;
   }
   if (!book) return sharePage(req, res, { status: 404,
@@ -2882,7 +3219,7 @@ async function shareBiblo(req, res, param) {
   // prévia 1200x630 gerada da foto (public/og/<chave>.jpg); sem ela, a foto
   const ogFile = glbFile(path.join('og', c.catalog_key + '.jpg'));
   const image = ogFile ? base + '/og/' + c.catalog_key + '.jpg'
-    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=64';
+    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=65';
   const description = trunc(
     `${name} é um Biblo ${c.rarity} (${c.species}${c.origin ? ' · ' + c.origin : ''}) `
     + `do Catálogo Oficial do Biblibooks. Leia, registre no diário e conquiste o seu em Meu Amigo Literário.`, 220);
@@ -2895,6 +3232,31 @@ async function shareBiblo(req, res, param) {
     heading: name,
     body: `${c.species} · Biblo ${c.rarity} — abrindo em Meu Amigo Literário…` });
 }
+async function shareUser(req, res, param) {
+  const base = appBaseUrl(req);
+  const u = /^[a-z0-9_.-]+$/.test(param)
+    ? await dbGet('SELECT id,name,username,bio,role,prefs FROM users WHERE username=?', param) : null;
+  if (!u) return sharePage(req, res, { status: 404,
+    title: 'Leitor não encontrado | Biblibooks',
+    description: 'Este perfil não está no Biblibooks. Conheça outros leitores no seu universo literário.',
+    image: base + '/og/biblibooks.png', imageAlt: 'Biblibooks — Seu universo literário em um só lugar',
+    url: base + '/usuario/' + encodeURIComponent(param),
+    heading: 'Leitor não encontrado',
+    body: 'Este link não aponta para um perfil do Biblibooks.' });
+  const isPrivate = !!userPrefs(u).private_profile;
+  const description = isPrivate
+    ? `${u.name} (@${u.username}) está no Biblibooks. Perfil privado — siga para ver as publicações e estantes.`
+    : trunc(`${u.name} (@${u.username}) no Biblibooks. ${u.bio || 'Veja o perfil, as estantes e as leituras.'}`, 220);
+  return sharePage(req, res, {
+    title: `${u.name} (@${u.username}) | Biblibooks`,
+    description,
+    image: base + '/og/biblibooks.png',
+    imageAlt: `Perfil de ${u.name} no Biblibooks`,
+    url: base + '/usuario/' + u.username,
+    redirect: '/#/perfil/' + u.id,
+    heading: u.name,
+    body: `@${u.username} — abrindo o perfil no Biblibooks…` });
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
@@ -2902,7 +3264,7 @@ const server = http.createServer(async (req, res) => {
     /* Links compartilháveis com prévia (WhatsApp/redes): /livro/... e
        /biblo/... servem HTML com Open Graph específico e levam quem
        clica para a tela certa do app. */
-    const shareMatch = url.pathname.match(/^\/(livro|biblo)\/([^/]+)\/?$/);
+    const shareMatch = url.pathname.match(/^\/(livro|biblo|usuario)\/([^/]+)\/?$/);
     if (shareMatch) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -2912,7 +3274,9 @@ const server = http.createServer(async (req, res) => {
       try { param = decodeURIComponent(shareMatch[2]).toLowerCase(); } catch { param = ''; }
       return shareMatch[1] === 'livro'
         ? await shareBook(req, res, param)
-        : await shareBiblo(req, res, param);
+        : shareMatch[1] === 'biblo'
+          ? await shareBiblo(req, res, param)
+          : await shareUser(req, res, param);
     }
     /* Imagens de prévia (1200x630): mesmo esquema dos ícones — no
        repositório viajam em base64 (public/og/<nome>.png.b64|.jpg.b64),

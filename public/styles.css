@@ -2324,3 +2324,54 @@ html[data-theme="dark"] .mood-result-actions .btn.secondary{color:var(--sky-300)
   .chat-thread-head .btn{display:none}
   .chat-composer textarea{padding:.6rem .9rem}
 }
+
+
+/* ---------- perfis, moderação, emoji e reações (v65) ---------- */
+.avatar-link{display:inline-flex;flex:none;border-radius:50%;line-height:0}
+.avatar-link:hover{text-decoration:none;box-shadow:var(--ring)}
+.user-link{color:inherit;font-weight:inherit}
+.user-link:hover{color:var(--blue-700);text-decoration:underline;text-underline-offset:3px}
+.pending-badge{vertical-align:middle;white-space:nowrap}
+.feed-note{border-color:var(--border-strong);background:var(--surface-2)}
+.profile-companion{display:flex;align-items:center;gap:.45rem;margin-top:.45rem;flex-wrap:wrap}
+.mod-queue{display:flex;flex-direction:column}
+.mod-item{overflow-wrap:anywhere}
+.mod-item.mod-focus{border-color:var(--sky-400);box-shadow:var(--ring),var(--shadow-sm)}
+.chat-bubble-wrap{display:flex;flex-direction:column;max-width:100%;min-width:0}
+.chat-row.mine .chat-bubble-wrap{align-items:flex-end}
+.chat-bubble{position:relative}
+.chat-bubble.emoji-only .chat-bubble-text{font-size:2.35rem;line-height:1.15}
+.chat-react-btn{position:absolute;top:-.75rem;right:-.55rem;width:1.9rem;height:1.9rem;
+  display:inline-flex;align-items:center;justify-content:center;border-radius:50%;
+  border:1px solid var(--border);background:var(--surface);color:var(--muted);
+  box-shadow:var(--shadow-xs);cursor:pointer;opacity:0;pointer-events:none;transition:opacity .15s}
+.chat-row:hover .chat-react-btn,.chat-row:focus-within .chat-react-btn{opacity:1;pointer-events:auto}
+@media(hover:none){.chat-react-btn{opacity:.72;pointer-events:auto}}
+.chat-reactions{display:flex;gap:.3rem;flex-wrap:wrap;margin:-.45rem .35rem .15rem;z-index:1}
+.chat-reaction{border:1px solid var(--border);background:var(--surface);color:var(--ink);
+  border-radius:var(--r-full);padding:.08rem .45rem;font:inherit;font-size:.9rem;cursor:pointer;
+  box-shadow:var(--shadow-xs)}
+.chat-reaction.mine{border-color:var(--sky-400);background:var(--sky-100)}
+.chat-reaction-bar{position:fixed;z-index:1000;display:flex;gap:.15rem;padding:.35rem;
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-full);
+  box-shadow:var(--shadow-lg)}
+.chat-reaction-bar button{border:0;background:transparent;border-radius:50%;width:2.45rem;height:2.45rem;
+  font-size:1.45rem;cursor:pointer;line-height:1}
+.chat-reaction-bar button:hover,.chat-reaction-bar button:focus-visible{background:var(--sky-100)}
+.chat-emoji-btn{flex:none;width:2.8rem;height:2.8rem;display:inline-flex;align-items:center;justify-content:center;
+  border:1px solid var(--border);border-radius:50%;background:var(--surface);color:var(--blue-700);cursor:pointer}
+.chat-emoji-btn:hover{background:var(--sky-50);border-color:var(--border-strong)}
+.chat-emoji-panel{max-height:250px;overflow:auto;padding:.65rem .8rem;border-top:1px solid var(--border);
+  background:var(--surface-2)}
+.chat-emoji-panel[hidden]{display:none}
+.chat-emoji-cat{font-size:.76rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--muted);margin:.35rem 0 .25rem}
+.chat-emoji-grid{display:flex;flex-wrap:wrap;gap:.12rem}
+.chat-emoji-grid button{border:0;background:transparent;border-radius:10px;width:2.45rem;height:2.45rem;
+  font-size:1.45rem;cursor:pointer;line-height:1}
+.chat-emoji-grid button:hover,.chat-emoji-grid button:focus-visible{background:var(--sky-100)}
+@media(max-width:520px){
+  .chat-bubble.emoji-only .chat-bubble-text{font-size:2.1rem}
+  .chat-reaction-bar button{width:2.3rem;height:2.3rem;font-size:1.35rem}
+  .pending-badge{white-space:normal}
+}
