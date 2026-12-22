@@ -14,6 +14,18 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Aplicativo instalável e leitura offline (PWA)
+
+O Biblibooks pode ser instalado na tela inicial do celular/computador
+(manifest + ícones da logo oficial). O service worker usa rede primeiro
+para o código do site, então uma versão nova chega sozinha — com aviso
+discreto para atualizar — sem prender ninguém numa versão velha. Na tela
+inicial, **Continuar lendo** retoma em um toque, na página salva, no modo
+que a pessoa usa (folheio ou Kindle). Livros em domínio público podem ser
+**baixados para ler offline** (botão na página do livro e nos modos de
+leitura): os capítulos ficam guardados só naquele aparelho (IndexedDB),
+com progresso, tamanho aproximado e opção de remover o download.
+
 ## Tecnologia
 
 - **Node.js** + **Postgres permanente** (Supabase/Neon gratuitos, via `DATABASE_URL`)

@@ -1246,8 +1246,19 @@ async function api(req, res, url) {
     const featured = (await dbGet(`SELECT * FROM books WHERE 1=1${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`));
     const trending = await mapBooks((await dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
       WHERE 1=1${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
-    const continuing = user ? await mapBooks((await dbAll(`SELECT b.*, l.status FROM library l JOIN books b ON b.id=l.book_id
-      WHERE l.user_id=? AND l.status='lendo' LIMIT 10`, user.id)), user.id) : [];
+    /* Continuar lendo: livros marcados como "lendo" OU com posição de
+       leitura salva no texto em domínio público, o mais recente primeiro,
+       já com capítulo/página/% para a tela inicial retomar em um toque. */
+    const continuing = user ? await mapBooks((await dbAll(`SELECT b.*, l.status,
+        rp.chapter_idx AS pos_chapter, rp.page_idx AS pos_page, rp.updated_at AS pos_updated_at,
+        (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id) AS text_total_pages,
+        (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx<rp.chapter_idx) AS text_pages_before,
+        (SELECT title FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx=rp.chapter_idx) AS pos_chapter_title
+      FROM books b
+      LEFT JOIN library l ON l.book_id=b.id AND l.user_id=?
+      LEFT JOIN reading_positions rp ON rp.book_id=b.id AND rp.user_id=?
+      WHERE l.status='lendo' OR rp.book_id IS NOT NULL
+      ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)), user.id) : [];
     const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username FROM posts p JOIN users u ON u.id=p.user_id
       ORDER BY p.id DESC LIMIT 10`)), user?.id);
     const unread = user ? (await dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c : 0;
@@ -1610,7 +1621,8 @@ async function api(req, res, url) {
 /* ---------- servidor estático + API ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg' };
+  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg',
+  '.webmanifest': 'application/manifest+json; charset=utf-8' };
 /* Modelo 3D real da Yumi (otimizado, ~2,1 MB). No repositório ele viaja em
    base64 (public/yumi.glb.b64, arquivo de texto) porque o push pelo GitHub
    aqui só aceita texto; localmente o binário public/yumi.glb tem prioridade.
@@ -1649,6 +1661,17 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'public, max-age=31536000, immutable' });
       return res.end(req.method === 'HEAD' ? undefined : mp3);
     }
+    /* Ícones do PWA (gerados da logo oficial): mesmo esquema dos GLBs —
+       no repositório viajam em base64 (public/icons/<nome>.png.b64),
+       a rota entrega o PNG de verdade. */
+    const iconMatch = url.pathname.match(/^\/icons\/([a-z0-9-]+)\.png$/);
+    if (iconMatch) {
+      const png = glbFile(path.join('icons', iconMatch[1] + '.png'));
+      if (!png) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Ícone não encontrado.'); }
+      res.writeHead(200, { 'Content-Type': MIME['.png'], 'Content-Length': png.length,
+        'Cache-Control': 'public, max-age=86400' });
+      return res.end(req.method === 'HEAD' ? undefined : png);
+    }
     let file = url.pathname === '/' ? '/index.html' : url.pathname;
     const full = path.normalize(path.join(PUBLIC_DIR, file));
     if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
@@ -1660,7 +1683,11 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream',
       // HTML nunca em cache; JS/CSS revalidam sempre, para atualizações
       // aparecerem sem o usuário precisar limpar o cache do navegador.
-      'Cache-Control': ext === '.html' ? 'no-store' : 'no-cache' });
+      // O service worker e o manifest também nunca ficam em cache HTTP:
+      // é isso que garante que uma versão nova seja detectada na hora.
+      'Cache-Control': (ext === '.html' || url.pathname === '/sw.js'
+        || url.pathname === '/manifest.webmanifest') ? 'no-store' : 'no-cache',
+      ...(url.pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}) });
     res.end(fs.readFileSync(full));
   } catch (err) {
     console.error(err);

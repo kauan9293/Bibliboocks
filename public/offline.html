@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#071633">
+<title>Biblibooks — sem conexão</title>
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;
+    padding:1.4rem;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:#e8f0fc;background:radial-gradient(760px 420px at 50% -10%,rgba(56,189,248,.35),transparent 62%),
+    linear-gradient(180deg,#0b2150,#071633 55%,#050f26)}
+  main{max-width:430px;text-align:center}
+  img.logo{width:150px;height:150px;border-radius:34px;box-shadow:0 24px 56px rgba(0,0,0,.45);
+    border:2px solid rgba(125,211,252,.45)}
+  h1{font-family:Georgia,"Times New Roman",serif;font-size:1.7rem;margin:1.2rem 0 .5rem}
+  p{color:#cfe2f7;line-height:1.6;margin:.4rem 0}
+  .actions{display:flex;gap:.7rem;justify-content:center;flex-wrap:wrap;margin-top:1.4rem}
+  a.btn,button.btn{display:inline-flex;align-items:center;gap:.45rem;border:0;cursor:pointer;
+    font:inherit;font-weight:700;text-decoration:none;padding:.72rem 1.25rem;border-radius:999px;
+    background:linear-gradient(120deg,#0284c7,#0ea5e9);color:#fff;box-shadow:0 12px 28px rgba(2,132,199,.4)}
+  a.btn.secondary{background:rgba(186,230,253,.14);color:#bae6fd;box-shadow:inset 0 0 0 1px rgba(125,211,252,.5)}
+  .small{font-size:.88rem;color:#93b4dd;margin-top:1.2rem}
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="/icons/icon-512.png" alt="Logo do Biblibooks: raposinha dormindo sobre um livro, com lua e estrelas">
+  <h1>Você está sem conexão</h1>
+  <p>O Biblibooks não conseguiu falar com a internet agora. Sua biblioteca e sua posição de leitura estão guardadas — nada se perdeu.</p>
+  <p>Se você baixou algum livro para ler offline, ele continua disponível neste aparelho.</p>
+  <div class="actions">
+    <button class="btn" type="button" onclick="location.reload()">Tentar de novo</button>
+    <a class="btn secondary" href="/#/inicio">Abrir meus livros baixados</a>
+  </div>
+  <p class="small">Biblibooks · Seu universo literário em um só lugar</p>
+</main>
+<script>
+  // quando a conexão voltar, recarrega sozinho para a versão viva do site
+  addEventListener('online', () => location.reload());
+</script>
+</body>
+</html>

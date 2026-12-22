@@ -102,6 +102,8 @@ const ICON_PATHS = {
   chevron:'<path d="m6 9.5 6 6 6-6"/>',
   trash:'<path d="M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13h9l1-13"/><path d="M10 10.5v5M14 10.5v5"/>',
   download:'<path d="M12 4v10M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>',
+  share:'<path d="M12 15V4M7.5 8 12 3.5 16.5 8"/><path d="M5 13v7h14v-7"/>',
+  phone:'<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
   'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>',
   paw:'<circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.9"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11c3.2 0 5.8 2.4 5.8 5.1 0 2-1.5 3.4-3.6 3.4-1.4 0-2.9-.5-4.4 0C7.7 20 6.2 18.1 6.2 16.1 6.2 13.4 8.8 11 12 11Z"/>',
   bird:'<path d="M4 15c5 .5 9-1 11-5l4-3-1 4c1.5 1 2.5 2.5 2.5 4.5C20.5 19 17 21 13 21c-3.5 0-6.5-1.5-8-4l-2 1 1.5-3.5C4 14.8 4 14.9 4 15Z"/><circle cx="15.5" cy="9.5" r=".8"/><path d="M8 15c2.5.5 5-.5 6.5-2.5"/>',
@@ -216,14 +218,29 @@ applyPageBg();
 /* contas recentes neste aparelho (só nome/@usuário, nunca senha) */
 const ACCOUNTS_KEY = 'biblibooks-accounts';
 function recentAccounts() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]'); } catch { return []; } }
+const LAST_USER_KEY = 'bb-last-user';
+function saveLastUser(user) {
+  if (!user || user.offline) return;
+  try {
+    localStorage.setItem(LAST_USER_KEY, JSON.stringify({
+      id: user.id, name: user.name, username: user.username, role: user.role,
+      is_admin: user.is_admin, prefs: user.prefs, age: user.age,
+      needs_birthdate: false, offline: true }));
+  } catch {}
+}
+function lastUserSnapshot() {
+  try { return JSON.parse(localStorage.getItem(LAST_USER_KEY) || 'null'); } catch { return null; }
+}
 function rememberAccount(user) {
   if (!user) return;
+  saveLastUser(user);
   const list = [{ name:user.name, username:user.username },
     ...recentAccounts().filter(a => a.username !== user.username)].slice(0, 5);
   try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list)); } catch {}
 }
 async function doLogout(switching = false) {
   try { await api('/auth/logout', { method:'POST' }); } catch {}
+  try { localStorage.removeItem(LAST_USER_KEY); } catch {}
   me = null; closeProfileMenu(); document.getElementById('birthdateGate')?.remove();
   location.hash = switching ? '#/entrar?trocar=1' : '#/inicio';
   render();
@@ -237,12 +254,538 @@ const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" targe
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3200); }
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const method = opts.method || 'GET';
+  // sem internet, livro baixado responde direto do aparelho
+  if (method === 'GET' && !navigator.onLine) {
+    const off = await offlineApi(path).catch(() => null);
+    if (off) return off;
+  }
+  let res;
+  try {
+    res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts,
+      body: opts.body ? JSON.stringify(opts.body) : undefined });
+  } catch (e) {
+    if (method === 'GET') {
+      const off = await offlineApi(path).catch(() => null);
+      if (off) return off;
+    }
+    const err = new Error('Sem conexão com o Biblibooks agora. Confira sua internet e tente de novo.');
+    err.network = true;
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Algo deu errado. Tente de novo.');
+  if (!res.ok) {
+    const err = new Error(data.error || 'Algo deu errado. Tente de novo.');
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
+
+/* ============================================================
+   PWA + leitura offline (assets v57)
+   - Instalável (manifest + convite discreto, dispensável)
+   - Service worker network-first: versão nova chega sozinha,
+     com aviso discreto para atualizar; nunca prende em versão velha
+   - Livros em domínio público baixados pelo usuário ficam no
+     IndexedDB deste aparelho e abrem sem internet nos dois modos
+   - "Continuar lendo" retoma na posição salva (conta + aparelho)
+     no modo que a pessoa usa (folheio ou Kindle)
+   ============================================================ */
+const APP_VERSION = 'v57';
+window.__BB_VERSION = APP_VERSION;
+const READER_MODE_KEY = 'bb-reader-mode';
+function readerModePref() {
+  const fromAccount = myPrefs().readerMode;
+  if (fromAccount === 'kindle' || fromAccount === 'folheio') return fromAccount;
+  try {
+    const local = localStorage.getItem(READER_MODE_KEY);
+    if (local === 'kindle' || local === 'folheio') return local;
+  } catch {}
+  return 'folheio';
+}
+function setReaderMode(mode) {
+  if (mode !== 'kindle' && mode !== 'folheio') return;
+  try { localStorage.setItem(READER_MODE_KEY, mode); } catch {}
+  if (me && !me.offline && myPrefs().readerMode !== mode) {
+    me.prefs = JSON.stringify({ ...myPrefs(), readerMode: mode });
+    api('/me/prefs', { method: 'PUT', body: { readerMode: mode } }).catch(() => {});
+  }
+}
+const readerModeLabel = mode => mode === 'kindle' ? 'modo Kindle' : 'folheio';
+function openReaderInMode(b, mode) {
+  if (mode === 'kindle') openKindleReader(b);
+  else openBookReader(b, { startAtSaved: true });
+}
+
+/* ---------- IndexedDB: livros baixados neste aparelho ---------- */
+let bbIdbPromise = null;
+function bbIdb() {
+  if (!window.indexedDB) return Promise.reject(new Error('Este navegador não guarda livros offline.'));
+  if (!bbIdbPromise) bbIdbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open('biblibooks-offline', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('books'))
+        db.createObjectStore('books', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('chapters')) {
+        const st = db.createObjectStore('chapters', { keyPath: ['bookId', 'idx'] });
+        st.createIndex('bookId', 'bookId');
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => { bbIdbPromise = null; reject(req.error); };
+  });
+  return bbIdbPromise;
+}
+async function idbGet(store, key) {
+  const db = await bbIdb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readonly').objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbGetAll(store) {
+  const db = await bbIdb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readonly').objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbPut(store, value) {
+  const db = await bbIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Não foi possível guardar no aparelho.'));
+  });
+}
+async function idbDelete(store, key) {
+  const db = await bbIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function idbChapterKeys(bookId) {
+  const db = await bbIdb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction('chapters', 'readonly')
+      .objectStore('chapters').index('bookId').getAllKeys(bookId);
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+const offlineBookRecord = id => idbGet('books', +id).catch(() => null);
+async function offlineBooks() {
+  const all = await idbGetAll('books').catch(() => []);
+  return all.filter(b => b && b.complete)
+    .sort((a, b) => String(b.downloadedAt || '').localeCompare(String(a.downloadedAt || '')));
+}
+const fmtMB = bytes => {
+  const mb = (bytes || 0) / 1000000;
+  return mb < 0.1 ? 'menos de 0,1 MB' : '≈ ' + mb.toFixed(1).replace('.', ',') + ' MB';
+};
+const bookRegistry = new Map(); // id -> objeto do livro (para botões offline/continuar)
+function registerBook(b) { if (b && b.id != null) bookRegistry.set(+b.id, b); return b; }
+
+const downloadingBooks = new Map(); // id -> {done,total}
+async function downloadBookOffline(b) {
+  if (downloadingBooks.has(+b.id)) return;
+  registerBook(b);
+  const state = { done: 0, total: 0 };
+  downloadingBooks.set(+b.id, state);
+  refreshOfflineUi(b.id);
+  try {
+    const meta = await api(`/books/${b.id}/leitura`);
+    if (!meta.available || !meta.chapters?.length)
+      throw new Error('O texto completo deste livro não está disponível para baixar.');
+    state.total = meta.chapters.length;
+    const record = {
+      id: +b.id, title: b.title, author: b.author, cover_url: b.cover_url || '',
+      year: b.year || '', pages: b.pages || '', genre: b.genre || '',
+      synopsis: b.synopsis || '', isbn: b.isbn || '', publisher: b.publisher || '',
+      age_rating: b.age_rating || 'Livre', public_domain: true,
+      text_lang: b.text_lang || meta.lang || '', text_lang_label: b.text_lang_label || meta.lang_label || '',
+      meta: { available: true, lang: meta.lang, lang_label: meta.lang_label,
+        source_label: meta.source_label, source_url: meta.source_url, note: meta.note,
+        chapters: meta.chapters },
+      chapterCount: meta.chapters.length,
+      bytes: meta.chapters.reduce((s, c) => s + (c.chars || 0), 0),
+      downloadedAt: new Date().toISOString(), complete: false,
+    };
+    await idbPut('books', record);
+    // baixa capítulo a capítulo (mesma API da leitura), 4 por vez
+    let next = 0, bytes = 0;
+    const worker = async () => {
+      while (next < meta.chapters.length) {
+        const ch = meta.chapters[next++];
+        const { chapter } = await api(`/books/${b.id}/leitura/${ch.idx}`);
+        bytes += JSON.stringify(chapter.paragraphs).length;
+        await idbPut('chapters', { bookId: +b.id, idx: chapter.idx,
+          title: chapter.title, page_count: chapter.page_count,
+          paragraphs: chapter.paragraphs });
+        state.done++;
+        refreshOfflineUi(b.id);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    // capa guardada junto (melhor esforço), para aparecer offline
+    if (b.cover_url && window.caches) {
+      try {
+        const cache = await caches.open('biblibooks-covers');
+        try { await cache.add(new Request(b.cover_url, { mode: 'cors' })); }
+        catch { await cache.add(new Request(b.cover_url, { mode: 'no-cors' })); }
+      } catch {}
+    }
+    record.bytes = bytes || record.bytes;
+    record.complete = true;
+    record.downloadedAt = new Date().toISOString();
+    await idbPut('books', record);
+    try { await navigator.storage?.persist?.(); } catch {}
+    toast(`“${b.title}” baixado. Agora dá para ler sem internet neste aparelho.`);
+  } catch (err) {
+    // download incompleto não fica fingindo que está pronto
+    await removeDownloadOffline(b.id, true).catch(() => {});
+    toast(err.message || 'Não foi possível baixar o livro agora.');
+  } finally {
+    downloadingBooks.delete(+b.id);
+    refreshOfflineUi(b.id);
+    document.dispatchEvent(new CustomEvent('bb-downloads-changed'));
+  }
+}
+async function removeDownloadOffline(id, silent = false) {
+  const record = await offlineBookRecord(id);
+  const keys = await idbChapterKeys(+id).catch(() => []);
+  for (const key of keys) await idbDelete('chapters', key);
+  await idbDelete('books', +id);
+  if (record?.cover_url && window.caches) {
+    try { (await caches.open('biblibooks-covers')).delete(record.cover_url); } catch {}
+  }
+  if (!silent) {
+    toast('Download removido deste aparelho.');
+    refreshOfflineUi(id);
+    document.dispatchEvent(new CustomEvent('bb-downloads-changed'));
+  }
+}
+
+/* Sem rede, a leitura responde do aparelho: mesma forma das respostas
+   da API, então folheio e Kindle funcionam offline sem mudar nada. */
+async function offlineApi(path) {
+  let m = path.match(/^\/books\/(\d+)\/leitura(?:\/(\d+))?$/);
+  if (m) {
+    const record = await offlineBookRecord(m[1]);
+    if (!record || !record.complete) return null;
+    if (m[2] === undefined) {
+      let position = null;
+      try { position = JSON.parse(localStorage.getItem('bb-pos-' + m[1]) || 'null'); } catch {}
+      return { ...record.meta, position };
+    }
+    const chapter = await idbGet('chapters', [+m[1], +m[2]]).catch(() => null);
+    if (!chapter) return null;
+    return { chapter: { idx: chapter.idx, title: chapter.title,
+      page_count: chapter.page_count, paragraphs: chapter.paragraphs } };
+  }
+  m = path.match(/^\/books\/(\d+)\/folhear$/);
+  if (m) {
+    const record = await offlineBookRecord(m[1]);
+    if (!record || !record.complete) return null;
+    return { book: record, editions: [], quotes: [], reviews: [],
+      otherBooks: [], myDiary: [], myLibrary: null };
+  }
+  m = path.match(/^\/books\/(\d+)$/);
+  if (m) {
+    const record = await offlineBookRecord(m[1]);
+    if (!record || !record.complete) return null;
+    return { book: record, reviews: [], similar: [] };
+  }
+  return null;
+}
+
+/* ---------- caixa "Baixar para ler offline" ---------- */
+function offlineBoxHtml(b, peek = false) {
+  registerBook(b);
+  return `<div class="offline-box" data-offline-box="${b.id}" ${peek ? 'data-offline-peek="1"' : ''}>
+    <span class="muted small">Verificando o download neste aparelho…</span></div>`;
+}
+async function renderOfflineBox(el) {
+  const id = +el.dataset.offlineBox;
+  const b = bookRegistry.get(id) || { id };
+  const state = downloadingBooks.get(id);
+  if (state) {
+    const pct = state.total ? Math.round(state.done / state.total * 100) : 0;
+    el.innerHTML = `<div class="offline-progress" role="progressbar" aria-valuenow="${pct}"
+        aria-valuemin="0" aria-valuemax="100" aria-label="Baixando o livro">
+        <i style="width:${pct}%"></i></div>
+      <span class="small">Baixando para ler offline… ${state.total
+        ? `${state.done} de ${state.total} capítulos (${pct}%)` : 'preparando…'}</span>`;
+    return;
+  }
+  const record = await offlineBookRecord(id);
+  if (!document.body.contains(el)) return;
+  if (record && record.complete) {
+    el.innerHTML = `<span class="offline-done">${icon('check', 'icon icon-sm')}
+        Baixado neste aparelho · ${fmtMB(record.bytes)} · ${record.chapterCount} capítulos</span>
+      <button type="button" class="btn small secondary" data-offline-remove="${id}">
+        ${icon('trash', 'icon icon-sm')} Remover download</button>`;
+    return;
+  }
+  el.innerHTML = `<button type="button" class="btn small secondary" data-offline-download="${id}">
+      ${icon('download', 'icon icon-sm')} Baixar para ler offline</button>
+    <span class="muted small" data-offline-size>Fica só neste aparelho, sem gastar nada.</span>`;
+  // na página do livro, mostra o tamanho aproximado antes de baixar
+  if (el.dataset.offlinePeek && navigator.onLine) {
+    try {
+      const meta = await api(`/books/${id}/leitura`);
+      const chars = (meta.chapters || []).reduce((s, c) => s + (c.chars || 0), 0);
+      const sizeEl = el.querySelector('[data-offline-size]');
+      if (sizeEl && chars) sizeEl.textContent =
+        `${meta.chapters.length} capítulos · ${fmtMB(chars)} · fica só neste aparelho.`;
+    } catch {}
+  }
+}
+function refreshOfflineUi(id) {
+  document.querySelectorAll(`[data-offline-box="${id}"]`)
+    .forEach(el => renderOfflineBox(el));
+}
+function bindOfflineBoxes(root = document) {
+  root.querySelectorAll('[data-offline-box]').forEach(el => renderOfflineBox(el));
+}
+document.addEventListener('click', async e => {
+  const dl = e.target.closest('[data-offline-download]');
+  if (dl) {
+    const b = bookRegistry.get(+dl.dataset.offlineDownload);
+    if (b) downloadBookOffline(b);
+    return;
+  }
+  const rm = e.target.closest('[data-offline-remove]');
+  if (rm) {
+    const record = await offlineBookRecord(rm.dataset.offlineRemove);
+    if (confirm(`Remover o download de “${record?.title || 'este livro'}” deste aparelho? Você pode baixar de novo quando quiser.`))
+      removeDownloadOffline(rm.dataset.offlineRemove);
+  }
+});
+
+/* ---------- continuar lendo (um toque retoma onde parou) ---------- */
+function localReadingPos(id) {
+  try { return JSON.parse(localStorage.getItem('bb-pos-' + id) || 'null'); } catch { return null; }
+}
+function continueProgress(b) {
+  // posição da conta (servidor) ou, sem ela, a deste aparelho
+  let chapter = b.pos_chapter, page = b.pos_page;
+  let total = +b.text_total_pages || 0, before = +b.text_pages_before || 0;
+  let chapterTitle = b.pos_chapter_title || '';
+  if (chapter == null) {
+    const local = localReadingPos(b.id);
+    if (local && (local.chapter > 0 || local.page > 0)) {
+      chapter = local.chapter; page = local.page;
+      const chapters = b.meta?.chapters || [];
+      if (chapters.length) {
+        total = chapters.reduce((s, c) => s + (c.page_count || 0), 0);
+        before = chapters.slice(0, chapter).reduce((s, c) => s + (c.page_count || 0), 0);
+        chapterTitle = chapters[chapter]?.title || '';
+      }
+    }
+  }
+  if (chapter == null || !total) return null;
+  const pageNow = Math.min(total, before + (page || 0) + 1);
+  const pct = Math.min(100, Math.max(0, Math.round((before + (page || 0)) / total * 100)));
+  return { chapter, page: page || 0, pageNow, total, pct, chapterTitle };
+}
+function continueCardHtml(b, big = false) {
+  registerBook(b);
+  const prog = b.public_domain ? continueProgress(b) : null;
+  const mode = readerModePref();
+  const other = mode === 'kindle' ? 'folheio' : 'kindle';
+  const mainLabel = !b.public_domain ? 'Ver o livro'
+    : prog ? `Continuar no ${readerModeLabel(mode)}` : `Ler agora no ${readerModeLabel(mode)}`;
+  return `<article class="card continue-card${big ? ' continue-big' : ''}">
+    <a class="continue-cover" href="#/livro/${b.id}" aria-label="Página de ${esc(b.title)}">${coverImg(b)}</a>
+    <div class="continue-body">
+      <h3><a href="#/livro/${b.id}">${esc(b.title)}</a></h3>
+      <div class="muted small">${esc(b.author)}${b.public_domain ? ' · domínio público' : ''}</div>
+      ${prog ? `<div class="continue-meta small">${prog.chapterTitle ? esc(prog.chapterTitle) + ' · ' : ''}Página ${prog.pageNow} de ${prog.total} · ${prog.pct}% lido</div>
+        <div class="continue-bar" role="progressbar" aria-valuenow="${prog.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso de leitura"><i style="width:${prog.pct}%"></i></div>`
+        : b.public_domain ? '<div class="continue-meta small">Texto completo para ler aqui dentro.</div>'
+        : '<div class="continue-meta small">Você está lendo este livro.</div>'}
+      <div class="continue-actions">
+        ${b.public_domain
+          ? `<button type="button" class="btn${big ? '' : ' small'}" data-continue-book="${b.id}" data-continue-mode="${mode}">${icon('play', 'icon icon-sm')} ${mainLabel}</button>
+             <button type="button" class="btn small secondary" data-continue-book="${b.id}" data-continue-mode="${other}">${readerModeLabel(other)}</button>`
+          : `<a class="btn small" href="#/livro/${b.id}">${icon('book', 'icon icon-sm')} ${mainLabel}</a>`}
+      </div>
+    </div></article>`;
+}
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-continue-book]');
+  if (!btn) return;
+  const b = bookRegistry.get(+btn.dataset.continueBook);
+  if (b) openReaderInMode(b, btn.dataset.continueMode || readerModePref());
+});
+function downloadedRowHtml(record) {
+  registerBook(record);
+  const prog = continueProgress(record);
+  const mode = readerModePref();
+  return `<article class="card continue-card">
+    <a class="continue-cover" href="#/livro/${record.id}" aria-label="Página de ${esc(record.title)}">${coverImg(record)}</a>
+    <div class="continue-body">
+      <h3><a href="#/livro/${record.id}">${esc(record.title)}</a></h3>
+      <div class="muted small">${esc(record.author)} · ${fmtMB(record.bytes)} neste aparelho</div>
+      ${prog ? `<div class="continue-meta small">Página ${prog.pageNow} de ${prog.total} · ${prog.pct}% lido</div>
+        <div class="continue-bar" role="progressbar" aria-valuenow="${prog.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso de leitura"><i style="width:${prog.pct}%"></i></div>` : ''}
+      <div class="continue-actions">
+        <button type="button" class="btn small" data-continue-book="${record.id}" data-continue-mode="${mode}">${icon('play', 'icon icon-sm')} Ler${navigator.onLine ? '' : ' offline'}</button>
+        <button type="button" class="btn small secondary" data-offline-remove="${record.id}">${icon('trash', 'icon icon-sm')} Remover</button>
+      </div>
+    </div></article>`;
+}
+
+/* ---------- instalar o aplicativo (convite discreto) ---------- */
+let deferredInstallPrompt = null;
+const INSTALL_DISMISSED_KEY = 'bb-install-dismissed';
+const INSTALL_DONE_KEY = 'bb-install-done';
+const isStandaloneApp = () =>
+  matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isIosDevice = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function installDismissedRecently() {
+  try {
+    if (localStorage.getItem(INSTALL_DONE_KEY)) return true;
+    const at = +localStorage.getItem(INSTALL_DISMISSED_KEY) || 0;
+    return at && Date.now() - at < 45 * 24 * 3600 * 1000;
+  } catch { return false; }
+}
+function dismissInstallBanner() {
+  try { localStorage.setItem(INSTALL_DISMISSED_KEY, String(Date.now())); } catch {}
+  document.getElementById('installBanner')?.remove();
+}
+async function promptInstall() {
+  if (isStandaloneApp()) { toast('O Biblibooks já está instalado neste aparelho.'); return true; }
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    document.getElementById('installBanner')?.remove();
+    if (choice?.outcome === 'accepted') {
+      try { localStorage.setItem(INSTALL_DONE_KEY, '1'); } catch {}
+      return true;
+    }
+    dismissInstallBanner();
+    return false;
+  }
+  if (isIosDevice()) {
+    toast('No iPhone/iPad: toque em Compartilhar e depois em “Adicionar à Tela de Início”.');
+    return false;
+  }
+  toast('Para instalar: abra o menu do navegador e toque em “Instalar aplicativo” ou “Adicionar à tela inicial”.');
+  return false;
+}
+function maybeShowInstallBanner() {
+  if (isStandaloneApp() || installDismissedRecently()) return;
+  if (!deferredInstallPrompt && !isIosDevice()) return;
+  if (document.getElementById('installBanner')) return;
+  if (document.querySelector('.reader-overlay, .kindle-overlay, .book360-overlay')) {
+    setTimeout(maybeShowInstallBanner, 15000);
+    return;
+  }
+  const ios = !deferredInstallPrompt && isIosDevice();
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="pwa-banner" id="installBanner" role="region" aria-label="Instalar o Biblibooks">
+    <img class="pwa-banner-logo" src="/icons/icon-192.png" alt="">
+    <div class="pwa-banner-text"><strong>Instalar o Biblibooks</strong>
+      <span>${ios
+        ? 'Toque em Compartilhar e depois em “Adicionar à Tela de Início” para abrir como aplicativo e ler offline.'
+        : 'Abra como aplicativo, direto da tela inicial, e leia seus livros baixados sem internet.'}</span></div>
+    ${ios ? '' : `<button type="button" class="btn small" id="installBannerBtn">${icon('download', 'icon icon-sm')} Instalar</button>`}
+    <button type="button" class="pwa-banner-close" id="installBannerClose" aria-label="Agora não">✕</button>
+  </div>`);
+  document.getElementById('installBannerClose').onclick = dismissInstallBanner;
+  const btn = document.getElementById('installBannerBtn');
+  if (btn) btn.onclick = promptInstall;
+}
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  setTimeout(maybeShowInstallBanner, 2500);
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  try { localStorage.setItem(INSTALL_DONE_KEY, '1'); } catch {}
+  document.getElementById('installBanner')?.remove();
+  toast('Biblibooks instalado. Boa leitura!');
+});
+
+/* ---------- service worker: atualização sem prender em versão velha ---------- */
+function showUpdateBanner() {
+  if (document.getElementById('updateBanner')) return;
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="pwa-banner pwa-banner-update" id="updateBanner" role="region" aria-label="Nova versão do Biblibooks">
+    <img class="pwa-banner-logo" src="/icons/icon-192.png" alt="">
+    <div class="pwa-banner-text"><strong>Nova versão disponível</strong>
+      <span>Toque para atualizar o Biblibooks. Sua leitura e seus downloads ficam como estão.</span></div>
+    <button type="button" class="btn small" id="updateBannerBtn">${icon('repost', 'icon icon-sm')} Atualizar</button>
+    <button type="button" class="pwa-banner-close" id="updateBannerClose" aria-label="Depois">✕</button>
+  </div>`);
+  document.getElementById('updateBannerBtn').onclick = () => location.reload();
+  document.getElementById('updateBannerClose').onclick = () =>
+    document.getElementById('updateBanner')?.remove();
+}
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'https:'
+      && !['localhost', '127.0.0.1'].includes(location.hostname)) return;
+  navigator.serviceWorker.register('/sw.js').then(reg => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    setInterval(check, 30 * 60 * 1000);
+    reg.addEventListener('updatefound', () => {
+      const fresh = reg.installing;
+      if (!fresh) return;
+      fresh.addEventListener('statechange', () => {
+        // só avisa se já havia uma versão rodando (não na 1ª instalação)
+        if (fresh.state === 'installed' && navigator.serviceWorker.controller)
+          showUpdateBanner();
+      });
+    });
+  }).catch(() => { /* sem SW o site segue normal, só sem offline */ });
+}
+
+/* ---------- conexão: sincroniza posições lidas offline ---------- */
+async function syncReadingPositions() {
+  if (!me || me.offline) return;
+  const jobs = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const m = key && key.match(/^bb-pos-(\d+)$/);
+      if (!m) continue;
+      const pos = JSON.parse(localStorage.getItem(key) || 'null');
+      if (pos) jobs.push(api(`/books/${m[1]}/leitura/posicao`,
+        { method: 'PUT', body: { chapter: pos.chapter || 0, page: pos.page || 0 } }).catch(() => {}));
+    }
+  } catch {}
+  await Promise.all(jobs);
+}
+window.addEventListener('online', async () => {
+  toast('Conexão de volta.');
+  if (me?.offline) {
+    try {
+      const { user } = await api('/me');
+      if (user) { me = user; rememberAccount(me); adoptAccountAppearance(me); render(); }
+    } catch {}
+  }
+  syncReadingPositions();
+});
+window.addEventListener('offline', () => {
+  toast('Sem conexão. Seus livros baixados continuam disponíveis para ler.');
+});
+
 /* Data de nascimento obrigatória (define as restrições por faixa etária) */
 function birthdateError(value) {
   const s = String(value || '').trim();
@@ -271,7 +814,7 @@ function checkBirthdateInput(input) {
   if (err) { input.reportValidity(); input.focus(); }
   return !err;
 }
-function needsBirthdate() { return !!me && (me.needs_birthdate || !!birthdateError(me.birthdate)); }
+function needsBirthdate() { return !!me && !me.offline && (me.needs_birthdate || !!birthdateError(me.birthdate)); }
 function showBirthdateGate() {
   if (!needsBirthdate() || document.getElementById('birthdateGate')) return;
   const lim = birthdateLimits();
@@ -397,10 +940,32 @@ document.getElementById('searchForm').onsubmit = e => { e.preventDefault();
   location.hash = '#/busca/' + encodeURIComponent(document.getElementById('searchInput').value.trim()); };
 
 /* ---------- telas ---------- */
-async function viewHome() {
-  const d = await api('/home');
-  const heroCovers = d.trending.filter(b => b.cover_url).slice(0, 3);
+async function viewHomeOffline() {
+  const downloads = await offlineBooks();
   app.innerHTML = `<section class="hero"><div class="orbit"></div>
+    <div class="hero-text"><img class="logo-img hero-logo" alt="Logo do Biblibooks">
+    <p class="badge">${icon('moon','icon icon-sm')} Sem conexão</p>
+    <h1>${me ? 'Oi, ' + esc(String(me.name || '').split(' ')[0]) + '. ' : ''}Você está offline.</h1>
+    <p>Sua biblioteca e sua posição de leitura estão guardadas. ${downloads.length
+      ? 'Estes livros foram baixados neste aparelho e abrem sem internet, no folheio ou no modo Kindle.'
+      : 'Quando voltar a internet, baixe um clássico em domínio público para ler offline.'}</p>
+    <div class="hero-actions"><button type="button" class="btn" onclick="location.reload()">${icon('repost','icon icon-sm')} Tentar de novo</button></div>
+    </div></section>
+    ${downloads.length ? `<h2 class="section">${icon('play','icon section-ic')} Continuar lendo offline</h2>
+      <div class="continue-list">${downloads.map((r, i) => continueCardHtml(r, i === 0)).join('')}</div>`
+      : `<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum livro baixado neste aparelho ainda.</div>`}`;
+}
+async function viewHome() {
+  let d;
+  try { d = await api('/home'); }
+  catch (e) {
+    if (e.network || !navigator.onLine) return viewHomeOffline();
+    throw e;
+  }
+  const downloads = await offlineBooks();
+  const continuing = me ? (d.continuing || []) : [];
+  const heroCovers = d.trending.filter(b => b.cover_url).slice(0, 3);
+  const heroHtml = `<section class="hero"><div class="orbit"></div>
     <div class="hero-text"><img class="logo-img hero-logo" alt="Logo do Biblibooks">
     <p class="badge">${icon('heart','icon icon-sm')} Biblibooks</p><h1>Seu universo literário em um só lugar.</h1>
     <p>Organize sua biblioteca, registre leituras, descubra livros, participe de clubes e conecte-se com leitores, autores e editoras.</p>
@@ -410,8 +975,21 @@ async function viewHome() {
     </div>
     ${heroCovers.length ? `<div class="hero-covers" aria-hidden="true">${heroCovers.map(b =>
       `<a href="#/livro/${b.id}" tabindex="-1">${coverImg(b)}</a>`).join('')}</div>` : ''}
-    </section>
-    ${d.continuing.length ? `<h2 class="section">${icon('play','icon section-ic')} Continuar lendo</h2><div class="grid">${d.continuing.map(bookCard).join('')}</div>` : ''}
+    </section>`;
+  /* Logado e com leitura em andamento: continuar lendo vem primeiro,
+     em destaque, retomando em um toque no modo que a pessoa usa. */
+  const continueHtml = continuing.length
+    ? `<h2 class="section continue-title">${icon('play','icon section-ic')} Continuar lendo</h2>
+       <div class="continue-list">${continuing.map((b, i) => continueCardHtml(b, i === 0)).join('')}</div>`
+    : me ? `<div class="card continue-invite">
+        <span>${icon('book','icon icon-sm')} <strong>Comece um clássico agora:</strong>
+        livros em domínio público têm o texto completo aqui dentro e podem ser baixados para ler offline.</span>
+        <a class="btn small secondary" href="#/explorar?ler=1">Ver clássicos para ler</a></div>` : '';
+  const downloadsHtml = downloads.length
+    ? `<h2 class="section">${icon('download','icon section-ic')} Baixados neste aparelho</h2>
+       <div class="continue-list">${downloads.map(downloadedRowHtml).join('')}</div>` : '';
+  app.innerHTML = `${continuing.length ? continueHtml + heroHtml : heroHtml + continueHtml}
+    ${downloadsHtml}
     <h2 class="section">${icon('flame','icon section-ic')} Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
     <h2 class="section">${icon('sparkle','icon section-ic')} Atividades recentes da comunidade</h2>
     ${d.activity.length ? d.activity.map(postCard).join('') : `<div class="empty"><img class="logo-img empty-logo" alt="">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! ${icon('heart','icon icon-sm')}</div>`}`;
@@ -472,7 +1050,8 @@ async function viewBook(id) {
     ${b.public_domain ? `<div class="pd-box">${pdBadge(b)}
       <p class="small">Texto completo dentro do Biblibooks, para folhear e ler capítulo a capítulo${b.text_lang !== 'pt' ? ` — em <strong>${esc(b.text_lang_label)}</strong>, porque a tradução em português ainda tem direitos do tradutor` : ''}. Sua posição de leitura fica salva.</p>
       <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button>
-      <button type="button" class="btn secondary" id="kindleBtn">${icon('diary','icon icon-sm')} Ler no modo Kindle</button></div>` : ''}
+      <button type="button" class="btn secondary" id="kindleBtn">${icon('diary','icon icon-sm')} Ler no modo Kindle</button>
+      ${offlineBoxHtml(b, true)}</div>` : ''}
     ${b.isbn ? `<p class="muted small">ISBN ${esc(b.isbn)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
@@ -501,6 +1080,7 @@ async function viewBook(id) {
   if (readNow) readNow.onclick = () => openBookReader(b, { startAtSaved: true });
   const kindleBtn = document.getElementById('kindleBtn');
   if (kindleBtn) kindleBtn.onclick = () => openKindleReader(b);
+  bindOfflineBoxes(app);
   app.querySelectorAll('[data-buy-click]').forEach(a=>a.onclick=()=>{fetch('/api/purchase-links/'+a.dataset.buyClick+'/click',{method:'POST'}).catch(()=>{});});
   const bf=document.getElementById('buyForm');if(bf)bf.onsubmit=async e=>{e.preventDefault();
     const body=Object.fromEntries(new FormData(bf));body.is_affiliate=!!body.is_affiliate;
@@ -922,6 +1502,8 @@ function readerPages(d) {
   return pages;
 }
 function openBookReader(b, opts = {}) {
+  if (b.public_domain) setReaderMode('folheio');
+  registerBook(b);
   document.getElementById('readerOverlay')?.remove();
   document.body.insertAdjacentHTML('beforeend', `
   <div class="reader-overlay${opts.fromLoose ? ' reader-from-loose' : ''}" id="readerOverlay" role="dialog" aria-modal="true" aria-label="Folhear ${esc(b.title)}">
@@ -955,11 +1537,13 @@ function openBookReader(b, opts = {}) {
             <span class="page-bg-swatches">${pageBgSwatchesHtml()}</span>
           </span>
         </span>
-        ${b.public_domain ? `<button type="button" class="btn small secondary" id="readerKindle">${icon('diary','icon icon-sm')} Modo Kindle</button>` : ''}
+        ${b.public_domain ? `<button type="button" class="btn small secondary" id="readerKindle">${icon('diary','icon icon-sm')} Modo Kindle</button>
+        ${offlineBoxHtml(b)}` : ''}
         <button type="button" class="btn" id="readerBack">Fechar o livro</button>
       </div>
     </div></div>`);
   const overlay = document.getElementById('readerOverlay');
+  bindOfflineBoxes(overlay);
   const stage = document.getElementById('readerStage');
   const indicator = document.getElementById('readerIndicator');
   const prevBtn = document.getElementById('readerPrev');
@@ -1055,7 +1639,7 @@ function openBookReader(b, opts = {}) {
   };
   let saveTimer = null;
   const savePosition = entry => {
-    savedPos = { chapter: entry.chapter, page: entry.page };
+    savedPos = { chapter: entry.chapter, page: entry.page, ts: Date.now() };
     localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedPos));
     if (!me) return;
     clearTimeout(saveTimer);
@@ -1371,6 +1955,8 @@ function openBookReader(b, opts = {}) {
    convertida pela proporção dentro do capítulo, porque a paginação
    do Kindle muda com a fonte — assim os dois modos ficam sincronizados. */
 function openKindleReader(b, opts = {}) {
+  setReaderMode('kindle');
+  registerBook(b);
   document.getElementById('kindleOverlay')?.remove();
   const prefs = (() => {
     let p = {};
@@ -1426,6 +2012,9 @@ function openKindleReader(b, opts = {}) {
       <div class="kindle-set-row kindle-set-col"><span>Fundo da página</span>
         <span class="page-bg-swatches" id="kindlePageBg">${pageBgSwatchesHtml()}</span>
       </div>
+      <div class="kindle-set-row kindle-set-col"><span>Ler sem internet</span>
+        ${offlineBoxHtml(b)}
+      </div>
     </div>
     <div class="kindle-bottombar">
       <div class="kindle-progress"><i id="kindleProgressBar"></i></div>
@@ -1441,6 +2030,7 @@ function openKindleReader(b, opts = {}) {
     </div>
   </div>`);
   const overlay = document.getElementById('kindleOverlay');
+  bindOfflineBoxes(overlay);
   const pageWrap = document.getElementById('kindlePageWrap');
   const pageEl = document.getElementById('kindlePage');
   const tocPanel = document.getElementById('kindleToc');
@@ -1505,7 +2095,7 @@ function openKindleReader(b, opts = {}) {
     const frac = kindlePages > 1 ? page / (kindlePages - 1) : 0;
     const folheioPage = ch && ch.page_count > 1
       ? Math.round(frac * (ch.page_count - 1)) : 0;
-    savedFolheioPos = { chapter, page: folheioPage };
+    savedFolheioPos = { chapter, page: folheioPage, ts: Date.now() };
     localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedFolheioPos));
     if (!me) return;
     clearTimeout(saveTimer);
@@ -2057,8 +2647,63 @@ async function viewProfile(id) {
   const out = document.getElementById('logoutBtn');
   if (out) out.onclick = () => doLogout(false);
 }
+
+/* Configurações > Aplicativo e leitura offline */
+function settingsAppCardHtml(seg) {
+  return `<section class="card settings-card"><h2>${icon('phone','icon icon-sm')} Aplicativo e leitura offline</h2>
+      <p class="muted small">Instale o Biblibooks na tela inicial e baixe clássicos em domínio público para ler sem internet. Os downloads ficam só neste aparelho.</p>
+      <div id="installSettingsBox" style="margin:.6rem 0"></div>
+      <label style="margin-top:.8rem">Modo de leitura preferido</label>
+      ${seg('readerMode', [['folheio','club','Folheio'],['kindle','diary','Modo Kindle']], readerModePref())}
+      <p class="muted small">“Continuar lendo” na tela inicial abre direto nesse modo, na página onde você parou.</p>
+      <h3 style="margin:1.1rem 0 .5rem">${icon('download','icon icon-sm')} Livros baixados neste aparelho</h3>
+      <div id="downloadsSettingsBox"><p class="muted small">Verificando…</p></div>
+    </section>`;
+}
+async function bindSettingsAppCard() {
+  const installBox = document.getElementById('installSettingsBox');
+  if (installBox) {
+    if (isStandaloneApp()) {
+      installBox.innerHTML = `<span class="badge">${icon('check','icon icon-sm')} Aplicativo instalado neste aparelho</span>`;
+    } else if (isIosDevice() && !deferredInstallPrompt) {
+      installBox.innerHTML = `<p class="small">${icon('share','icon icon-sm')} Para instalar no iPhone/iPad: toque em <strong>Compartilhar</strong> e depois em <strong>“Adicionar à Tela de Início”</strong>.</p>`;
+    } else {
+      installBox.innerHTML = `<button type="button" class="btn secondary" id="installSettingsBtn">${icon('download','icon icon-sm')} Instalar o Biblibooks</button>`;
+      document.getElementById('installSettingsBtn').onclick = promptInstall;
+    }
+  }
+  const box = document.getElementById('downloadsSettingsBox');
+  if (!box) return;
+  const paint = async () => {
+    if (!document.body.contains(box)) return;
+    const downloads = await offlineBooks();
+    box.innerHTML = downloads.length
+      ? `<div class="continue-list">${downloads.map(downloadedRowHtml).join('')}</div>`
+      : `<p class="muted small">Nenhum livro baixado ainda. Abra um clássico em domínio público e toque em “Baixar para ler offline”.</p>`;
+  };
+  paint();
+  if (!box.dataset.bound) {
+    box.dataset.bound = '1';
+    document.addEventListener('bb-downloads-changed', paint);
+  }
+}
 async function viewSettings() {
   if (!me) return viewAuth();
+  if (me.offline) {
+    const segOff = (group, options, current) => `<div class="seg" role="group">${options.map(([v, ic, t]) =>
+      `<button type="button" data-seg-off="${group}" data-value="${v}" class="${current === v ? 'active' : ''}">${ic ? icon(ic,'icon icon-sm') : ''} ${t}</button>`).join('')}</div>`;
+    app.innerHTML = `<h1 class="page-title">${icon('gear','icon title-ic')} Configurações</h1>
+      <div class="empty" style="margin-bottom:1.2rem"><img class="logo-img empty-logo" alt="">
+      Você está sem conexão. Suas configurações da conta voltam quando a internet voltar;
+      seus livros baixados continuam aqui.</div>
+      <div class="settings-grid">${settingsAppCardHtml(segOff)}</div>`;
+    app.querySelectorAll('[data-seg-off]').forEach(btn => btn.onclick = () => {
+      btn.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      setReaderMode(btn.dataset.value); toast('Modo de leitura salvo neste aparelho.');
+    });
+    bindSettingsAppCard();
+    return;
+  }
   const prefs = myPrefs();
   const notif = { curtidas:true, comentarios:true, seguidores:true, mensagens:true, sistema:true, ...(prefs.notifications || {}) };
   const messagesFrom = prefs.messages_from || (prefs.allow_messages === false ? 'ninguem' : 'todos');
@@ -2129,6 +2774,8 @@ async function viewSettings() {
       ${switchRow('notif_sistema','Avisos do Biblibooks','Moderação, convites e novidades da plataforma.', notif.sistema)}
     </section>
 
+    ${settingsAppCardHtml(seg)}
+
     <section class="card settings-card"><h2>${icon('save','icon icon-sm')} Meus dados</h2>
       <p class="muted">Baixe um arquivo JSON com sua biblioteca, diário, estantes e publicações.</p>
       <button class="btn secondary" id="backupBtn">${icon('download','icon icon-sm')} Baixar backup / exportar dados</button>
@@ -2146,6 +2793,11 @@ async function viewSettings() {
   app.querySelectorAll('[data-seg]').forEach(btn => btn.onclick = async () => {
     const group = btn.dataset.seg, value = btn.dataset.value;
     btn.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+    if (group === 'readerMode') {
+      setReaderMode(value);
+      toast('Modo de leitura preferido salvo!');
+      return;
+    }
     if (group === 'messages_from') {
       await api('/me/prefs', { method:'PUT', body:{ messages_from:value, allow_messages:value !== 'ninguem' } });
       me.prefs = JSON.stringify({ ...myPrefs(), messages_from:value, allow_messages:value !== 'ninguem' });
@@ -2194,6 +2846,7 @@ async function viewSettings() {
   try { const { blocked } = await api('/blocks');
     if (blocked.length) document.getElementById('blocksBox').innerHTML = '<h3>Usuários bloqueados</h3>' +
       blocked.map(b => `<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join(''); } catch {}
+  bindSettingsAppCard();
   document.getElementById('backupBtn').onclick = async () => {
     const data = await api('/backup');
     const a = document.createElement('a');
@@ -2203,6 +2856,7 @@ async function viewSettings() {
     if (!confirm('Excluir sua conta para sempre? Todos os seus dados serão apagados e não dá para desfazer.')) return;
     try { await api('/me', { method:'DELETE', body:Object.fromEntries(new FormData(e.target)) });
       try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(recentAccounts().filter(a => a.username !== me.username))); } catch {}
+      try { localStorage.removeItem(LAST_USER_KEY); } catch {}
       me = null; toast('Conta excluída. Sentiremos sua falta!');
       location.hash = '#/inicio'; render(); } catch (err) { toast(err.message); } };
 }
@@ -3851,8 +4505,27 @@ async function render() {
     else if (seg[0] === 'materiais') await viewMaterials();
     else if (seg[0] === 'entrar') viewAuth();
     else await viewHome();
-  } catch (e) { app.innerHTML = `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`; }
+  } catch (e) {
+    app.innerHTML = (e.network || !navigator.onLine)
+      ? `<div class="empty"><img class="logo-img empty-logo" alt="">
+          <p><strong>Você está sem conexão.</strong></p>
+          <p>Esta parte do Biblibooks precisa de internet, mas seus livros baixados continuam disponíveis.</p>
+          <p><a class="btn small" href="#/inicio">${icon('play','icon icon-sm')} Ir para meus livros baixados</a>
+          <button type="button" class="btn small secondary" onclick="location.reload()">Tentar de novo</button></p></div>`
+      : `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`;
+  }
   nav(); window.scrollTo(0, 0); showBirthdateGate();
 }
-(async () => { try { me = (await api('/me')).user; if (me) { rememberAccount(me); adoptAccountAppearance(me); } } catch { me = null; }
+registerServiceWorker();
+if (isIosDevice()) setTimeout(maybeShowInstallBanner, 3500);
+(async () => {
+  try {
+    me = (await api('/me')).user;
+    if (me) { rememberAccount(me); adoptAccountAppearance(me); syncReadingPositions(); }
+    else { try { localStorage.removeItem(LAST_USER_KEY); } catch {} }
+  } catch (e) {
+    // sem rede: abre com a última conta deste aparelho, para ler offline
+    me = e.network ? lastUserSnapshot() : null;
+    if (me) adoptAccountAppearance(me);
+  }
   window.addEventListener('hashchange', render); render(); })();

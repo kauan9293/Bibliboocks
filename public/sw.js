@@ -1,0 +1,135 @@
+'use strict';
+/* Biblibooks — service worker (PWA) · assets v57
+   Estratégia para NUNCA prender o usuário numa versão velha:
+   - HTML, app.js e styles.css: NETWORK-FIRST (busca a versão nova;
+     o cache só entra se a rede falhar). Publicou versão nova, ela
+     chega na próxima abertura, sem limpar cache na mão.
+   - O próprio sw.js é servido com no-store pelo servidor e a página
+     chama registration.update() ao abrir e ao voltar para a aba;
+     quando uma versão nova do SW instala, a página mostra o aviso
+     discreto "nova versão disponível — toque para atualizar".
+   - Ícones/vendor/modelos/sons: cache-first com revalidação em
+     segundo plano (são arquivos estáveis, versionados pela URL).
+   - API: nunca cacheada aqui (dados da conta). Livros baixados para
+     ler offline ficam no IndexedDB do aparelho, fora destes caches,
+     então atualizar o site nunca apaga um download. */
+const VERSION = 'v57';
+const SHELL_CACHE = 'bb-shell-' + VERSION;
+const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
+const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];
+const SHELL_URLS = [
+  '/',
+  '/offline.html',
+  '/manifest.webmanifest',
+  '/styles.css?v=' + VERSION,
+  '/app.js?v=' + VERSION,
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
+];
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    // um a um: se um asset falhar, os outros ainda entram
+    await Promise.allSettled(SHELL_URLS.map(url => cache.add(url)));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    await Promise.all(names
+      .filter(name => name.startsWith('bb-') && !KEEP_CACHES.includes(name))
+      .map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data && event.data.type === 'GET_VERSION' && event.ports[0])
+    event.ports[0].postMessage({ version: VERSION });
+});
+
+async function networkFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  try {
+    const fresh = await fetch(request);
+    if (fresh && fresh.ok) cache.put(request, fresh.clone());
+    return fresh;
+  } catch (err) {
+    const cached = await cache.match(request, { ignoreSearch: false })
+      || await caches.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    throw err;
+  }
+}
+
+async function staleWhileRevalidate(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  // também acha a capa guardada junto do livro baixado (outro cache)
+  const cached = await cache.match(request) || await caches.match(request);
+  const network = fetch(request).then(fresh => {
+    if (fresh && (fresh.ok || fresh.type === 'opaque'))
+      cache.put(request, fresh.clone());
+    return fresh;
+  }).catch(() => null);
+  return cached || network.then(fresh => {
+    if (fresh) return fresh;
+    throw new Error('offline');
+  });
+}
+
+self.addEventListener('fetch', event => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+
+  // Navegação: rede primeiro; sem rede, o shell guardado (o app abre
+  // e mostra os livros baixados); sem shell, a página offline.
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        const fresh = await fetch(request);
+        const cache = await caches.open(SHELL_CACHE);
+        if (fresh && fresh.ok) cache.put('/', fresh.clone());
+        return fresh;
+      } catch {
+        return (await caches.match('/', { ignoreSearch: true }))
+          || (await caches.match('/offline.html'))
+          || Response.error();
+      }
+    })());
+    return;
+  }
+
+  if (url.origin !== self.location.origin) {
+    // capas de livros e outras imagens externas: cache com revalidação,
+    // para a capa do livro baixado continuar aparecendo offline
+    if (request.destination === 'image')
+      event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE)
+        .catch(() => Response.error()));
+    return;
+  }
+
+  // API nunca entra em cache do SW (conta, sessão, dados vivos).
+  // O texto dos livros baixados vive no IndexedDB, não aqui.
+  if (url.pathname.startsWith('/api/')) return;
+
+  // Código do app: sempre a versão nova quando há rede.
+  if (url.pathname === '/app.js' || url.pathname === '/styles.css'
+      || url.pathname === '/index.html' || url.pathname === '/'
+      || url.pathname === '/manifest.webmanifest' || url.pathname === '/sw.js') {
+    event.respondWith(networkFirst(request, SHELL_CACHE)
+      .catch(() => caches.match('/offline.html')));
+    return;
+  }
+
+  // Demais arquivos do site (ícones, vendor 3D, modelos, sons):
+  // rápidos do cache, revalidados em segundo plano.
+  event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE)
+    .catch(() => Response.error()));
+});
