@@ -8,6 +8,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { BIBLOS_CATALOG, BIBLOS_PHOTOS } = require('./biblos-catalog');
 const { sendMail, mailStatus } = require('./lib/mailer');
@@ -314,6 +315,16 @@ const SEED_COVERS = {
   '9786580309313': 'https://m.media-amazon.com/images/P/6580309318.01.LZZZZZZZ.jpg', // Torto Arado
   '9786558380543': 'https://m.media-amazon.com/images/P/6558380544.01.LZZZZZZZ.jpg', // A Biblioteca da Meia-Noite
   '9788572328411': 'https://m.media-amazon.com/images/P/8572328416.01.LZZZZZZZ.jpg', // O Morro dos Ventos Uivantes
+  /* Clássicos brasileiros acrescentados na v60 (capas conferidas uma a uma:
+     edição brasileira do ISBN, imagem carregando em 2026-12-22) */
+  '9788525406682': 'https://m.media-amazon.com/images/P/8525406686.01.LZZZZZZZ.jpg', // Quincas Borba (L&PM Pocket)
+  '9788534234764': 'https://m.media-amazon.com/images/P/8534234760.01.LZZZZZZZ.jpg', // Helena (IBEP)
+  '9788563560148': 'https://m.media-amazon.com/images/P/856356014X.01.LZZZZZZZ.jpg', // Papéis Avulsos (Penguin-Companhia)
+  '9788525406750': 'https://m.media-amazon.com/images/P/8525406759.01.LZZZZZZZ.jpg', // Senhora (L&PM Pocket)
+  '9788508154210': 'https://m.media-amazon.com/images/P/8508154216.01.LZZZZZZZ.jpg', // A Moreninha (Ática)
+  '9788582850343': 'https://m.media-amazon.com/images/P/8582850344.01.LZZZZZZZ.jpg', // O Cortiço (Penguin-Companhia)
+  '9788574806686': 'https://m.media-amazon.com/images/P/8574806684.01.LZZZZZZZ.jpg', // O Guarani (Ateliê Editorial)
+  '9788502067196': 'https://m.media-amazon.com/images/P/8502067192.01.LZZZZZZZ.jpg', // Triste Fim de Policarpo Quaresma (Saraiva)
 };
 const seedCover = isbn => SEED_COVERS[isbn] || cover(isbn);
 const SEED_BOOKS = [
@@ -391,6 +402,36 @@ const PUBLIC_DOMAIN_TEXTS = {
       'INVERNO','FESTA','BALEIA','CONTAS','O SOLDADO AMARELO','O MUNDO COBERTO DE PENAS','FUGA'],
     urls: ['https://archive.org/download/vidas-secas-v-1.00/Vidas_Secas_v1.00_djvu.txt',
            'https://archive.org/stream/vidas-secas-v-1.00/Vidas_Secas_v1.00_djvu.txt'] }, // Vidas Secas
+  /* Clássicos brasileiros da v60: o texto completo, já limpo e dividido
+     em capítulos a partir da fonte indicada, viaja no repositório em
+     textos/<obra>.json.gz.b64 (gzip+base64, como os GLBs/ícones, porque
+     o push só aceita texto) e é importado para o banco no boot pela
+     migração idempotente — sem depender de baixar a fonte de novo.
+     Grafia da edição-fonte (ortografia de época), sem modernização. */
+  '9788525406682': { lang: 'pt', lang_label: 'português', bundled: 'quincas-borba',
+    source_label: 'Project Gutenberg (eBook 55682, edição Garnier de 1891)',
+    source_url: 'https://www.gutenberg.org/ebooks/55682', urls: gutenberg(55682) }, // Quincas Borba
+  '9788534234764': { lang: 'pt', lang_label: 'português', bundled: 'helena',
+    source_label: 'Project Gutenberg (eBook 67162, edição Garnier de 1876)',
+    source_url: 'https://www.gutenberg.org/ebooks/67162', urls: gutenberg(67162) }, // Helena
+  '9788563560148': { lang: 'pt', lang_label: 'português', bundled: 'papeis-avulsos',
+    source_label: 'Project Gutenberg (eBook 57001, edição Lombaerts de 1882)',
+    source_url: 'https://www.gutenberg.org/ebooks/57001', urls: gutenberg(57001) }, // Papéis Avulsos
+  '9788525406750': { lang: 'pt', lang_label: 'português', bundled: 'senhora',
+    source_label: 'Wikisource em português (transcrição da obra de 1875)',
+    source_url: 'https://pt.wikisource.org/wiki/Senhora', urls: [] }, // Senhora
+  '9788508154210': { lang: 'pt', lang_label: 'português', bundled: 'a-moreninha',
+    source_label: 'Wikisource em português (4ª edição, 1860, páginas revisadas do djvu)',
+    source_url: 'https://pt.wikisource.org/wiki/A_Moreninha_(1860)', urls: [] }, // A Moreninha
+  '9788582850343': { lang: 'pt', lang_label: 'português', bundled: 'o-cortico',
+    source_label: 'Project Gutenberg (eBook 69187, 4ª edição Garnier de 1897)',
+    source_url: 'https://www.gutenberg.org/ebooks/69187', urls: gutenberg(69187) }, // O Cortiço
+  '9788574806686': { lang: 'pt', lang_label: 'português', bundled: 'o-guarani',
+    source_label: 'Project Gutenberg (eBooks 67724 e 67725, 5ª edição Garnier de 1883, tomos 1 e 2)',
+    source_url: 'https://www.gutenberg.org/ebooks/67724', urls: gutenberg(67724) }, // O Guarani
+  '9788502067196': { lang: 'pt', lang_label: 'português', bundled: 'triste-fim-de-policarpo-quaresma',
+    source_label: 'Project Gutenberg (eBook 67535, edição Revista dos Tribunais de 1915)',
+    source_url: 'https://www.gutenberg.org/ebooks/67535', urls: gutenberg(67535) }, // Triste Fim de Policarpo Quaresma
   // original em outro idioma (tradução portuguesa ainda protegida)
   '9788535914842': { lang: 'en', lang_label: 'inglês (original)', source_label: 'Faded Page / Distributed Proofreaders Canada',
     source_url: 'https://www.fadedpage.com/showbook.php?pid=20120511',
@@ -543,6 +584,53 @@ function splitChapters(rawText, cfg) {
   if (cur.length) parts.push(cur);
   return parts.map((ps, i) => ({ title: `Parte ${i + 1}`, paras: ps }));
 }
+/* Texto embutido no repositório (textos/<obra>.json.gz.b64): JSON
+   {titulo,autor,ano,fonte,capitulos:[{titulo,texto}]} comprimido em
+   gzip e codificado em base64 para o push só de texto. O servidor
+   monta de volta aqui; nada é baixado de fora para estas obras. */
+const bundledTextCache = new Map();
+function loadBundledText(slug) {
+  if (bundledTextCache.has(slug)) return bundledTextCache.get(slug);
+  let data = null;
+  try {
+    const file = path.join(__dirname, 'textos', slug + '.json.gz.b64');
+    const b64 = fs.readFileSync(file, 'utf8').replace(/\s+/g, '');
+    data = JSON.parse(zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8'));
+    if (!data || !Array.isArray(data.capitulos) || !data.capitulos.length) data = null;
+  } catch (e) {
+    console.error(`Texto embutido indisponível (${slug}):`, e.message);
+    data = null;
+  }
+  bundledTextCache.set(slug, data);
+  return data;
+}
+/* Grava o texto embutido em book_texts/book_chapters preservando os
+   capítulos e títulos da fonte. Idempotente: apaga os capítulos do
+   livro e regrava na mesma transação (mesmo padrão do download). */
+async function importBundledBookText(book, cfg) {
+  const data = loadBundledText(cfg.bundled);
+  if (!data) return null;
+  const chapters = data.capitulos
+    .map(c => ({ title: String(c.titulo || '').slice(0, 180), body: String(c.texto || '') }))
+    .filter(c => c.body.trim().length > 0);
+  if (!chapters.length) return null;
+  await dbTransaction(async () => {
+    await dbRun('DELETE FROM book_chapters WHERE book_id=?', book.id);
+    await dbRun(`INSERT INTO book_texts(book_id,isbn,lang,source_label,source_url,note,chapter_count)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET isbn=excluded.isbn,lang=excluded.lang,
+      source_label=excluded.source_label,source_url=excluded.source_url,note=excluded.note,
+      chapter_count=excluded.chapter_count,fetched_at=datetime('now')`,
+      book.id, book.isbn, cfg.lang, cfg.source_label, cfg.source_url, cfg.note || '', chapters.length);
+    for (let i = 0; i < chapters.length; i++) {
+      const body = chapters[i].body;
+      await dbRun('INSERT INTO book_chapters(book_id,idx,title,body,chars,page_count) VALUES(?,?,?,?,?,?)',
+        book.id, i, chapters[i].title, body, body.length, chapterPageCount(body.split('\n\n')));
+    }
+  });
+  const totalChars = chapters.reduce((s, c) => s + c.body.length, 0);
+  console.log(`Texto em domínio público importado do repositório: ${book.title} (${chapters.length} capítulos, ${totalChars} caracteres, fonte: ${cfg.source_label})`);
+  return await dbGet('SELECT * FROM book_texts WHERE book_id=?', book.id);
+}
 const bookTextInFlight = new Map();
 async function ensureBookText(book) {
   const cfg = pdConfig(book);
@@ -552,7 +640,16 @@ async function ensureBookText(book) {
   if (bookTextInFlight.has(book.id)) return bookTextInFlight.get(book.id);
   const job = (async () => {
     let lastErr = null;
-    for (const url of cfg.urls) {
+    /* Obras com texto embutido no repositório: importa dele (capítulos
+       e títulos fiéis à fonte), sem baixar nada. As urls ficam só como
+       reserva se o arquivo embutido faltar. */
+    if (cfg.bundled) {
+      try {
+        const imported = await importBundledBookText(book, cfg);
+        if (imported && imported.chapter_count > 0) return imported;
+      } catch (e) { lastErr = e; }
+    }
+    for (const url of cfg.urls || []) {
       try {
         const r = await fetch(url, { redirect: 'follow',
           headers: { 'User-Agent': 'Biblibooks/1.1 (leitura em dominio publico)' },
@@ -601,6 +698,109 @@ async function prefetchPublicDomainTexts() {
   } catch (e) { console.error('Pré-carga de textos em domínio público falhou:', e.message); }
 }
 
+/* ---------- clássicos brasileiros da v60 (mais leitura em português) ----------
+   8 obras em domínio público com texto completo embutido (textos/).
+   O seed() só insere em tabela vazia, então a entrada em produção é
+   esta migração por ISBN, rodada em todo boot e idempotente:
+   - livro que falta é inserido; o que já existe tem só os dados do
+     catálogo oficial atualizados (capa/sinopse/classificação), sem
+     tocar em biblioteca, diário, posições ou qualquer dado de usuário;
+   - o texto é importado se faltar ou se a contagem de capítulos
+     divergir da fonte embutida; rodar de novo não duplica nada.
+   ISBN = edição brasileira atual (chave de casamento, como nos 12
+   textos anteriores), capa oficial dessa edição conferida uma a uma.
+   Páginas estimadas das palavras do texto (÷ ~250), como no staging. */
+const NEW_CLASSICS = [
+  { isbn: '9788525406682', title: 'Quincas Borba', author: 'Machado de Assis', genre: 'Romance',
+    pages: 302, year: 1891, publisher: 'L&PM', age_rating: 'Livre', triggers: 'loucura, exploração social',
+    synopsis: 'Rubião, ex-professor do interior, herda a fortuna e o cachorro do filósofo Quincas Borba e se muda para o Rio de Janeiro, onde o casal Palha o envolve em negócios e no amor por Sofia. A ascensão vira exploração, ciúme e loucura, sob a filosofia do “ao vencedor, as batatas”.' },
+  { isbn: '9788534234764', title: 'Helena', author: 'Machado de Assis', genre: 'Romance',
+    pages: 223, year: 1876, publisher: 'IBEP', age_rating: 'Livre', triggers: '',
+    synopsis: 'Ao morrer, o conselheiro Vale reconhece em testamento uma filha, Helena, que passa a viver com a família no Rio Comprido e desperta o amor de Estácio, o filho legítimo. Um segredo sobre a origem dela ameaça o romance e a honra da casa.' },
+  { isbn: '9788563560148', title: 'Papéis Avulsos', author: 'Machado de Assis', genre: 'Contos',
+    pages: 214, year: 1882, publisher: 'Penguin-Companhia', age_rating: 'Livre', triggers: 'loucura, sátira social',
+    synopsis: 'Doze contos, incluindo “O Alienista” (o Dr. Simão Bacamarte interna a cidade de Itaguaí na Casa Verde), “Teoria do Medalhão”, “O Espelho” e “A Sereníssima República”. Sátira da ciência, da vaidade e da política do Segundo Reinado.' },
+  { isbn: '9788525406750', title: 'Senhora', author: 'José de Alencar', genre: 'Romance',
+    pages: 308, year: 1875, publisher: 'L&PM', age_rating: 'Livre', triggers: '',
+    synopsis: 'Aurélia Camargo, moça pobre rejeitada por Fernando Seixas, herda uma fortuna e “compra” o casamento com ele por cem contos de réis, invertendo a relação de poder entre os dois. Em quatro partes (O Preço, Quitação, Posse, Resgate), o contrato vira disputa de orgulho e amor.' },
+  { isbn: '9788508154210', title: 'A Moreninha', author: 'Joaquim Manuel de Macedo', genre: 'Romance',
+    pages: 191, year: 1844, publisher: 'Ática', age_rating: 'Livre', triggers: '',
+    synopsis: 'Augusto, estudante de medicina que se diz incapaz de amar por mais de quinze dias, aposta com os amigos e se apaixona por Carolina, a travessa “moreninha”, durante um fim de semana na ilha da avó dela. O primeiro best-seller brasileiro.' },
+  { isbn: '9788582850343', title: 'O Cortiço', author: 'Aluísio Azevedo', genre: 'Romance',
+    pages: 318, year: 1890, publisher: 'Penguin-Companhia', age_rating: '18',
+    triggers: 'violência, sexualidade, exploração social',
+    synopsis: 'João Romão, vendeiro português ambicioso, constrói um cortiço no Rio e enriquece explorando os moradores, enquanto o ambiente mistura trabalhadores, lavadeiras, capoeiras e o vizinho Miranda. Romance naturalista em que o cortiço vira personagem coletiva, entre desejo, violência e determinismo social.' },
+  { isbn: '9788574806686', title: 'O Guarani', author: 'José de Alencar', genre: 'Romance',
+    pages: 434, year: 1857, publisher: 'Ateliê Editorial', age_rating: 'Livre', triggers: 'violência (batalhas)',
+    synopsis: 'Em 1604, o índio goitacá Peri serve com devoção absoluta a Cecília, filha do fidalgo português D. Antônio de Mariz, numa casa-fortaleza cercada pela mata. Traição de Loredano, ataque dos aimorés e a catástrofe final testam essa lealdade.' },
+  { isbn: '9788502067196', title: 'Triste Fim de Policarpo Quaresma', author: 'Lima Barreto', genre: 'Romance',
+    pages: 262, year: 1915, publisher: 'Saraiva', age_rating: 'Livre', triggers: 'violência política, desilusão',
+    synopsis: 'O major Policarpo Quaresma, funcionário público patriota e idealista, tenta reformar o Brasil pelo tupi-guarani, pela agricultura e, por fim, alistando-se na Revolta da Armada ao lado de Floriano Peixoto. Cada projeto esbarra na burocracia, no interesse e na violência do poder.' },
+];
+async function migrateNewClassics() {
+  for (const c of NEW_CLASSICS) {
+    const existing = await dbGet('SELECT * FROM books WHERE isbn=?', c.isbn);
+    let book;
+    if (!existing) {
+      const info = await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`, c.title, c.author, c.synopsis, c.genre, c.pages, c.year,
+        c.isbn, seedCover(c.isbn), c.publisher, c.age_rating, c.triggers);
+      book = await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid));
+      console.log(`Catálogo: clássico acrescentado — ${c.title} (${c.author})`);
+    } else {
+      /* Só os dados do catálogo oficial; nunca apaga nem altera dados
+         de usuários ligados ao livro (biblioteca, diário, posição). */
+      await dbRun(`UPDATE books SET title=?,author=?,synopsis=?,genre=?,pages=?,year=?,
+        cover_url=?,publisher=?,age_rating=?,triggers=? WHERE id=?`,
+        c.title, c.author, c.synopsis, c.genre, c.pages, c.year,
+        seedCover(c.isbn), c.publisher, c.age_rating, c.triggers, existing.id);
+      book = await dbGet('SELECT * FROM books WHERE id=?', existing.id);
+    }
+    const cfg = pdConfig(book);
+    if (!cfg || !cfg.bundled) continue;
+    const data = loadBundledText(cfg.bundled);
+    if (!data) continue;
+    const have = await dbGet('SELECT chapter_count FROM book_texts WHERE book_id=?', book.id);
+    const stored = have ? (await dbGet('SELECT COUNT(*) c FROM book_chapters WHERE book_id=?', book.id)).c : 0;
+    if (!have || have.chapter_count !== data.capitulos.length || stored !== data.capitulos.length)
+      await importBundledBookText(book, cfg);
+  }
+}
+
+/* Humor/temas dos livros com texto completo, para a recomendação por
+   tempo+humor. Metadados reais do catálogo/staging (gênero, temas e
+   tom de cada obra); o tempo vem da contagem real de caracteres dos
+   capítulos guardados, nunca de chute sobre o conteúdo. */
+const READING_MOODS = {
+  '9788572322648': { moods: ['profundo', 'emocionante'], themes: 'ciúme, memória, ironia' }, // Dom Casmurro
+  '9788572322556': { moods: ['engracado', 'profundo'], themes: 'ironia, vaidade, morte' }, // Memórias Póstumas
+  '9788572322624': { moods: ['emocionante', 'aventura'], themes: 'amor, natureza, lenda' }, // Iracema
+  '9788503009494': { moods: ['profundo', 'emocionante'], themes: 'seca, família, dignidade' }, // Vidas Secas
+  '9788525406682': { moods: ['profundo', 'engracado'], themes: 'ambição, loucura, ironia' }, // Quincas Borba
+  '9788534234764': { moods: ['emocionante', 'leve'], themes: 'amor impossível, segredo de família' }, // Helena
+  '9788563560148': { moods: ['engracado', 'profundo', 'leve'], themes: 'sátira, loucura e razão, vaidade' }, // Papéis Avulsos
+  '9788525406750': { moods: ['emocionante', 'leve'], themes: 'dinheiro e casamento, orgulho, amor' }, // Senhora
+  '9788508154210': { moods: ['leve', 'engracado', 'emocionante'], themes: 'amor juvenil, aposta, costumes da Corte' }, // A Moreninha
+  '9788582850343': { moods: ['profundo', 'emocionante'], themes: 'ambição, exploração, cidade' }, // O Cortiço
+  '9788574806686': { moods: ['aventura', 'emocionante'], themes: 'honra, natureza brasileira, lealdade' }, // O Guarani
+  '9788502067196': { moods: ['profundo', 'engracado'], themes: 'nacionalismo, burocracia, desilusão' }, // Policarpo Quaresma
+  '9788535914842': { moods: ['profundo', 'emocionante'], themes: 'vigilância, poder, liberdade' }, // 1984 (inglês)
+  '9788572328824': { moods: ['leve', 'emocionante', 'engracado'], themes: 'orgulho, preconceito, amor' }, // Orgulho e Preconceito (inglês)
+  '9788522005231': { moods: ['leve', 'profundo'], themes: 'amizade, infância, imaginação' }, // O Pequeno Príncipe (francês)
+  '9788573265368': { moods: ['profundo', 'emocionante'], themes: 'culpa, crime, redenção' }, // Crime e Castigo (inglês)
+  '9788594541475': { moods: ['emocionante', 'aventura'], themes: 'terror, vampiro, mistério' }, // Drácula (inglês)
+  '9788525056101': { moods: ['leve', 'engracado', 'aventura'], themes: 'absurdo, imaginação, infância' }, // Alice (inglês)
+  '9788572328381': { moods: ['aventura', 'emocionante'], themes: 'mistério, investigação' }, // Um Estudo em Vermelho (inglês)
+  '9788572328411': { moods: ['emocionante', 'profundo'], themes: 'amor obsessivo, vingança' }, // O Morro dos Ventos Uivantes (inglês)
+};
+const MOOD_LABELS = { leve: 'leve', emocionante: 'emocionante', engracado: 'engraçado',
+  profundo: 'profundo', aventura: 'aventura' };
+/* Estimativa honesta a partir dos caracteres reais do capítulo:
+   ~5,8 caracteres por palavra (com espaço) e 200 palavras/minuto,
+   a mesma base das estimativas do staging. */
+const estWords = chars => Math.max(1, Math.round((chars || 0) / 5.8));
+const estMinutes = chars => Math.max(1, Math.round(estWords(chars) / 200));
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -614,6 +814,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Enemies to lovers','trope','Trope de romance em que personagens que começam como rivais se apaixonam ao longo da história.');
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Domínio público','conceito','Obras cujos direitos autorais expiraram e podem ser lidas e compartilhadas livremente. No Brasil, em regra 70 anos após a morte do autor.');}
   await seed();
+  await migrateNewClassics();
 }
 
 /* ---------- utilidades ---------- */
@@ -948,6 +1149,105 @@ async function api(req, res, url) {
     let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)} ${genre ? 'AND genre=?' : ''}
       ORDER BY title LIMIT 200`, ...(genre ? [q, q, genre] : [q, q])));
     return send(res, 200, { books: await mapBooks(rows, user?.id) });
+  }
+  /* Recomendação por tempo + humor: "tenho 10 minutos, quero algo
+     leve". Só livros com texto completo já guardado; o tempo de cada
+     capítulo sai dos caracteres reais dele (estMinutes). Um toque no
+     cliente abre direto naquele capítulo. Livro 18+ só entra para
+     quem está logado e é maior de idade confirmado. */
+  if (route === 'recomendacao' && method === 'GET') {
+    const minutos = [5, 10, 20, 30].includes(+url.searchParams.get('minutos'))
+      ? +url.searchParams.get('minutos') : 10;
+    const humor = MOOD_LABELS[url.searchParams.get('humor')] ? url.searchParams.get('humor') : 'leve';
+    /* 30 = "30+ min": sem pressa, aceita capítulo de até ~45 min e
+       prefere os mais substanciosos; nos demais, o capítulo precisa
+       caber no tempo escolhido. */
+    const maxMinutes = minutos === 30 ? 45 : minutos;
+    const target = minutos === 30 ? 32 : minutos;
+    const canAdult = !!(user && ageOf(user) >= 18);
+    const rows = await dbAll(`SELECT b.*, bc.idx AS ch_idx, bc.title AS ch_title, bc.chars AS ch_chars,
+        (SELECT COALESCE(SUM(chars),0) FROM book_chapters t WHERE t.book_id=b.id) AS total_chars,
+        (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
+      FROM books b JOIN book_chapters bc ON bc.book_id=b.id
+      JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0
+      WHERE bc.chars >= 900`);
+    /* Diário/biblioteca reais de quem está logado: gênero bem avaliado
+       ganha um empurrão; livro já lido sai da frente (sem inventar). */
+    const likedGenres = new Set(); const finished = new Set();
+    if (user) {
+      for (const r of await dbAll(`SELECT DISTINCT b.genre FROM diary d JOIN books b ON b.id=d.book_id
+        WHERE d.user_id=? AND d.rating>=4`, user.id)) if (r.genre) likedGenres.add(r.genre);
+      for (const r of await dbAll("SELECT book_id FROM library WHERE user_id=? AND status='lidos'", user.id))
+        finished.add(r.book_id);
+    }
+    const frontMatter = /^(advert[êe]ncia|ao leitor|dedicat[óo]ria|duas palavras|notas do autor|pref[áa]cio|pr[óo]logo do autor)/i;
+    const byBook = new Map();
+    for (const r of rows) {
+      const cfg = pdConfig(r);
+      if (!cfg) continue;
+      if (!canAdult && isAdultBook(r)) continue;
+      if (frontMatter.test(String(r.ch_title || '').trim())) continue;
+      const meta = READING_MOODS[String(r.isbn || '').replace(/[^0-9Xx]/g, '')] || { moods: [], themes: '' };
+      const mins = estMinutes(r.ch_chars);
+      if (mins > maxMinutes) continue;
+      const moodHit = meta.moods.includes(humor);
+      let score = (moodHit ? 100 : 0)
+        + (cfg.lang === 'pt' ? 20 : 0)
+        - Math.abs(Math.log(Math.max(mins, 1) / target)) * 42
+        - Math.min(r.ch_idx, 24) * 0.45
+        + (r.ch_idx <= 1 ? 8 : 0)
+        + (likedGenres.has(r.genre) ? 10 : 0)
+        - (finished.has(r.id) ? 60 : 0);
+      const prev = byBook.get(r.id);
+      if (!prev || score > prev.score)
+        byBook.set(r.id, { row: r, cfg, meta, moodHit, score, mins });
+    }
+    let picks = [...byBook.values()].sort((a, b) => b.score - a.score);
+    /* Humor pedido primeiro; só relaxa se quase nada couber no tempo. */
+    const moodPicks = picks.filter(p => p.moodHit);
+    if (moodPicks.length >= 3) picks = moodPicks;
+    picks = picks.slice(0, 6);
+    const items = [];
+    for (const p of picks) {
+      const book = await bookWithStats(p.row, user?.id);
+      items.push({
+        book,
+        chapter: { idx: p.row.ch_idx, title: p.row.ch_title, chars: p.row.ch_chars,
+          words_est: estWords(p.row.ch_chars), minutes_est: p.mins },
+        themes: p.meta.themes,
+        reason: (p.moodHit
+            ? `${MOOD_LABELS[humor][0].toUpperCase() + MOOD_LABELS[humor].slice(1)}`
+              + (p.meta.themes ? ` · ${p.meta.themes}` : '')
+            : `Também cabe no seu tempo${p.meta.themes ? ` · ${p.meta.themes}` : ''}`)
+          + (p.cfg.lang !== 'pt' ? ` · texto em ${p.cfg.lang_label}` : ''),
+      });
+    }
+    /* E o livro inteiro, para continuar depois: mesmo humor, tempo
+       total estimado dos caracteres reais de todos os capítulos. */
+    const wholeSeen = new Set(items.map(i => i.book.id));
+    const whole = [];
+    const wholeRows = await dbAll(`SELECT b.*,
+        (SELECT COALESCE(SUM(chars),0) FROM book_chapters t WHERE t.book_id=b.id) AS total_chars,
+        (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
+      FROM books b JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0`);
+    for (const r of wholeRows) {
+      const cfg = pdConfig(r);
+      if (!cfg || wholeSeen.has(r.id)) continue;
+      if (!canAdult && isAdultBook(r)) continue;
+      const meta = READING_MOODS[String(r.isbn || '').replace(/[^0-9Xx]/g, '')] || { moods: [], themes: '' };
+      if (!meta.moods.includes(humor)) continue;
+      whole.push({ row: r, cfg, meta,
+        score: (cfg.lang === 'pt' ? 20 : 0) + (likedGenres.has(r.genre) ? 10 : 0)
+          - (finished.has(r.id) ? 60 : 0) - estMinutes(r.total_chars) / 60 });
+    }
+    whole.sort((a, b) => b.score - a.score);
+    const books = [];
+    for (const p of whole.slice(0, 4)) {
+      books.push({ book: await bookWithStats(p.row, user?.id),
+        total_chapters: p.row.total_chapters,
+        total_minutes_est: estMinutes(p.row.total_chars), themes: p.meta.themes });
+    }
+    return send(res, 200, { minutos, humor, humor_label: MOOD_LABELS[humor], items, books });
   }
   if (route === 'books' && method === 'POST') {
     if (needAuth()) return;

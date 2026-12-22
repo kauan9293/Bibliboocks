@@ -2076,3 +2076,32 @@ html[data-theme="dark"] .auth-alt a{color:var(--sky-300)}
 .share-actions{margin:.4rem 0 1rem}
 .biblo3d-ghost.share-ghost{display:inline-flex;align-items:center;gap:.45rem;cursor:pointer}
 .biblo3d-ghost.share-ghost .icon{width:17px;height:17px}
+
+/* Recomendação por tempo + humor (v60): chips discretos, resultado
+   com capa e um toque para abrir direto no capítulo */
+.mood-picker{margin:1.2rem 0}
+.mood-picker>h2{margin-bottom:.3rem}
+.mood-picker>p{margin:.2rem 0 .8rem}
+.mood-row{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;margin:.35rem 0}
+.mood-label{flex:none;width:52px;font-weight:700;color:var(--heading);font-size:.9rem}
+.mood-chips{margin:0}
+.mood-results{margin-top:1rem}
+.mood-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1rem}
+.mood-result{display:flex;gap:.9rem;align-items:stretch;padding:.85rem;
+  border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface-2,var(--surface))}
+.mood-cover{flex:none;width:72px;display:block}
+.mood-cover .cover{width:72px;height:108px}
+.mood-result-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:.28rem}
+.mood-result-body h3{font-family:var(--serif);font-size:1.08rem;line-height:1.25;margin:0}
+.mood-result-body h3 a{color:var(--heading)}
+.mood-result-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:auto;padding-top:.5rem}
+.mood-whole{margin:.9rem 0 0}
+.mood-note{margin:.55rem 0 0}
+html[data-theme="dark"] .mood-result-actions .btn.secondary{color:var(--sky-300);background:var(--surface)}
+@media(max-width:767px){
+  .mood-grid{grid-template-columns:1fr}
+  .mood-label{width:100%}
+  .mood-cover{width:60px}
+  .mood-cover .cover{width:60px;height:90px}
+  .mood-result-actions .btn{flex:1 1 auto}
+}

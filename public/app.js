@@ -320,7 +320,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57, mantido na v59)
+   PWA + leitura offline (assets v57, mantido na v60)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -329,7 +329,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v59';
+const APP_VERSION = 'v60';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -897,6 +897,95 @@ function bookCard(b) {
     <div class="small">${b.avg_rating ? `${icon('star','icon icon-sm star-ic')} ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
     ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ` <span class="fav-ic">${icon('heart','icon icon-sm')}</span>` : ''}</div></article>`;
 }
+/* ---------- recomendação por tempo + humor (v60) ----------
+   "Tenho 10 minutos, quero algo leve": tempo e humor geram capítulos
+   reais que cabem no tempo (contagem do servidor), e um toque abre
+   direto naquele capítulo, no modo de leitura que a pessoa usa. */
+const MOOD_TIMES = [[5, '5 min'], [10, '10 min'], [20, '20 min'], [30, '30+ min']];
+const MOOD_OPTIONS = [['leve', 'Leve'], ['emocionante', 'Emocionante'], ['engracado', 'Engraçado'],
+  ['profundo', 'Profundo'], ['aventura', 'Aventura']];
+function openReaderAtChapter(b, chapterIdx) {
+  registerBook(b);
+  if (readerModePref() === 'kindle') openKindleReader(b, { startChapter: chapterIdx });
+  else openBookReader(b, { startChapter: chapterIdx });
+}
+function moodPickerHtml() {
+  return `<section class="card mood-picker" data-mood-picker aria-label="Recomendação por tempo e humor">
+    <h2>${icon('clock', 'icon icon-sm')} Quanto tempo você tem?</h2>
+    <p class="muted small">Escolha o tempo e o humor: a gente sugere um capítulo de verdade, de um clássico com texto completo, que cabe nesse tempo.</p>
+    <div class="mood-row"><span class="mood-label">Tempo</span>
+      <span class="chips mood-chips">${MOOD_TIMES.map(([v, l]) =>
+        `<button type="button" class="chip${v === 10 ? ' active' : ''}" data-mood-time="${v}" aria-pressed="${v === 10}">${l}</button>`).join('')}</span></div>
+    <div class="mood-row"><span class="mood-label">Humor</span>
+      <span class="chips mood-chips">${MOOD_OPTIONS.map(([v, l]) =>
+        `<button type="button" class="chip${v === 'leve' ? ' active' : ''}" data-mood="${v}" aria-pressed="${v === 'leve'}">${l}</button>`).join('')}</span></div>
+    <div class="mood-results" data-mood-results aria-live="polite">
+      <p class="muted small">Procurando um capítulo de uns 10 minutos, bem leve…</p></div>
+  </section>`;
+}
+function moodResultCard(item) {
+  const b = item.book; registerBook(b);
+  return `<article class="mood-result">
+    <a class="mood-cover" href="#/livro/${b.id}" aria-label="Página de ${esc(b.title)}">${coverImg(b)}</a>
+    <div class="mood-result-body">
+      <h3><a href="#/livro/${b.id}">${esc(b.title)}</a></h3>
+      <div class="muted small">${esc(b.author)}${b.year ? ' · ' + b.year : ''}</div>
+      <div class="small"><strong>${esc(item.chapter.title)}</strong></div>
+      <div class="muted small">${icon('clock', 'icon icon-sm')} ≈ ${item.chapter.minutes_est} min · ≈ ${item.chapter.words_est.toLocaleString('pt-BR')} palavras · ${esc(item.reason)}</div>
+      <div class="mood-result-actions">
+        <button type="button" class="btn small" data-mood-read="${b.id}" data-mood-chapter="${item.chapter.idx}">${icon('play', 'icon icon-sm')} Ler este capítulo</button>
+        <a class="btn small secondary" href="#/livro/${b.id}">Ver o livro</a>
+      </div>
+    </div></article>`;
+}
+function bindMoodPicker(root = document) {
+  root.querySelectorAll('[data-mood-picker]').forEach(box => {
+    if (box.dataset.bound) return;
+    box.dataset.bound = '1';
+    let minutos = 10, humor = 'leve', seq = 0;
+    const results = box.querySelector('[data-mood-results]');
+    const load = async () => {
+      const mine = ++seq;
+      results.innerHTML = '<p class="muted small">Procurando capítulos que cabem no seu tempo…</p>';
+      try {
+        const d = await api(`/recomendacao?minutos=${minutos}&humor=${humor}`);
+        if (mine !== seq || !document.body.contains(box)) return;
+        if (!d.items.length) {
+          results.innerHTML = `<p class="muted small">Nenhum capítulo ${esc(d.humor_label)} coube em ${minutos === 30 ? '30+ min' : minutos + ' min'} agora. Tente um pouco mais de tempo ou outro humor.</p>`;
+          return;
+        }
+        const whole = (d.books || []).length
+          ? `<p class="mood-whole small"><strong>Para continuar depois, o livro inteiro:</strong> ${d.books.map(x => {
+              registerBook(x.book);
+              const h = Math.floor(x.total_minutes_est / 60), m = x.total_minutes_est % 60;
+              return `<a href="#/livro/${x.book.id}">${esc(x.book.title)}</a> <span class="muted">(≈ ${h ? h + 'h' + (m ? String(m).padStart(2, '0') : '') : m + ' min'} · ${x.total_chapters} capítulos)</span>`;
+            }).join(' · ')}</p>` : '';
+        results.innerHTML = `<div class="mood-grid">${d.items.map(moodResultCard).join('')}</div>${whole}
+          <p class="muted small mood-note">Tempo estimado a 200 palavras por minuto, pela contagem real de cada capítulo. A posição fica salva, como em qualquer leitura.</p>`;
+        results.querySelectorAll('[data-mood-read]').forEach(btn => btn.onclick = () => {
+          const b = bookRegistry.get(+btn.dataset.moodRead);
+          if (b) openReaderAtChapter(b, +btn.dataset.moodChapter);
+        });
+      } catch (e) {
+        if (mine !== seq) return;
+        results.innerHTML = `<p class="muted small">Não foi possível buscar sugestões agora. ${esc(e.message || '')}</p>`;
+      }
+    };
+    box.querySelectorAll('[data-mood-time]').forEach(btn => btn.onclick = () => {
+      minutos = +btn.dataset.moodTime;
+      box.querySelectorAll('[data-mood-time]').forEach(x => {
+        x.classList.toggle('active', x === btn); x.setAttribute('aria-pressed', x === btn); });
+      load();
+    });
+    box.querySelectorAll('[data-mood]').forEach(btn => btn.onclick = () => {
+      humor = btn.dataset.mood;
+      box.querySelectorAll('[data-mood]').forEach(x => {
+        x.classList.toggle('active', x === btn); x.setAttribute('aria-pressed', x === btn); });
+      load();
+    });
+    load();
+  });
+}
 function postCard(p) {
   return `<article class="card post"><div class="post-head"><div class="avatar">${initials(p.name)}</div>
     <div><strong>${esc(p.name)}</strong> <span class="muted">@${esc(p.username)}</span>
@@ -1026,11 +1115,13 @@ async function viewHome() {
     ? `<h2 class="section">${icon('download','icon section-ic')} Baixados neste aparelho</h2>
        <div class="continue-list">${downloads.map(downloadedRowHtml).join('')}</div>` : '';
   app.innerHTML = `${continuing.length ? continueHtml + heroHtml : heroHtml + continueHtml}
+    ${moodPickerHtml()}
     ${downloadsHtml}
     <h2 class="section">${icon('flame','icon section-ic')} Em alta no Biblibooks</h2><div class="grid">${d.trending.map(bookCard).join('')}</div>
     <h2 class="section">${icon('sparkle','icon section-ic')} Atividades recentes da comunidade</h2>
     ${d.activity.length ? d.activity.map(postCard).join('') : `<div class="empty"><img class="logo-img empty-logo" alt="">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! ${icon('heart','icon icon-sm')}</div>`}`;
   bindPosts();
+  bindMoodPicker(app);
   const badge = document.getElementById('unreadBadge');
   if (badge && d.unread) badge.textContent = ' ' + d.unread;
 }
@@ -1044,6 +1135,7 @@ async function viewExplore(params) {
     <div class="chips"><button class="chip ${!genre && !onlyPd ? 'active' : ''}" data-genre="">Todos</button>
     <button class="chip ${onlyPd ? 'active' : ''}" data-pd="1">${icon('book','icon icon-sm')} Ler agora · domínio público</button>
     ${genres.map(g => `<button class="chip ${genre === g ? 'active' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
+    ${moodPickerHtml()}
     <div class="grid">${books.map(bookCard).join('') || '<div class="empty">Nenhum livro encontrado.</div>'}</div>
     ${me ? `<div class="card"><h2>${icon('plus','icon icon-sm')} Cadastrar livro no catálogo</h2>
       <form id="newBook"><div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
@@ -1059,6 +1151,7 @@ async function viewExplore(params) {
   app.querySelectorAll('[data-genre]').forEach(c => c.onclick = () =>
     location.hash = '#/explorar' + (c.dataset.genre ? '?genre=' + encodeURIComponent(c.dataset.genre) : ''));
   app.querySelectorAll('[data-pd]').forEach(c => c.onclick = () => location.hash = '#/explorar?ler=1');
+  bindMoodPicker(app);
   const form = document.getElementById('newBook');
   if (form) form.onsubmit = async e => { e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
@@ -1969,7 +2062,9 @@ function openBookReader(b, opts = {}) {
         continueBtn.hidden = false;
       }
       updateIndicator(); setControls();
-      if (opts.startAtSaved && savedPos && (savedPos.chapter > 0 || savedPos.page > 0))
+      if (opts.startChapter != null)
+        jumpToPage(chapterPageIndex(opts.startChapter, 0));
+      else if (opts.startAtSaved && savedPos && (savedPos.chapter > 0 || savedPos.page > 0))
         jumpToPage(chapterPageIndex(savedPos.chapter, savedPos.page));
       else if (spread >= 1) render();
     }).catch(() => { /* sem texto agora: o folheio segue como antes */ });
@@ -2293,6 +2388,7 @@ function openKindleReader(b, opts = {}) {
     });
     let pos = d.position || null;
     if (!pos) { try { pos = JSON.parse(localStorage.getItem('bb-pos-' + b.id) || 'null'); } catch {} }
+    if (opts.startChapter != null) pos = { chapter: opts.startChapter, page: 0 };
     const startChapter = pos ? Math.min(pos.chapter || 0, d.chapters.length - 1) : 0;
     const entry = await loadChapter(startChapter);
     chapter = startChapter;

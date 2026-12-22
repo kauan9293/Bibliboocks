@@ -14,6 +14,33 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Mais clássicos em português + recomendação por tempo e humor
+
+O catálogo tem **36 livros, 20 com texto completo em domínio público**
+(selo “Ler agora · domínio público”). Na v60 entraram 8 clássicos
+brasileiros com o texto integral em português, importado no boot por
+migração idempotente por ISBN (rodar de novo não duplica nem apaga
+dados de usuários): **Quincas Borba**, **Helena** e **Papéis Avulsos**
+(Machado de Assis), **Senhora** e **O Guarani** (José de Alencar),
+**A Moreninha** (Joaquim Manuel de Macedo), **O Cortiço** (Aluísio
+Azevedo, classificado 18+ com avisos de conteúdo) e **Triste Fim de
+Policarpo Quaresma** (Lima Barreto). Fontes verificadas: Project
+Gutenberg e Wikisource em português, com a grafia da edição-fonte
+(ortografia de época). Os textos viajam no repositório em
+`textos/<obra>.json.gz.b64` (gzip+base64, como os GLBs/ícones, porque
+o push só aceita texto) e o servidor os importa para
+`book_texts`/`book_chapters` preservando capítulos e títulos — sumário,
+posição salva, folheio, modo Kindle e baixar offline funcionam igual
+aos demais clássicos.
+
+Na tela inicial e em Explorar, o módulo **“Quanto tempo você tem?”**
+recomenda por tempo (5/10/20/30+ min) e humor (leve, emocionante,
+engraçado, profundo, aventura): sugere capítulos reais que cabem no
+tempo, com estimativa pela contagem de caracteres de cada capítulo
+(≈200 palavras/min), e um toque abre direto naquele capítulo, no modo
+de leitura que a pessoa usa. Também mostra o livro inteiro para
+continuar depois, com o tempo total estimado.
+
 ## Aplicativo instalável e leitura offline (PWA)
 
 O Biblibooks pode ser instalado na tela inicial do celular/computador
