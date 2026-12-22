@@ -2494,7 +2494,7 @@ async function viewCompanion(){if(!me)return viewAuth();
  const origins=[...new Set(catalog.map(c=>c.origin).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
  app.innerHTML=`<h1>${icon('fox','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
  <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Leia, registre no diário e conquiste novos companheiros.</p>
- ${yumi?`<section class="card biblo-yumi">
+ ${yumi&&(!active||active.id!==yumi.id)?`<section class="card biblo-yumi">
    <div class="biblo-yumi-media"><button type="button" class="biblo-photo-btn" data-biblo3d="${yumi.id}" aria-label="Ver Yumi em 360 graus"><img class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks"><span class="biblo-3d-hint">Toque para girar em 360°</span></button></div>
    <div class="biblo-yumi-info"><span class="badge biblo-rarity-lendario">${icon('star','icon icon-sm')} Mascote oficial · lendário</span>
      <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
@@ -2585,7 +2585,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        <div class="biblo3d-shadow" aria-hidden="true"></div>
        ${isYumi?`<div class="biblo3d-model-wrap" id="biblo3dModelWrap"></div>
        <div class="biblo3d-loading" id="biblo3dLoading" role="status">Carregando a Yumi em 3D…</div>`:''}
-       <div class="biblo3d-mascot" id="biblo3dMascot">
+       <div class="biblo3d-mascot" id="biblo3dMascot"${isYumi?' hidden':''}>
          <img class="biblo3d-layer biblo3d-depth biblo3d-depth-2" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
         <img class="biblo3d-layer biblo3d-depth biblo3d-depth-1" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
         <img class="biblo3d-layer biblo3d-main" src="${esc(c.photo_url)}" alt="${esc(name)}, ${esc(c.species)}" draggable="false">
@@ -2609,7 +2609,7 @@ async function viewCompanion(){if(!me)return viewAuth();
      ring=overlay.querySelector('.biblo3d-ring');
    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
    let ry=0,rx=0,drag=null,raf=0,vel=0,modelActive=false;
-   const apply=()=>{
+   const apply=()=>{if(modelActive)return;
      const rad=ry*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad),side=Math.abs(sin);
      const flip=cos<0?-1:1, squeeze=Math.max(.16,Math.abs(cos));
      mascot.style.transform=`translateY(${Math.sin(rad*2)*6}px) rotateX(${rx}deg) scaleX(${flip*squeeze}) scale(${1+side*.04})`;
@@ -2643,10 +2643,10 @@ async function viewCompanion(){if(!me)return viewAuth();
    if(isYumi){
      /* Viewer 3D preguiçoso: o script (model-viewer 4.4.0, hospedado no
         próprio site em /vendor) e o
-        modelo só baixam quando a Yumi é aberta. Se algo falhar, a foto
-        atual continua no palco, girando do jeito simulado de antes. */
+        modelo só baixam quando a Yumi é aberta. A foto 2D fica escondida
+        e só aparece no lugar do modelo se o GLB/WebGL falhar. */
      const wrap=document.getElementById('biblo3dModelWrap'),loading=document.getElementById('biblo3dLoading');
-     const fail=()=>{if(!document.body.contains(overlay))return;wrap.remove();
+     const fail=()=>{if(modelActive||!document.body.contains(overlay))return;wrap.remove();
        mascot.hidden=false;loading.hidden=false;
        loading.textContent='Não deu para carregar o 3D agora — mostrando a foto da Yumi.';};
      const loadViewer=async()=>{
@@ -2681,7 +2681,7 @@ async function viewCompanion(){if(!me)return viewAuth();
          mv.setAttribute('rotation-per-second','12deg');}
        mv.addEventListener('load',()=>{if(!document.body.contains(overlay))return;
          modelActive=true;cancelAnimationFrame(raf);
-         mascot.hidden=true;loading.hidden=true;wrap.classList.add('ready');});
+         mascot.remove();loading.hidden=true;wrap.classList.add('ready');});
        mv.addEventListener('error',fail);
        wrap.appendChild(mv);
      }).catch(fail);
