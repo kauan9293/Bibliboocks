@@ -2588,7 +2588,10 @@ async function viewCompanion(){if(!me)return viewAuth();
       o Kauan mandou (lontra, lobo e dragão, nessa ordem), recortados
       no trecho mais limpo de cada um e normalizados (biblo-voz-v51);
       a síntese antiga fica só de reserva se o arquivo não carregar.
-      A boca abre e fecha pelo envelope real do áudio tocando. */
+      A boca abre e fecha pelo envelope real do áudio tocando. No Onyx,
+      o mesmo envelope também levanta a cabeça para o uivo (biblo-uivo-v52):
+      focinho para o céu, pescoço esticado, peito aberto e orelhas para
+      trás, sustentando no auge e voltando no fade-out. */
    const BIBLO_VOICES={
      /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
         fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
@@ -2608,7 +2611,7 @@ async function viewCompanion(){if(!me)return viewAuth();
          {start:0.03,dur:0.32,f0:[1500,2050,2380,1900],gain:0.95},
          {start:0.46,dur:0.36,f0:[1650,2250,2520,2050],gain:1}]},
      'biblo-onyx':{mouth:[0.5,0.586],mouthRadius:[0.055,0.026],mouthFront:0.66,
-       kind:'howl',duration:2.58,audio:'/sounds/onyx.mp3?v=51',harmonics:[1,0.38,0.16,0.06],
+       kind:'howl',howlPose:true,duration:2.58,audio:'/sounds/onyx.mp3?v=52',harmonics:[1,0.38,0.16,0.06],
        noise:0.055,rough:0.035,roughRate:11,vibrato:0.014,wet:0.16,
        formants:[450,900,1800],formantGains:[4,3,1.8],mouthRate:[16,9],notes:[
          {start:0.02,dur:1.50,f0:[390,610,665,520,365],gain:1}]},
@@ -2933,6 +2936,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        const model=gltf.scene;
        const uniforms={uTime:{value:0},uAmp:{value:1},uMin:{value:new THREE.Vector3()},
          uSize:{value:new THREE.Vector3(1,1,1)},uMouth:{value:0},uEye:{value:0},
+         uHowl:{value:0},uHasHowl:{value:voice&&voice.howlPose?1:0},
          uMouthCenter:{value:new THREE.Vector2(voice?voice.mouth[0]:0.5,voice?voice.mouth[1]:0.5)},
          uMouthRadius:{value:new THREE.Vector2(voice?voice.mouthRadius[0]:0.04,voice?voice.mouthRadius[1]:0.02)},
          uMouthFront:{value:voice?voice.mouthFront:0.68},
@@ -2947,6 +2951,7 @@ async function viewCompanion(){if(!me)return viewAuth();
            Object.assign(sh.uniforms,uniforms);
            sh.vertexShader='uniform float uTime;uniform float uAmp;uniform vec3 uMin;uniform vec3 uSize;'
              +'uniform float uMouth;uniform vec2 uMouthCenter;uniform vec2 uMouthRadius;uniform float uMouthFront;'
+             +'uniform float uHowl;uniform float uHasHowl;'
              +'varying vec3 vBibloP;\n'
              +sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
              {
@@ -2984,6 +2989,48 @@ async function viewCompanion(){if(!me)return viewAuth();
                float pawPhase=p.x>0.5?0.0:3.14159;
                transformed.y+=max(0.0,sin(t*2.8+pawPhase))*0.035*A*wPaw*uSize.y;
                transformed.z+=max(0.0,cos(t*2.8+pawPhase))*0.018*A*wPaw*uSize.z;
+               /* Uivo do Onyx: postura de lobo de verdade, por partes.
+                  A cabeça gira para trás ao redor da base do pescoço —
+                  focinho sobe e aponta para o céu, topo da cabeça e
+                  orelhas recuam — enquanto o pescoço estica e o peito
+                  abre. O peso cresce com a altura, então patas, tronco
+                  e cauda ficam firmes no chão; nada de modelo inteiro
+                  deslizando. uHowl vem do envelope do áudio, filtrado
+                  no JS para entrar suave, sustentar e sair no fade. */
+               if(uHasHowl>0.5&&uHowl>0.001){
+                 float howl=uHowl*uHowl*(3.0-2.0*uHowl);
+                 /* peito expandindo e subindo um pouco, como quem enche
+                    o pulmão para sustentar a nota */
+                 float wHowlChest=smoothstep(0.48,0.92,p.z)
+                   *smoothstep(0.20,0.38,p.y)*(1.0-smoothstep(0.55,0.72,p.y));
+                 transformed.z+=0.040*howl*wHowlChest*uSize.z;
+                 transformed.x+=(p.x-0.5)*0.055*howl*wHowlChest*uSize.x;
+                 transformed.y+=0.014*howl*wHowlChest*uSize.y;
+                 /* pescoço esticando: faixa entre peito e cabeça sobe e
+                    recua, ligando o tronco firme à cabeça levantada */
+                 float wNeck=smoothstep(0.36,0.54,p.y)
+                   *(1.0-smoothstep(0.62,0.78,p.y))
+                   *(0.35+0.65*smoothstep(0.20,0.55,p.z));
+                 transformed.y+=0.038*howl*wNeck*uSize.y;
+                 transformed.z-=0.026*howl*wNeck*uSize.z;
+                 /* cabeça levantando: rotação no plano altura×frente ao
+                    redor da base do pescoço, misturada pelo peso da
+                    altura para não rachar a malha na transição */
+                 float wHowlHead=smoothstep(0.50,0.70,p.y)
+                   *(0.45+0.55*smoothstep(0.16,0.48,p.z));
+                 float howlAngle=0.46*howl;
+                 vec2 pivot=vec2(uMin.y+uSize.y*0.535,uMin.z+uSize.z*0.47);
+                 vec2 relYZ=transformed.yz-pivot;
+                 float hc=cos(howlAngle),hs=sin(howlAngle);
+                 vec2 raised=pivot+vec2(relYZ.x*hc+relYZ.y*hs,
+                                        -relYZ.x*hs+relYZ.y*hc);
+                 transformed.yz=mix(transformed.yz,raised,wHowlHead);
+                 /* orelhas para trás e um pouco abaixadas no auge */
+                 float wHowlEar=smoothstep(0.78,1.0,p.y);
+                 transformed.z-=0.045*howl*wHowlEar*uSize.z;
+                 transformed.y-=0.016*howl*wHowlEar*uSize.y;
+                 transformed.x+=(p.x>0.5?1.0:-1.0)*0.010*howl*wHowlEar*uSize.x;
+               }
                /* boca abrindo no ritmo da voz: mandíbula desce, lábio de
                   cima sobe um pouquinho, só na frente do focinho */
                vec2 md=(p.xy-uMouthCenter)/uMouthRadius;
@@ -3081,7 +3128,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                   fechados do modelo, para a linha antiga não atravessar
                   a íris aberta */
                totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
-         };m.customProgramCacheKey=()=>'biblo-boca-v49';});
+         };m.customProgramCacheKey=()=>'biblo-uivo-v52';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
@@ -3145,6 +3192,17 @@ async function viewCompanion(){if(!me)return viewAuth();
          const rates=(voice&&voice.mouthRate)||[22,13];
          const mouthRate=mouthTarget>uniforms.uMouth.value?rates[0]:rates[1];
          uniforms.uMouth.value+=(mouthTarget-uniforms.uMouth.value)*Math.min(1,dt*mouthRate);
+         /* Postura do uivo: o envelope bruto sobe rápido demais para o
+            corpo, então ele passa por um filtro — a cabeça levanta
+            suave no começo do som, sustenta enquanto a nota está alta
+            e desce acompanhando o fade-out, sem tranco nem atraso
+            sobrando depois que o áudio acaba. */
+         if(voice&&voice.howlPose&&!reduced){
+           const howlTarget=Math.pow(Math.min(1,Math.max(0,(mouthTarget-0.07)/0.76)),0.72);
+           const howlRate=howlTarget>uniforms.uHowl.value?4.6:(mouthTarget<0.35?5.5:3.2);
+           uniforms.uHowl.value+=(howlTarget-uniforms.uHowl.value)*(1-Math.exp(-dt*howlRate));
+           if(uniforms.uHowl.value<0.001&&howlTarget===0)uniforms.uHowl.value=0;
+         }else uniforms.uHowl.value=0;
          if(voice&&voice.eyes){
            const openIn=Math.min(1,Math.max(0,voiceT/0.16));
            const closeOut=Math.min(1,Math.max(0,(voice.duration+0.42-voiceT)/0.30));
@@ -3153,9 +3211,11 @@ async function viewCompanion(){if(!me)return viewAuth();
          if(!reduced){
            animTime+=dt;
            uniforms.uTime.value=animTime;
-           uniforms.uAmp.value=1;
+           /* no auge do uivo o corpo fica firme: os movimentos de
+              repouso amortecem e quem manda é a postura */
+           uniforms.uAmp.value=1-0.55*uniforms.uHowl.value;
            /* sobe-e-desce bem sutil só para não parecer estátua no chão */
-           group.position.y=Math.sin(animTime*1.7)*0.018;
+           group.position.y=Math.sin(animTime*1.7)*0.018*(1-uniforms.uHowl.value);
            if(pointers.size===0){
              theta+=velT;velT*=0.94;                 /* inércia do arrastar */
              if(now-lastInteract>3000)theta+=dt*0.21;/* giro lento sozinho */
