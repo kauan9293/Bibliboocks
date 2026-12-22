@@ -219,6 +219,23 @@ CREATE TABLE IF NOT EXISTS reading_positions(user_id INTEGER NOT NULL REFERENCES
   book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   chapter_idx INTEGER DEFAULT 0, page_idx INTEGER DEFAULT 0,
   updated_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,book_id));
+/* Missões de leitura dos Biblos (v61): cada capítulo de domínio público
+   concluído conta UMA vez por usuário (chave primária), reler não soma.
+   chapter_progress guarda a página mais longe alcançada em cada capítulo
+   para só contar quem chegou ao fim dele e avançou — pular pelo sumário
+   não conta os capítulos pulados. mission_backfill marca a derivação
+   única do progresso que já existia (posição salva + diário concluído)
+   para ninguém que já lia começar do zero. */
+CREATE TABLE IF NOT EXISTS chapter_reads(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL, source TEXT DEFAULT 'leitura',
+  created_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,book_id,chapter_idx));
+CREATE TABLE IF NOT EXISTS chapter_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL, max_page INTEGER DEFAULT 0,
+  updated_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,book_id,chapter_idx));
+CREATE TABLE IF NOT EXISTS mission_backfill(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  done_at TEXT DEFAULT (datetime('now')));
 /* Recuperação de senha: só o HASH do token fica no banco (o token puro
    vai apenas no link do e-mail), uso único e expiração curta (1h). */
 CREATE TABLE IF NOT EXISTS password_resets(
@@ -255,6 +272,125 @@ function companionView(c) {
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
     photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=41` : '' };
+}
+
+/* ---------- missões de leitura dos Biblos (v61) ----------
+   Regra: ver e girar qualquer Biblo continua livre para todo mundo.
+   Desbloquear libera escolher o Biblo como companheiro ativo (e o selo
+   de conquistado na coleção). Os 4 com 3D real (Yumi, Mochi, Onyx e
+   Stellaryth) são desbloqueados desde o início — nunca são tomados de
+   quem já usa — e as missões liberam os outros 25, na ordem do
+   catálogo, conforme os capítulos de domínio público concluídos.
+   Quem já tinha conquistado qualquer Biblo no sorteio antigo mantém. */
+const BIBLO_3D_KEYS = ['biblo-yumi', 'biblo-mochi', 'biblo-onyx', 'biblo-stellaryth'];
+const MISSION_KEYS = BIBLOS_CATALOG.map(c => c[0]).filter(k => !BIBLO_3D_KEYS.includes(k));
+const MISSION_THRESHOLDS = [1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 42, 49, 56, 64, 72,
+  81, 90, 100, 110, 121, 132, 144, 156, 169];
+const MISSION_BY_KEY = new Map(MISSION_KEYS.map((key, i) =>
+  [key, { order: i + 1, threshold: MISSION_THRESHOLDS[i] }]));
+
+async function chaptersReadCount(userId) {
+  return (await dbGet('SELECT COUNT(*) c FROM chapter_reads WHERE user_id=?', userId)).c;
+}
+/* Derivação única do progresso anterior à v61: capítulos antes da
+   posição salva e livros em domínio público concluídos no diário já
+   contam, para quem já lia não começar do zero. Roda uma vez por
+   usuário (mission_backfill); depois disso só capítulo concluído nos
+   leitores soma — pular pelo sumário não vira progresso retroativo. */
+async function ensureMissionBackfill(userId) {
+  if (await dbGet('SELECT 1 FROM mission_backfill WHERE user_id=?', userId)) return;
+  const rows = [];
+  const positions = await dbAll(`SELECT rp.book_id, rp.chapter_idx, rp.page_idx, bt.chapter_count
+    FROM reading_positions rp JOIN book_texts bt ON bt.book_id=rp.book_id AND bt.chapter_count>0
+    WHERE rp.user_id=?`, userId);
+  for (const p of positions) {
+    const upto = Math.max(0, Math.min(p.chapter_idx, p.chapter_count));
+    for (let idx = 0; idx < upto; idx++) rows.push([p.book_id, idx, 'posicao-anterior']);
+    if (p.chapter_idx >= 0 && p.chapter_idx < p.chapter_count) {
+      await dbRun(`INSERT INTO chapter_progress(user_id,book_id,chapter_idx,max_page) VALUES(?,?,?,?)
+        ON CONFLICT(user_id,book_id,chapter_idx) DO UPDATE SET max_page=excluded.max_page`,
+        userId, p.book_id, p.chapter_idx, Math.max(0, p.page_idx || 0));
+      if (p.chapter_idx === p.chapter_count - 1) {
+        const last = await dbGet('SELECT page_count FROM book_chapters WHERE book_id=? AND idx=?',
+          p.book_id, p.chapter_idx);
+        if (last && (p.page_idx || 0) >= Math.max(0, last.page_count - 2))
+          rows.push([p.book_id, p.chapter_idx, 'posicao-anterior']);
+      }
+    }
+  }
+  const finished = await dbAll(`SELECT DISTINCT d.book_id, bt.chapter_count FROM diary d
+    JOIN book_texts bt ON bt.book_id=d.book_id AND bt.chapter_count>0
+    WHERE d.user_id=? AND d.finished_at<>''`, userId);
+  for (const f of finished)
+    for (let idx = 0; idx < f.chapter_count; idx++) rows.push([f.book_id, idx, 'diario-anterior']);
+  for (let i = 0; i < rows.length; i += 200) {
+    const chunk = rows.slice(i, i + 200);
+    const values = chunk.map(() => "(?,?,?, ?,datetime('now'))").join(',');
+    const params = [];
+    for (const [bookId, idx, source] of chunk) params.push(userId, bookId, idx, source);
+    await dbRun(`INSERT OR IGNORE INTO chapter_reads(user_id,book_id,chapter_idx,source,created_at)
+      VALUES ${values}`, ...params);
+  }
+  await dbRun('INSERT OR IGNORE INTO mission_backfill(user_id) VALUES(?)', userId);
+}
+/* Os 4 com 3D real ficam desbloqueados desde o início, sem mexer no
+   companheiro ativo de quem já tem um. */
+async function ensureStarterBiblos(userId) {
+  const starters = await dbAll(
+    `SELECT * FROM companions WHERE is_legacy=0 AND catalog_key IN (${BIBLO_3D_KEYS.map(() => '?').join(',')})`,
+    ...BIBLO_3D_KEYS);
+  for (const c of starters)
+    await dbRun('INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES(?,?)', userId, c.id);
+  const active = await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND is_active=1', userId);
+  if (!active) {
+    const mochi = starters.find(c => c.catalog_key === 'biblo-mochi') || starters[0];
+    if (mochi) await dbRun('UPDATE user_companions SET is_active=1 WHERE user_id=? AND companion_id=?',
+      userId, mochi.id);
+  }
+}
+/* Desbloqueia os Biblos de missão já alcançados pelos capítulos lidos.
+   Devolve os recém-desbloqueados (para a celebração discreta na tela). */
+async function unlockMissions(userId) {
+  const read = await chaptersReadCount(userId);
+  const owned = new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', userId))
+    .map(x => x.companion_id));
+  const catalog = await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id');
+  const newly = [];
+  for (const c of catalog) {
+    const mission = MISSION_BY_KEY.get(c.catalog_key);
+    if (!mission || owned.has(c.id) || read < mission.threshold) continue;
+    await dbRun('INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES(?,?)', userId, c.id);
+    newly.push(c);
+    await logActivity(userId, `desbloqueou o Biblo ${c.name || c.species} lendo capítulos`);
+  }
+  return { read, newly, catalog };
+}
+function missionView(c, read, owned) {
+  const mission = MISSION_BY_KEY.get(c.catalog_key) || null;
+  return { ...companionView(c),
+    is_3d: BIBLO_3D_KEYS.includes(c.catalog_key),
+    unlocked: !!owned,
+    mission_order: mission ? mission.order : null,
+    mission_threshold: mission ? mission.threshold : null,
+    chapters_remaining: owned || !mission ? 0 : Math.max(0, mission.threshold - read) };
+}
+async function missionsSummary(userId, catalog, ownedIds) {
+  const read = await chaptersReadCount(userId);
+  const byKey = new Map(catalog.map(c => [c.catalog_key, c]));
+  let next = null, unlockedMissions = 0;
+  for (const key of MISSION_KEYS) {
+    const c = byKey.get(key);
+    if (!c) continue;
+    if (ownedIds.has(c.id)) { unlockedMissions++; continue; }
+    if (!next) {
+      const mission = MISSION_BY_KEY.get(key);
+      next = { catalog_key: key, name: c.name || c.species, species: c.species,
+        rarity: c.rarity, order: mission.order, threshold: mission.threshold,
+        remaining: Math.max(0, mission.threshold - read) };
+    }
+  }
+  return { chapters_read: read, starter_keys: BIBLO_3D_KEYS,
+    total_missions: MISSION_KEYS.length, unlocked_missions: unlockedMissions, next };
 }
 async function logActivity(userId,action){if(userId)(await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', userId,action));}
 /* Data de nascimento obrigatória: ela define as restrições por faixa etária,
@@ -1101,6 +1237,9 @@ async function api(req, res, url) {
         'DELETE FROM poll_votes WHERE user_id=?',
         'DELETE FROM user_companions WHERE user_id=?',
         'DELETE FROM reading_positions WHERE user_id=?',
+        'DELETE FROM chapter_reads WHERE user_id=?',
+        'DELETE FROM chapter_progress WHERE user_id=?',
+        'DELETE FROM mission_backfill WHERE user_id=?',
         'DELETE FROM password_resets WHERE user_id=?',
         'DELETE FROM shelf_collaborators WHERE user_id=?',
         'DELETE FROM moods WHERE user_id=?',
@@ -1306,12 +1445,65 @@ async function api(req, res, url) {
     if (needAuth()) return;
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +posicaoMatch[1]));
     if (!b || !pdConfig(b)) return send(res, 404, { error: 'Livro sem texto em domínio público.' });
-    const chapter = Math.max(0, Math.min(10000, Math.floor(+body.chapter || 0)));
-    const page = Math.max(0, Math.min(10000, Math.floor(+body.page || 0)));
+    /* progresso anterior é derivado ANTES de gravar a posição nova,
+       para um salto pelo sumário não virar capítulos lidos */
+    await ensureMissionBackfill(user.id);
+    const chaptersMeta = await dbAll(
+      'SELECT idx,page_count FROM book_chapters WHERE book_id=? ORDER BY idx', b.id);
+    let chapter = Math.max(0, Math.min(10000, Math.floor(+body.chapter || 0)));
+    let page = Math.max(0, Math.min(10000, Math.floor(+body.page || 0)));
+    if (chaptersMeta.length) {
+      chapter = Math.min(chapter, chaptersMeta.length - 1);
+      page = Math.min(page, Math.max(0, (chaptersMeta[chapter]?.page_count || 1) - 1));
+    }
+    const prev = await dbGet(
+      'SELECT chapter_idx,page_idx FROM reading_positions WHERE user_id=? AND book_id=?', user.id, b.id);
     await dbRun(`INSERT INTO reading_positions(user_id,book_id,chapter_idx,page_idx) VALUES(?,?,?,?)
       ON CONFLICT(user_id,book_id) DO UPDATE SET chapter_idx=excluded.chapter_idx,
       page_idx=excluded.page_idx,updated_at=datetime('now')`, user.id, b.id, chapter, page);
-    return send(res, 200, { ok: true, position: { chapter, page } });
+    /* Missões (v61): capítulo conta uma única vez, quando a pessoa
+       chegou ao fim dele (última ou penúltima página — no folheio o
+       fim do capítulo pode estar na página da direita) e avançou para
+       o capítulo seguinte; o último capítulo conta ao chegar ao fim
+       do livro. Pular pelo sumário não conta os capítulos pulados. */
+    let completedChapter = null, newlyUnlocked = [], missions = null;
+    if (chaptersMeta.length) {
+      const prevProgress = await dbGet(`SELECT max_page FROM chapter_progress
+        WHERE user_id=? AND book_id=? AND chapter_idx=?`, user.id, b.id, chapter);
+      const maxPage = Math.max(page, prevProgress?.max_page || 0);
+      await dbRun(`INSERT INTO chapter_progress(user_id,book_id,chapter_idx,max_page) VALUES(?,?,?,?)
+        ON CONFLICT(user_id,book_id,chapter_idx) DO UPDATE SET max_page=excluded.max_page,
+        updated_at=datetime('now')`, user.id, b.id, chapter, maxPage);
+      const reachedEnd = async idx => {
+        const meta = chaptersMeta[idx];
+        if (!meta) return false;
+        const need = Math.max(0, (meta.page_count || 1) - 2);
+        if (idx === chapter && maxPage >= need) return true;
+        const prog = await dbGet(`SELECT max_page FROM chapter_progress
+          WHERE user_id=? AND book_id=? AND chapter_idx=?`, user.id, b.id, idx);
+        return (prog?.max_page || 0) >= need;
+      };
+      const candidates = [];
+      if (prev && chapter === prev.chapter_idx + 1 && await reachedEnd(prev.chapter_idx))
+        candidates.push(prev.chapter_idx);
+      if (chapter === chaptersMeta.length - 1 && await reachedEnd(chapter))
+        candidates.push(chapter);
+      for (const idx of candidates) {
+        const r = await dbRun(`INSERT OR IGNORE INTO chapter_reads(user_id,book_id,chapter_idx,source)
+          VALUES(?,?,?,'leitura')`, user.id, b.id, idx);
+        if (r.changes) completedChapter = idx;
+      }
+      if (completedChapter !== null) {
+        await ensureStarterBiblos(user.id);
+        const { read, newly, catalog } = await unlockMissions(user.id);
+        newlyUnlocked = newly.map(c => missionView(c, read, true));
+        const ownedIds = new Set((await dbAll(
+          'SELECT companion_id FROM user_companions WHERE user_id=?', user.id)).map(x => x.companion_id));
+        missions = await missionsSummary(user.id, catalog, ownedIds);
+      }
+    }
+    return send(res, 200, { ok: true, position: { chapter, page },
+      completed_chapter: completedChapter, newly_unlocked: newlyUnlocked, missions });
   }
   const bookMatch = route.match(/^books\/(\d+)$/);
   if (bookMatch && method === 'GET') {
@@ -1803,40 +1995,50 @@ async function api(req, res, url) {
     res.end(Buffer.from(data,'base64'));
   }))return;
   if(route==='companions'&&method==='GET'){if(needAuth())return;
-    let mine=(await dbAll(`SELECT c.*,uc.nickname,uc.level,uc.xp,uc.is_active,uc.acquired_at FROM user_companions uc JOIN companions c ON c.id=uc.companion_id WHERE uc.user_id=? ORDER BY c.is_legacy,c.id`, user.id));
-    if(!mine.length){const first=(await dbGet("SELECT * FROM companions WHERE is_legacy=0 AND rarity='comum' ORDER BY id LIMIT 1"));
-      (await dbRun('INSERT INTO user_companions(user_id,companion_id,is_active) VALUES(?,?,1)', user.id,first.id));
-      mine=[{...first,nickname:'',level:1,xp:0,is_active:1}];}
-    const catalog=(await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id'));
-    return send(res,200,{mine:mine.map(companionView),catalog:catalog.map(companionView),
-      total:catalog.length,owned:mine.filter(c=>!c.is_legacy).length});}
+    /* missões de leitura (v61): progresso anterior aproveitado, os 4
+       com 3D desbloqueados desde o início e os demais liberados pelos
+       capítulos concluídos — sem tirar nada de quem já tinha Biblos */
+    await ensureMissionBackfill(user.id);
+    await ensureStarterBiblos(user.id);
+    const {read,catalog}=await unlockMissions(user.id);
+    const mine=(await dbAll(`SELECT c.*,uc.nickname,uc.level,uc.xp,uc.is_active,uc.acquired_at FROM user_companions uc JOIN companions c ON c.id=uc.companion_id WHERE uc.user_id=? ORDER BY c.is_legacy,c.id`, user.id));
+    const ownedIds=new Set(mine.map(c=>c.id));
+    return send(res,200,{mine:mine.map(c=>({...missionView(c,read,true),
+        nickname:c.nickname,level:c.level,xp:c.xp,is_active:c.is_active,acquired_at:c.acquired_at})),
+      catalog:catalog.map(c=>missionView(c,read,ownedIds.has(c.id))),
+      total:catalog.length,owned:mine.filter(c=>!c.is_legacy).length,
+      missions:await missionsSummary(user.id,catalog,ownedIds)});}
   if(route==='companions/claim'&&method==='POST'){if(needAuth())return;
-    const read=(await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'", user.id)).c;
-    const xpTotal=(await dbGet('SELECT COALESCE(SUM(xp+(level-1)*100),0) c FROM user_companions WHERE user_id=?', user.id)).c;
-    const owned=new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', user.id)).map(x=>x.companion_id));
-    const pool=(await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id')).filter(c=>!owned.has(c.id));
-    if(!pool.length)return send(res,200,{ok:false,note:'Você já conquistou todos os Biblos com foto do catálogo!'});
-    // sorteio por raridade: leitura e XP deslocam a chance para raridades maiores
-    const bonus=Math.min(24,read*2+Math.floor(xpTotal/100));
-    const weights={comum:Math.max(18,58-bonus),raro:27+Math.floor(bonus/3),'épico':10+Math.floor(bonus/2),'lendário':5+Math.floor(bonus/4)};
-    const tiers=Object.keys(weights).filter(t=>pool.some(c=>c.rarity===t));
-    let total=tiers.reduce((sum,t)=>sum+weights[t],0),roll=Math.random()*total,tier=tiers[0];
-    for(const t of tiers){roll-=weights[t];if(roll<=0){tier=t;break;}}
-    const inTier=pool.filter(c=>c.rarity===tier);
-    const pick=inTier[Math.floor(Math.random()*inTier.length)];
-    (await dbRun('INSERT INTO user_companions(user_id,companion_id) VALUES(?,?)', user.id,pick.id));
-    await logActivity(user.id,'conquistou um Biblo do catálogo oficial');
-    return send(res,201,{companion:companionView(pick),books_read:read});}
+    /* o sorteio antigo virou missão de leitura: esta rota só confere o
+       progresso e desbloqueia o que os capítulos já alcançaram */
+    await ensureMissionBackfill(user.id);
+    await ensureStarterBiblos(user.id);
+    const {read,newly,catalog}=await unlockMissions(user.id);
+    const ownedIds=new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', user.id)).map(x=>x.companion_id));
+    const missions=await missionsSummary(user.id,catalog,ownedIds);
+    if(!newly.length)return send(res,200,{ok:false,missions,
+      note:missions.next?`Leia mais ${missions.next.remaining} ${missions.next.remaining===1?'capítulo':'capítulos'} de um clássico em domínio público para desbloquear ${missions.next.name}.`
+        :'Você já desbloqueou todos os Biblos do catálogo!'});
+    return send(res,201,{companion:missionView(newly[0],read,true),
+      newly_unlocked:newly.map(c=>missionView(c,read,true)),missions});}
   if(await R(/^companions\/(\d+)\/activate$/,async m=>{if(needAuth())return;
+    await ensureMissionBackfill(user.id);
+    await ensureStarterBiblos(user.id);
+    await unlockMissions(user.id);
     const owned=await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND companion_id=?', user.id,+m[1]);
-    if(!owned)return send(res,404,{error:'Você ainda não conquistou este Biblo.'});
+    if(!owned){const c=await dbGet('SELECT * FROM companions WHERE id=?', +m[1]);
+      const mission=c?MISSION_BY_KEY.get(c.catalog_key):null;
+      const read=await chaptersReadCount(user.id);
+      return send(res,403,{error:mission
+        ?`Este Biblo ainda está bloqueado: leia mais ${Math.max(0,mission.threshold-read)} ${mission.threshold-read===1?'capítulo':'capítulos'} de clássicos em domínio público para desbloquear ${c.name||c.species}. Ver e girar continua livre.`
+        :'Você ainda não conquistou este Biblo.'});}
     (await dbRun('UPDATE user_companions SET is_active=0 WHERE user_id=?', user.id));
     (await dbRun('UPDATE user_companions SET is_active=1 WHERE user_id=? AND companion_id=?', user.id,+m[1]));
     send(res,200,{ok:true});}))return;
   if(await R(/^companions\/(\d+)\/nickname$/,async m=>{if(needAuth())return;
     const nickname=esc(body.nickname).trim().slice(0,40);
     const r=await dbRun('UPDATE user_companions SET nickname=? WHERE user_id=? AND companion_id=?', nickname,user.id,+m[1]);
-    if(!r.changes)return send(res,404,{error:'Você ainda não conquistou este Biblo.'});
+    if(!r.changes)return send(res,404,{error:'Desbloqueie este Biblo lendo capítulos para dar um nome a ele.'});
     send(res,200,{ok:true,nickname});}))return;
   if(route==='companions/feed'&&method==='POST'){if(needAuth())return;
     const active=(await dbGet('SELECT * FROM user_companions WHERE user_id=? AND is_active=1', user.id));

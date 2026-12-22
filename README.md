@@ -41,6 +41,30 @@ tempo, com estimativa pela contagem de caracteres de cada capítulo
 de leitura que a pessoa usa. Também mostra o livro inteiro para
 continuar depois, com o tempo total estimado.
 
+## Biblos: missões de leitura
+
+Em **Meu Amigo Literário** (`#/amigo`), ver e girar qualquer Biblo é livre
+para todo mundo. Desbloquear libera **escolher o Biblo como companheiro
+ativo** (e o selo de desbloqueado na coleção):
+
+- **Yumi, Mochi, Onyx e Stellaryth** (os com modelo 3D real) já vêm
+  desbloqueados desde o início e nunca são tomados de quem já os usa.
+  Quem já tinha conquistado qualquer Biblo no sorteio antigo mantém.
+- Os outros **25 Biblos** desbloqueiam na ordem do catálogo conforme os
+  **capítulos de clássicos em domínio público concluídos** nos leitores
+  (folheio ou Kindle): 1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 42, 49, 56,
+  64, 72, 81, 90, 100, 110, 121, 132, 144, 156 e 169 capítulos no total.
+- Capítulo conta **uma única vez** por usuário (reler não soma): é preciso
+  chegar ao fim dele e avançar para o próximo (o último capítulo conta ao
+  chegar ao fim do livro). Pular pelo sumário não conta os capítulos
+  pulados. O progresso anterior à novidade foi aproveitado uma vez —
+  capítulos antes da posição salva e livros em domínio público concluídos
+  no diário já contavam, para ninguém começar do zero.
+- Na tela do amigo aparecem capítulos lidos, a próxima missão com barra de
+  progresso e, em cada cartão bloqueado, o cadeado discreto com quantos
+  capítulos faltam. Ao concluir o capítulo que completa uma missão, um
+  aviso discreto aparece durante a leitura.
+
 ## Aplicativo instalável e leitura offline (PWA)
 
 O Biblibooks pode ser instalado na tela inicial do celular/computador
@@ -237,7 +261,7 @@ biblibooks-app/
 - Notificações, busca geral, backup da biblioteca (JSON), painel administrativo com moderação
 - Mensagens privadas e chats em grupo (18+), salas de leitura com página atual, match literário
 - Premiações, enquetes e batalhas de livros com votação
-- Meu Amigo Literário: Catálogo Oficial de Biblos com foto (29 Biblos, 31 fotos; Yumi, a kitsune, é a mascote oficial), raridade (comum/raro/épico/lendário), busca/filtros, coleção, XP e níveis
+- Meu Amigo Literário: Catálogo Oficial de Biblos com foto (29 Biblos, 31 fotos; Yumi, a kitsune, é a mascote oficial), raridade (comum/raro/épico/lendário), busca/filtros, coleção, XP e níveis, e missões de leitura que desbloqueiam companheiros por capítulos lidos
 - Museu literário, mapa literário, passaporte com carimbos por gênero/ano
 - Enciclopédia colaborativa e catálogo colaborativo: solicitações, histórico de alterações,
   edições e importação de livros por ISBN (Open Library)

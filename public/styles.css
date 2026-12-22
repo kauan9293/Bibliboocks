@@ -605,7 +605,7 @@ textarea{min-height:104px;resize:vertical}
 .empty .icon{color:var(--blue-600)}
 .toast{position:fixed;bottom:1.4rem;left:calc(50% + var(--sidebar-w)/2);transform:translateX(-50%);
   background:var(--navy-900);color:#fff;padding:.85rem 1.45rem;border-radius:var(--r-full);
-  box-shadow:var(--shadow-lg);z-index:80;max-width:min(92vw,560px);text-align:center;font-weight:600}
+  box-shadow:var(--shadow-lg);z-index:130;max-width:min(92vw,560px);text-align:center;font-weight:600}
 table{width:100%;border-collapse:collapse}
 th{color:var(--ink-2);font-size:.82rem;text-transform:uppercase;letter-spacing:.06em}
 th,td{text-align:left;padding:.65rem .6rem;border-bottom:1px solid var(--border);font-size:.94rem;vertical-align:top}
@@ -1652,7 +1652,8 @@ button.user-chip{font:inherit;cursor:pointer}
 .biblo-card h3{margin:.25rem 0 0}
 .biblo-photo-wrap{position:relative;margin:-1rem -1rem .35rem}
 .biblo-photo{width:100%;aspect-ratio:1/1;object-fit:contain;padding:.55rem;box-sizing:border-box;display:block;background:radial-gradient(90% 90% at 50% 30%,var(--sky-100),var(--surface))}
-.biblo-card.missing .biblo-photo{filter:grayscale(.88) brightness(.82);opacity:.78}
+/* bloqueado continua visível em cores: ver e girar é livre (v61) */
+.biblo-card.missing .biblo-photo{opacity:.92}
 .biblo-card.owned{border-color:color-mix(in srgb,var(--blue-500) 45%,var(--border))}
 .biblo-card-raro{box-shadow:0 10px 26px rgba(14,165,233,.13)}
 .biblo-card-epico{border-color:color-mix(in srgb,#a855f7 55%,var(--border));box-shadow:0 12px 30px rgba(168,85,247,.16)}
@@ -1687,7 +1688,8 @@ html[data-theme="dark"] .biblo-rarity-lendario{background:#573a08;color:#fde68a}
 .biblo-3d-hint{position:absolute;left:.65rem;bottom:.65rem;background:rgba(2,6,23,.72);color:#fff;
   border-radius:var(--r-full);padding:.28rem .65rem;font-size:.78rem;font-weight:700;pointer-events:none}
 .biblo-card .biblo-3d-hint{left:auto;right:.65rem;bottom:.65rem}
-.biblo-card.missing .biblo-3d-hint{display:none}
+.biblo-missions{margin:1rem 0}.biblo-missions h2{margin:0}
+.biblo-missions .progress{margin:.6rem 0}
 .biblo3d-overlay{position:fixed;inset:0;z-index:95;display:flex;flex-direction:column;
   background:radial-gradient(120% 90% at 50% 0%,rgba(30,58,138,.5),rgba(3,9,26,.9) 72%);
   animation:book360Veil .4s ease-out}

@@ -253,6 +253,16 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3200); }
+/* Missões de leitura dos Biblos (v61): quando um capítulo concluído
+   completa uma missão, o aviso é discreto, sem interromper a leitura. */
+function announceMissionUnlock(r) {
+  const unlocked = r?.newly_unlocked || [];
+  if (!unlocked.length) return;
+  const names = unlocked.map(c => c.name || c.species).join(', ');
+  toast(unlocked.length === 1
+    ? `Missão cumprida: ${names} desbloqueado. Veja em Meu Amigo Literário.`
+    : `Missões cumpridas: ${names} desbloqueados. Veja em Meu Amigo Literário.`);
+}
 /* ---------- compartilhamento (v59) ----------
    O link compartilhado é a rota bonita /livro/... ou /biblo/... (com
    prévia Open Graph no WhatsApp/redes), nunca a rota hash interna.
@@ -320,7 +330,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57, mantido na v60)
+   PWA + leitura offline (assets v57, mantido na v61)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -329,7 +339,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v60';
+const APP_VERSION = 'v61';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -804,7 +814,8 @@ async function syncReadingPositions() {
       if (!m) continue;
       const pos = JSON.parse(localStorage.getItem(key) || 'null');
       if (pos) jobs.push(api(`/books/${m[1]}/leitura/posicao`,
-        { method: 'PUT', body: { chapter: pos.chapter || 0, page: pos.page || 0 } }).catch(() => {}));
+        { method: 'PUT', body: { chapter: pos.chapter || 0, page: pos.page || 0 } })
+        .then(announceMissionUnlock).catch(() => {}));
     }
   } catch {}
   await Promise.all(jobs);
@@ -1770,15 +1781,24 @@ function openBookReader(b, opts = {}) {
     if (!savedPos || flipping || openingLive) return;
     jumpToPage(chapterPageIndex(savedPos.chapter, savedPos.page));
   };
-  let saveTimer = null;
+  let saveTimer = null, lastSentPos = '';
   const savePosition = entry => {
     savedPos = { chapter: entry.chapter, page: entry.page, ts: Date.now() };
     localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedPos));
     if (!me) return;
+    const sendPos = () => {
+      const key = savedPos.chapter + ':' + savedPos.page;
+      if (key === lastSentPos) return;
+      lastSentPos = key;
+      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedPos })
+        .then(announceMissionUnlock).catch(() => {});
+    };
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedPos }).catch(() => {});
-    }, 700);
+    /* no fim do capítulo salva na hora: é esse registro que faz o
+       capítulo contar para as missões dos Biblos ao avançar */
+    const pc = leitura?.chapters[entry.chapter]?.page_count || 0;
+    if (pc && entry.page >= pc - 2) sendPos();
+    else saveTimer = setTimeout(sendPos, 700);
   };
   function ensureChapter(idx) {
     if (chapterCache.has(idx) || chapterLoading.has(idx)) return;
@@ -2221,7 +2241,7 @@ function openKindleReader(b, opts = {}) {
   };
   /* posição sincronizada: converte a página do Kindle para a página
      equivalente do folheio (page_count do servidor) e salva a mesma. */
-  let saveTimer = null;
+  let saveTimer = null, lastSentPos = '';
   const savePosition = () => {
     if (!meta) return;
     const ch = meta.chapters[chapter];
@@ -2233,9 +2253,18 @@ function openKindleReader(b, opts = {}) {
     savedFolheioPos = { chapter, page: folheioPage, ts: Date.now() };
     localStorage.setItem('bb-pos-' + b.id, JSON.stringify(savedFolheioPos));
     if (!me) return;
+    const sendPos = () => {
+      const key = savedFolheioPos.chapter + ':' + savedFolheioPos.page;
+      if (key === lastSentPos) return;
+      lastSentPos = key;
+      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedFolheioPos })
+        .then(announceMissionUnlock).catch(() => {});
+    };
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() =>
-      api(`/books/${b.id}/leitura/posicao`, { method: 'PUT', body: savedFolheioPos }).catch(() => {}), 700);
+    /* no fim do capítulo salva na hora, para o capítulo contar nas
+       missões dos Biblos mesmo virando as páginas depressa */
+    if (cached && page >= cached.pages.length - 2) sendPos();
+    else saveTimer = setTimeout(sendPos, 700);
   };
   const totalChars = () => meta ? meta.chapters.reduce((s, c) => s + (c.chars || 0), 0) : 0;
   const renderPage = () => {
@@ -3358,10 +3387,17 @@ async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/poll
   try{await api('/polls',{method:'POST',body});toast('Publicado!');render();}catch(err){toast(err.message);}};}
 async function viewCompanion(params){if(!me){
    const wanted=params?.get('biblo');
-   if(wanted)try{sessionStorage.setItem('bb-pending-hash',
-     '#/amigo?biblo='+encodeURIComponent(wanted));}catch{}
-   return viewAuth();}
- const {mine,catalog,total,owned:ownedCount}=await api('/companions');
+   try{sessionStorage.setItem('bb-pending-hash',
+     wanted?'#/amigo?biblo='+encodeURIComponent(wanted):'#/amigo');}catch{}
+   viewAuth();
+   app.insertAdjacentHTML('afterbegin',`<section class="card biblo-missions">
+     <h2 style="margin-top:0">${icon('fox','icon icon-sm')} Meu Amigo Literário</h2>
+     <p>Entre ou crie sua conta para conhecer os Biblos: Yumi, Mochi, Onyx e
+     Stellaryth já vêm desbloqueados, e ler capítulos dos clássicos em domínio
+     público desbloqueia os demais companheiros, um a um.</p>
+     <p class="small muted">Depois de entrar, você volta direto para cá.</p></section>`);
+   return;}
+ const {mine,catalog,total,owned:ownedCount,missions}=await api('/companions');
  const active=mine.find(c=>c.is_active)||mine[0];
  const ownedById=new Map(mine.map(c=>[c.id,c]));
  const legacy=mine.filter(c=>c.is_legacy);
@@ -3379,13 +3415,13 @@ async function viewCompanion(params){if(!me){
  const categories=[...new Set(catalog.map(c=>c.category).filter(Boolean))];
  const origins=[...new Set(catalog.map(c=>c.origin).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
  app.innerHTML=`<h1>${icon('fox','icon icon-sm')} Meu Amigo Literário</h1>${subnav()}
- <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Leia, registre no diário e conquiste novos companheiros.</p>
+ <p class="muted">Catálogo Oficial de Biblos — por enquanto, somente os <strong>${total} Biblos com foto</strong> do documento. Ver e girar qualquer Biblo é livre; <strong>ler capítulos</strong> dos clássicos em domínio público desbloqueia novos companheiros para escolher como ativo.</p>
  ${yumi&&(!active||active.id!==yumi.id)?`<section class="card biblo-yumi">
    <div class="biblo-yumi-media"><button type="button" class="biblo-photo-btn" data-biblo3d="${yumi.id}" aria-label="Ver Yumi em 360 graus"><img class="biblo-yumi-photo" src="${esc(yumi.photo_url)}" alt="Yumi, a kitsune mascote oficial do Biblibooks"><span class="biblo-3d-hint">Toque para girar em 360°</span></button></div>
    <div class="biblo-yumi-info"><span class="badge biblo-rarity-lendario">${icon('star','icon icon-sm')} Mascote oficial · lendário</span>
      <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
      <p>${esc(yumi.description)}</p>
-     <p class="small">${ownedById.has(yumi.id)?icon('check','icon icon-sm')+' Yumi já faz parte da sua coleção.':icon('lock','icon icon-sm')+' Ainda não conquistada — ela pode aparecer no sorteio de companheiros.'}</p>
+     <p class="small">${ownedById.has(yumi.id)?icon('check','icon icon-sm')+' Yumi já faz parte da sua coleção — os Biblos com 3D real são desbloqueados desde o início.':icon('lock','icon icon-sm')+' Ainda bloqueada.'}</p>
      <div class="actions">${shareBtnHtml(bibloShareUrl(yumi),
        'Yumi (' + yumi.rarity + ') — Biblo no Biblibooks',
        'Conheça a Yumi, a kitsune mascote oficial do Biblibooks')}</div>
@@ -3399,14 +3435,28 @@ async function viewCompanion(params){if(!me){
     <div class="progress" style="max-width:360px"><div style="width:${Math.min(100,Math.round(active.xp/(active.level*100)*100))}%"></div></div>
     <p class="small muted">${active.xp}/${active.level*100} XP — leia, registre no diário e cuide do seu companheiro.</p>
     <div class="actions"><button class="btn" id="feedBtn">${icon('cookie','icon icon-sm')} Alimentar (+10 XP)</button>
-    <button class="btn secondary" id="claimBtn">${icon('gift','icon icon-sm')} Conquistar novo Biblo</button>
+    <a class="btn secondary" href="#/explorar?ler=1">${icon('book','icon icon-sm')} Ler capítulos e desbloquear</a>
     <button class="btn secondary" data-rename="${active.id}">${icon('pen','icon icon-sm')} ${active.nickname?'Renomear':'Dar um nome'}</button>
     ${active.catalog_key && active.catalog_key.startsWith('biblo-')
       ? shareBtnHtml(bibloShareUrl(active),
           displayName(active) + ' (' + active.rarity + ') — Biblo no Biblibooks',
           'Conheça ' + displayName(active) + ', Biblo ' + active.rarity + ' do Biblibooks',
           'btn secondary') : ''}</div>
-    <p class="muted small">O sorteio é por raridade e suas chances de épico/lendário crescem com livros lidos e XP.</p></div></section>`:''}
+    <p class="muted small">Cada capítulo de clássico em domínio público concluído conta uma vez para as missões abaixo. Reler o mesmo capítulo não soma de novo.</p></div></section>`:''}
+ ${missions?`<section class="card biblo-missions" aria-label="Missões de leitura dos Biblos">
+   <div class="biblo-progress-head"><h2>${icon('target','icon icon-sm')} Missões de leitura</h2>
+   <strong>${missions.chapters_read} ${missions.chapters_read===1?'capítulo lido':'capítulos lidos'}</strong></div>
+   ${missions.next?(()=>{const prev=[0,...catalog.map(c=>c.mission_threshold).filter(t=>t&&t<missions.next.threshold)].pop();
+     const pct=Math.max(0,Math.min(100,Math.round((missions.chapters_read-prev)/(missions.next.threshold-prev)*100)));
+     return `<p>Próxima missão: leia mais <strong>${missions.next.remaining} ${missions.next.remaining===1?'capítulo':'capítulos'}</strong>
+       para desbloquear <strong>${esc(missions.next.name)}</strong> (${esc(missions.next.rarity)}).</p>
+     <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"
+       aria-label="Progresso até desbloquear ${esc(missions.next.name)}"><div style="width:${pct}%"></div></div>
+     <p class="small muted">${missions.chapters_read} de ${missions.next.threshold} capítulos · missão ${missions.next.order} de ${missions.total_missions} · ${missions.unlocked_missions} de ${missions.total_missions} Biblos de missão desbloqueados</p>`;})()
+   :`<p>${icon('trophy','icon icon-sm')} Todas as ${missions.total_missions} missões cumpridas — a coleção inteira está desbloqueada. Boa leitura!</p>`}
+   <p class="small muted">Yumi, Mochi, Onyx e Stellaryth (com 3D real) já vêm desbloqueados. Os demais liberam na ordem do catálogo conforme você lê; quem já tinha um Biblo continua com ele. Bloqueado só impede escolher como companheiro ativo — ver e girar continua livre.</p>
+   <div class="actions"><a class="btn small" href="#/explorar?ler=1">${icon('book','icon icon-sm')} Ler um clássico agora</a></div>
+ </section>`:''}
  <section class="card biblo-progress"><div class="biblo-progress-head"><h2>${icon('trophy','icon icon-sm')} Minha coleção</h2>
    <strong>${ownedCount}/${total} Biblos</strong></div>
    <div class="progress"><div style="width:${total?Math.round(ownedCount/total*100):0}%"></div></div>
@@ -3428,7 +3478,7 @@ async function viewCompanion(params){if(!me){
    <div class="field"><label>Categoria</label><select id="bibloCategory"><option value="">Todas</option>${categories.map(c=>`<option>${esc(c)}</option>`).join('')}</select></div>
    <div class="field"><label>Origem</label><select id="bibloOrigin"><option value="">Todas</option>${origins.map(o=>`<option>${esc(o)}</option>`).join('')}</select></div>
    <div class="field"><label>Raridade</label><select id="bibloRarity"><option value="">Todas</option>${['comum','raro','épico','lendário'].map(r=>`<option>${r}</option>`).join('')}</select></div>
-   <div class="field"><label>Coleção</label><select id="bibloStatus"><option value="">Todos</option><option value="owned">Conquistados</option><option value="missing">Ainda faltam</option></select></div>
+   <div class="field"><label>Coleção</label><select id="bibloStatus"><option value="">Todos</option><option value="owned">Desbloqueados</option><option value="missing">Bloqueados</option></select></div>
    <div class="field"><label>Ordenar</label><select id="bibloSort"><option value="official">Ordem do catálogo</option><option value="name">Nome/espécie</option><option value="rarity">Raridade</option></select></div>
  </div>
  <p id="bibloCount" class="muted small" aria-live="polite"></p>
@@ -3436,19 +3486,19 @@ async function viewCompanion(params){if(!me){
  const grid=document.getElementById('bibloGrid'),count=document.getElementById('bibloCount');
  const rarityRank={comum:0,raro:1,'épico':2,'lendário':3};
  function card(c){const owned=ownedById.get(c.id);return `<article class="card biblo-card biblo-card-${rarityClass(c.rarity)} ${owned?'owned':'missing'}">
-   <div class="biblo-photo-wrap"><button type="button" class="biblo-photo-btn" data-biblo3d="${c.id}" aria-label="Ver ${esc(c.name||c.species)} em 3D">${photo(c)}<span class="biblo-3d-hint">3D</span></button>${owned?'':`<span class="biblo-lock">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`}
+   <div class="biblo-photo-wrap"><button type="button" class="biblo-photo-btn" data-biblo3d="${c.id}" aria-label="Ver ${esc(c.name||c.species)} em 3D">${photo(c)}<span class="biblo-3d-hint">3D</span></button>${owned?'':`<span class="biblo-lock">${icon('lock','icon icon-sm')} Leia mais ${c.chapters_remaining} ${c.chapters_remaining===1?'capítulo':'capítulos'}</span>`}
      <span class="badge biblo-rarity-badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span></div>
    <h3>${esc(owned?displayName(c):(c.name||c.species))}</h3>
    ${c.name?`<div class="muted small">${esc(c.species)}</div>`:`<div class="small muted">Sem nome oficial — você pode nomear ao conquistar.</div>`}
    <div class="small">${icon(ICON_PATHS[c.emoji]?c.emoji:'sparkle','icon icon-sm')} ${esc(c.category)}</div>
    <div class="small muted">${icon('pin','icon icon-sm')} ${esc(c.origin)}</div>${ownerLine(c)}
-   ${owned?`<p class="small">Nível ${owned.level}${owned.is_active?' · '+icon('star','icon icon-sm')+' ativo':''}</p>
+   ${owned?`<p class="small">${icon('check','icon icon-sm')} Desbloqueado · nível ${owned.level}${owned.is_active?' · '+icon('star','icon icon-sm')+' ativo':''}</p>
      <div class="actions">${owned.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}
      <button class="btn small secondary" data-rename="${c.id}">${owned.nickname?'Renomear':'Dar um nome'}</button>
      ${shareBtnHtml(bibloShareUrl(c),
        (c.name || c.species) + ' (' + c.rarity + ') — Biblo no Biblibooks',
        'Conheça ' + (c.name || c.species) + ', Biblo ' + c.rarity + ' do Biblibooks')}</div>`
-   :`<p class="small muted">Continue lendo para ter a chance de conquistar este Biblo.</p>
+   :`<p class="small muted">${icon('target','icon icon-sm')} Missão ${c.mission_order}: leia ${c.mission_threshold} capítulos no total — faltam ${c.chapters_remaining}. Ver e girar é livre; desbloquear libera escolher como companheiro.</p>
      <div class="actions">${shareBtnHtml(bibloShareUrl(c),
        (c.name || c.species) + ' (' + c.rarity + ') — Biblo no Biblibooks',
        'Conheça ' + (c.name || c.species) + ', Biblo ' + c.rarity + ' do Biblibooks')}</div>`}
@@ -3786,7 +3836,7 @@ async function viewCompanion(params){if(!me){
                'biblo3d-ghost share-ghost') : ''}
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
          ${owned&&owned.is_active?`<span class="badge biblo-rarity-${rarityClass(c.rarity)}">Companheiro ativo</span>`:''}
-         ${!owned?`<span class="biblo3d-locked">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`:''}
+         ${!owned?`<span class="biblo3d-locked">${icon('lock','icon icon-sm')} Bloqueado · leia mais ${c.chapters_remaining} ${c.chapters_remaining===1?'capítulo':'capítulos'} para desbloquear</span>`:''}
        </div>
      </div></div>`);
    const overlay=document.getElementById('biblo3dOverlay'),stage=document.getElementById('biblo3dStage'),
@@ -4474,14 +4524,6 @@ async function viewCompanion(params){if(!me){
    document.getElementById(id).addEventListener(id==='bibloSearch'?'input':'change',draw);});
  document.getElementById('feedBtn').onclick=async()=>{const r=await api('/companions/feed',{method:'POST'});
   toast('Seu companheiro ganhou XP! Nível '+r.level);render();};
- document.getElementById('claimBtn').onclick=async()=>{
-  try{const r=await api('/companions/claim',{method:'POST'});
-   if(!r.companion){toast(r.note);return;}
-   const c=r.companion;toast(`Novo Biblo: ${c.name||c.species} (${c.rarity})!`);
-   if(!c.name){const nickname=prompt(`Você conquistou ${c.species}! Quer dar um nome a ele? (opcional)`,'');
-     if(nickname)await api(`/companions/${c.id}/nickname`,{method:'POST',body:{nickname}});}
-   render();
-  }catch(err){toast(err.message);}};
  draw();
  const wanted=params?.get('biblo');
  if(wanted){const c=catalog.find(x=>x.catalog_key===wanted);
