@@ -2595,7 +2595,8 @@ async function viewCompanion(){if(!me)return viewAuth();
       Stellaryth ganharam os movimentos de assinatura delas
       (biblo-assinatura-v53): a lontra rola de costas esfregando as
       patinhas no focinho enquanto chilra, e a dragão abre e bate as
-      asas com o peito expandindo durante o rugido. */
+      asas com o peito expandindo durante o rugido — soltando fogo
+      pela boca em sincronia com ele (biblo-fogo-v54). */
    const BIBLO_VOICES={
      /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
         fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
@@ -2620,7 +2621,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        formants:[450,900,1800],formantGains:[4,3,1.8],mouthRate:[16,9],notes:[
          {start:0.02,dur:1.50,f0:[390,610,665,520,365],gain:1}]},
      'biblo-stellaryth':{mouth:[0.5,0.712],mouthRadius:[0.042,0.020],mouthFront:0.84,
-       kind:'dragon',signature:'wings',duration:2.62,audio:'/sounds/stellaryth.mp3?v=51',harmonics:[1,0.65,0.42,0.28,0.16],
+       kind:'dragon',signature:'wings',fireBreath:true,duration:2.62,audio:'/sounds/stellaryth.mp3?v=51',harmonics:[1,0.65,0.42,0.28,0.16],
        ratios:[1,2,3,4.02,5.10],sub:0.5,
        noise:0.20,rough:0.42,roughRate:31,vibrato:0.006,trill:7,wet:0.12,
        formants:[300,700,1500],formantGains:[4.5,3.5,2],mouthRate:[18,11],notes:[
@@ -3249,7 +3250,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                   fechados do modelo, para a linha antiga não atravessar
                   a íris aberta */
                totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
-         };m.customProgramCacheKey=()=>'biblo-assinatura-v53';});
+         };m.customProgramCacheKey=()=>'biblo-fogo-v54';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
@@ -3262,6 +3263,126 @@ async function viewCompanion(){if(!me)return viewAuth();
        scene.add(new THREE.HemisphereLight(0xffffff,0x334466,1.15));
        const key=new THREE.DirectionalLight(0xffffff,2.0);key.position.set(2.5,3.5,4);scene.add(key);
        const rim=new THREE.DirectionalLight(0x9fc4ff,0.9);rim.position.set(-3,1.5,-3);scene.add(rim);
+       /* Fogo da Stellaryth (biblo-fogo-v54): jato de partículas
+          saindo do focinho em sincronia com o rugido — nasce com o
+          som, fica forte no auge e apaga no decaimento. São ~240
+          pontos com sprite suave e mistura aditiva, leve no celular;
+          a luz laranja na boca ilumina o peito e as asas junto. */
+       let fire=null;
+       if(voice&&voice.fireBreath&&!reduced){
+         const mouthLocal=new THREE.Vector3(
+           box.min.x+size.x*voice.mouth[0]-center.x,
+           box.min.y+size.y*voice.mouth[1]-center.y,
+           box.min.z+size.z*0.94-center.z);
+         const fireCanvas=document.createElement('canvas');
+         fireCanvas.width=fireCanvas.height=64;
+         const fx=fireCanvas.getContext('2d');
+         const grad=fx.createRadialGradient(32,32,2,32,32,31);
+         grad.addColorStop(0,'rgba(255,255,255,1)');
+         grad.addColorStop(0.35,'rgba(255,220,150,0.85)');
+         grad.addColorStop(0.7,'rgba(255,140,40,0.35)');
+         grad.addColorStop(1,'rgba(255,80,0,0)');
+         fx.fillStyle=grad;fx.fillRect(0,0,64,64);
+         const fireTexture=new THREE.CanvasTexture(fireCanvas);
+         const FIRE_MAX=240;
+         const firePos=new Float32Array(FIRE_MAX*3);
+         const fireLife=new Float32Array(FIRE_MAX); /* 1 nasce, 0 apaga */
+         const fireSize=new Float32Array(FIRE_MAX);
+         const fireVel=new Float32Array(FIRE_MAX*3);
+         const fireAge=new Float32Array(FIRE_MAX).fill(1e9);
+         const fireSpan=new Float32Array(FIRE_MAX).fill(1);
+         const fireGeo=new THREE.BufferGeometry();
+         fireGeo.setAttribute('position',new THREE.BufferAttribute(firePos,3));
+         fireGeo.setAttribute('aLife',new THREE.BufferAttribute(fireLife,1));
+         fireGeo.setAttribute('aSize',new THREE.BufferAttribute(fireSize,1));
+         const fireMat=new THREE.ShaderMaterial({
+           uniforms:{uMap:{value:fireTexture},
+             uPixelRatio:{value:Math.min(devicePixelRatio||1,2)}},
+           transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+           vertexShader:`
+             attribute float aLife;attribute float aSize;
+             uniform float uPixelRatio;varying float vLife;
+             void main(){
+               vLife=aLife;
+               vec4 mv=modelViewMatrix*vec4(position,1.0);
+               float grow=0.45+(1.0-aLife)*1.55;
+               gl_PointSize=aSize*grow*uPixelRatio*140.0/max(0.1,-mv.z);
+               gl_Position=projectionMatrix*mv;
+             }`,
+           fragmentShader:`
+             uniform sampler2D uMap;varying float vLife;
+             void main(){
+               if(vLife<=0.001)discard;
+               vec4 tex=texture2D(uMap,gl_PointCoord);
+               vec3 col=mix(vec3(0.55,0.05,0.0),vec3(1.0,0.38,0.03),
+                            smoothstep(0.0,0.45,vLife));
+               col=mix(col,vec3(1.0,0.82,0.35),smoothstep(0.45,0.82,vLife));
+               col=mix(col,vec3(1.0,0.98,0.90),smoothstep(0.82,1.0,vLife));
+               float alpha=tex.a*smoothstep(0.0,0.22,vLife)
+                 *(0.35+0.65*vLife);
+               gl_FragColor=vec4(col*1.6,alpha);
+             }`});
+         const firePoints=new THREE.Points(fireGeo,fireMat);
+         firePoints.frustumCulled=false;firePoints.renderOrder=5;
+         group.add(firePoints);
+         const fireGlow=new THREE.Sprite(new THREE.SpriteMaterial({
+           map:fireTexture,color:0xff8a2a,transparent:true,opacity:0,
+           depthWrite:false,blending:THREE.AdditiveBlending}));
+         fireGlow.position.copy(mouthLocal);
+         fireGlow.scale.setScalar(size.y*0.42);fireGlow.renderOrder=6;
+         group.add(fireGlow);
+         const fireLight=new THREE.PointLight(0xff7a1e,0,4.5,1.6);
+         fireLight.position.copy(mouthLocal).z+=size.z*0.18;
+         group.add(fireLight);
+         let fireCursor=0,fireSpawnAcc=0;
+         fire={update:(dt,intensity,voiceTime)=>{
+           const emitter=mouthLocal.clone();
+           emitter.y+=size.y*0.055*uniforms.uSignature.value;
+           emitter.z-=size.z*0.02*uniforms.uSignature.value;
+           /* nasce conforme a força do rugido: pouco no começo,
+              jato cheio no auge, nada quando o som apaga */
+           fireSpawnAcc+=dt*300*Math.pow(intensity,1.25);
+           while(fireSpawnAcc>=1){
+             fireSpawnAcc-=1;
+             const i=fireCursor;fireCursor=(fireCursor+1)%FIRE_MAX;
+             fireAge[i]=0;
+             fireSpan[i]=0.42+Math.random()*0.38;
+             firePos[i*3]=emitter.x+(Math.random()-0.5)*size.x*0.035;
+             firePos[i*3+1]=emitter.y+(Math.random()-0.5)*size.y*0.030;
+             firePos[i*3+2]=emitter.z;
+             const spread=0.30+0.35*(1-intensity);
+             fireVel[i*3]=(Math.random()-0.5)*spread*size.y;
+             fireVel[i*3+1]=((Math.random()-0.5)*spread-0.05)*size.y;
+             fireVel[i*3+2]=(1.85+Math.random()*0.85)*size.y
+               *(0.55+0.45*intensity);
+             fireSize[i]=0.55+Math.random()*0.75;
+           }
+           for(let i=0;i<FIRE_MAX;i++){
+             if(fireAge[i]>fireSpan[i]){fireLife[i]=0;continue;}
+             fireAge[i]+=dt;
+             const lifeFrac=1-fireAge[i]/fireSpan[i];
+             fireLife[i]=Math.max(0,lifeFrac);
+             /* arrasto + subida do ar quente + tremida da chama */
+             const drag=Math.exp(-dt*2.1);
+             fireVel[i*3]*=drag;fireVel[i*3+2]*=drag;
+             fireVel[i*3+1]=fireVel[i*3+1]*drag+dt*0.85*size.y;
+             firePos[i*3]+=fireVel[i*3]*dt
+               +Math.sin(voiceTime*23+i*1.7)*0.10*size.y*dt;
+             firePos[i*3+1]+=fireVel[i*3+1]*dt;
+             firePos[i*3+2]+=fireVel[i*3+2]*dt;
+           }
+           fireGeo.attributes.position.needsUpdate=true;
+           fireGeo.attributes.aLife.needsUpdate=true;
+           fireGeo.attributes.aSize.needsUpdate=true;
+           const flicker=0.82+0.18*Math.sin(voiceTime*31)
+             *Math.sin(voiceTime*17.3+1.2);
+           fireGlow.material.opacity=0.55*intensity*flicker;
+           fireGlow.position.copy(emitter);
+           fireGlow.scale.setScalar(size.y*(0.34+0.30*intensity*flicker));
+           fireLight.intensity=14*intensity*flicker;
+           fireLight.position.copy(emitter);fireLight.position.z+=size.z*0.20;
+         }};
+       }
        const camera=new THREE.PerspectiveCamera(32,1,0.1,50);
        const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});
        renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
@@ -3347,6 +3468,9 @@ async function viewCompanion(){if(!me)return viewAuth();
              *(1-Math.exp(-dt*sigRate));
            if(uniforms.uSignature.value<0.001&&sigTarget===0)uniforms.uSignature.value=0;
          }else uniforms.uSignature.value=0;
+         if(fire)fire.update(dt,
+           Math.min(1,uniforms.uSignature.value*(0.35+0.85*mouthTarget)),
+           uniforms.uVoiceTime.value);
          if(voice&&voice.eyes){
            const openIn=Math.min(1,Math.max(0,voiceT/0.16));
            const closeOut=Math.min(1,Math.max(0,(voice.duration+0.42-voiceT)/0.30));
