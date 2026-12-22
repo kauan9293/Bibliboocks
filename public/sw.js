@@ -1,5 +1,5 @@
 'use strict';
-/* Biblibooks — service worker (PWA) · assets v63
+/* Biblibooks — service worker (PWA) · assets v64
    Estratégia para NUNCA prender o usuário numa versão velha:
    - HTML, app.js e styles.css: NETWORK-FIRST (busca a versão nova;
      o cache só entra se a rede falhar). Publicou versão nova, ela
@@ -13,7 +13,7 @@
    - API: nunca cacheada aqui (dados da conta). Livros baixados para
      ler offline ficam no IndexedDB do aparelho, fora destes caches,
      então atualizar o site nunca apaga um download. */
-const VERSION = 'v63';
+const VERSION = 'v64';
 const SHELL_CACHE = 'bb-shell-' + VERSION;
 const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
 const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];
@@ -146,4 +146,39 @@ self.addEventListener('fetch', event => {
   // rápidos do cache, revalidados em segundo plano.
   event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE)
     .catch(() => Response.error()));
+});
+
+/* ---------- Web Push (v64): notificação na barra do PC/celular ----------
+   Chega mesmo com o Biblibooks fechado. Título = quem mandou,
+   corpo = prévia curta, toque abre direto a conversa certa. */
+self.addEventListener('push', event => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = {}; }
+  const title = data.title || 'Biblibooks';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || 'Você tem uma notificação nova.',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag || 'biblibooks',
+    renotify: true,
+    data: { url: data.url || '#/notificacoes' },
+  }));
+});
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || '#/notificacoes';
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      if (new URL(client.url).origin === self.location.origin) {
+        await client.focus();
+        client.postMessage({ type: 'OPEN_ROUTE', route: target });
+        if ('navigate' in client) {
+          try { await client.navigate('/' + target); } catch { /* postMessage já avisou */ }
+        }
+        return;
+      }
+    }
+    await self.clients.openWindow('/' + target);
+  })());
 });

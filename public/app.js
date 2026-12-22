@@ -22,6 +22,8 @@ const ICON_PATHS = {
   users:'<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><path d="M15.5 5.4a3.2 3.2 0 0 1 0 5.9M17.6 14.8c1.7.6 2.6 1.9 2.9 4.2"/>',
   club:'<path d="M12 6c-1.8-1.4-4.2-2-7-1.8v13.6c2.8-.2 5.2.4 7 1.8 1.8-1.4 4.2-2 7-1.8V4.2C16.2 4 13.8 4.6 12 6Z"/><path d="M12 6v13.6"/>',
   message:'<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  back:'<path d="m14.5 5.5-6 6.5 6 6.5"/>',
+  send:'<path d="M21 3 10.5 13.5"/><path d="M21 3 14 21l-3.5-7.5L3 10z"/>',
   radar:'<circle cx="12" cy="12" r="2"/><path d="M12 12 18 6"/><path d="M7.5 16.5a6.4 6.4 0 1 1 9 0"/><path d="M4.8 19.2a10.2 10.2 0 1 1 14.4 0"/>',
   star:'<path d="m12 4 2.2 4.8 5.3.7-3.9 3.6 1 5.2-4.6-2.6-4.6 2.6 1-5.2L4.5 9.5l5.3-.7z"/>',
   book:'<path d="M5 4h13a1 1 0 0 1 1 1v15H6a1 1 0 0 1-1-1z"/><path d="M5 19a1 1 0 0 1 1-1h13"/><path d="M9 8h6"/>',
@@ -348,7 +350,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v63';
+const APP_VERSION = 'v64';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -915,7 +917,7 @@ function avatarHtml(person, size) {
   let img = '', cls = 'avatar';
   if (p.avatar_kind === 'biblo' && p.avatar_biblo_key) {
     cls += ' avatar-biblo avatar-rarity-' + rarityClassOf(p.avatar_biblo_rarity);
-    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=63" alt="" loading="lazy" onerror="this.remove()">`;
+    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=64" alt="" loading="lazy" onerror="this.remove()">`;
   } else if (p.avatar_kind === 'upload' && id) {
     cls += ' avatar-photo';
     img = `<img src="/api/avatar/${id}?v=${p.avatar_version || 1}" alt="" loading="lazy" onerror="this.remove()">`;
@@ -1078,12 +1080,13 @@ function nav() {
     ['#/diario','diary','Diário'],['#/comunidade','users','Comunidade'],['#/clubes','club','Clubes'],['#/mensagens','message','Mensagens'],
     ['#/radar','radar','Radar'],['#/universo','star','Universo'],['#/enciclopedia','book','Enciclopédia']];
   const html = links.map(([h, ic, t]) =>
-    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${icon(ic)}</span><span class="nav-label">${t}</span></a>`).join('');
+    `<a href="${h}" class="${location.hash.startsWith(h) ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${icon(ic)}${h === '#/mensagens' ? '<span class="nav-badge" data-chat-badge></span>' : ''}</span><span class="nav-label">${t}</span></a>`).join('');
   document.getElementById('mainNav').innerHTML = html;
   const mobile = document.getElementById('mobileNav');
   if (mobile) mobile.innerHTML = html;
   document.getElementById('userArea').innerHTML = me
-    ? `<a class="icon-btn" href="#/notificacoes" aria-label="Notificações">${icon('bell')}<span id="unreadBadge"></span></a>
+    ? `<a class="icon-btn" href="#/mensagens" aria-label="Chat — suas conversas">${icon('message')}<span class="top-badge" data-chat-badge></span></a>
+       <a class="icon-btn" href="#/notificacoes" aria-label="Notificações">${icon('bell')}<span class="top-badge" id="unreadBadge"></span></a>
        <span class="profile-wrap"><button class="user-chip" id="profileBtn" aria-haspopup="menu" aria-expanded="false">
          ${avatarHtml(me, 34)}@${esc(me.username)} ${icon('chevron','icon icon-sm')}</button></span>`
     : `<a class="btn small" href="#/entrar">Entrar</a>`;
@@ -1105,6 +1108,163 @@ function nav() {
     document.getElementById('pmLogout').onclick = () => doLogout(false);
     wrap.querySelectorAll('a').forEach(a => a.onclick = closeProfileMenu);
   };
+}
+/* ---------- selos de não lidas (chat + sino) ---------- */
+const badgeState = { notif: 0, chat: 0 };
+function paintBadges() {
+  const fmt = n => n > 99 ? '99+' : n ? String(n) : '';
+  document.querySelectorAll('[data-chat-badge]').forEach(el => el.textContent = fmt(badgeState.chat));
+  const bell = document.getElementById('unreadBadge');
+  if (bell) bell.textContent = fmt(badgeState.notif);
+}
+function setBadges(notif, chat) {
+  if (Number.isFinite(notif)) badgeState.notif = notif;
+  if (Number.isFinite(chat)) badgeState.chat = chat;
+  paintBadges();
+}
+
+/* ---------- aviso na tela + polling de notificações (v64) ----------
+   Polling leve (12s, só com a aba visível) buscando só o que chegou
+   depois do último id visto: cada aviso aparece uma vez só, nunca
+   duplicado, e nunca para a conversa que já está aberta. */
+let notifLastId = 0, notifPollTimer = null, notifPollBusy = false;
+let chatOpenConvId = 0; // conversa aberta na tela agora (sem aviso dela)
+function showNotifBanner(n) {
+  document.getElementById('notifBanner')?.remove();
+  const actor = n.actor_name
+    ? { id: n.actor_id, name: n.actor_name, avatar_kind: n.avatar_kind,
+        avatar_biblo_key: n.avatar_biblo_key, avatar_biblo_name: n.avatar_biblo_name,
+        avatar_biblo_rarity: n.avatar_biblo_rarity, avatar_version: n.avatar_version }
+    : null;
+  const el = document.createElement('button');
+  el.type = 'button'; el.id = 'notifBanner'; el.className = 'notif-banner';
+  el.setAttribute('aria-label', 'Abrir notificação');
+  el.innerHTML = `${actor ? avatarHtml(actor, 42) : `<span class="notif-banner-ic">${icon('bell')}</span>`}
+    <span class="notif-banner-text"><strong>${esc(n.actor_name || 'Biblibooks')}</strong>
+    <span>${esc(String(n.text || '').replace(/^[^:]{1,60} te mandou mensagem: /, ''))}</span></span>
+    <span class="notif-banner-close" aria-hidden="true">✕</span>`;
+  el.onclick = async e => {
+    el.remove();
+    api(`/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
+    if (n.link) location.hash = n.link;
+  };
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 350); }, 6500);
+}
+async function pollNotifications(first = false) {
+  if (!me || me.offline || notifPollBusy || document.hidden) return;
+  notifPollBusy = true;
+  try {
+    const d = await api('/notifications?after_id=' + notifLastId);
+    setBadges(d.unread, d.chat_unread);
+    const fresh = (d.notifications || []).filter(n => n.id > notifLastId);
+    if (fresh.length) notifLastId = Math.max(notifLastId, ...fresh.map(n => n.id));
+    if (!first) {
+      const visible = fresh.filter(n => !(n.conv_id && n.conv_id === chatOpenConvId));
+      if (visible.length) showNotifBanner(visible[visible.length - 1]);
+      if (fresh.some(n => n.conv_id) && typeof refreshChatList === 'function') refreshChatList();
+    }
+  } catch { /* sem rede: tenta no próximo ciclo */ }
+  finally { notifPollBusy = false; }
+}
+function startNotifPolling() {
+  if (notifPollTimer || !me || me.offline) return;
+  pollNotifications(true);
+  notifPollTimer = setInterval(() => pollNotifications(false), 12000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollNotifications(false);
+  });
+}
+
+/* ---------- Web Push: notificação na barra do PC/celular (v64) ----------
+   Ativação só por toque no botão (nunca popup automático). A
+   assinatura deste aparelho fica guardada no servidor; com o
+   Biblibooks fechado, o aviso chega na barra de notificações. */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window
+  && 'Notification' in window;
+if ('serviceWorker' in navigator)
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type === 'OPEN_ROUTE' && e.data.route) location.hash = e.data.route;
+  });
+const urlB64ToUint8 = s => {
+  const pad = '='.repeat((4 - s.length % 4) % 4);
+  const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+};
+async function pushSubscription() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.ready.catch(() => null);
+  return reg ? reg.pushManager.getSubscription().catch(() => null) : null;
+}
+async function enablePush() {
+  if (!pushSupported()) {
+    toast(isIosDevice() && !isStandaloneApp()
+      ? 'No iPhone, adicione o Biblibooks à Tela de Início primeiro; aí as notificações funcionam.'
+      : 'Este navegador não suporta notificações do Biblibooks.');
+    return false;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    toast('Permissão negada. Para liberar: toque no cadeado ao lado do endereço e permita Notificações.');
+    return false;
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const { public_key } = await api('/push/key');
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true, applicationServerKey: urlB64ToUint8(public_key) });
+    await api('/push/subscribe', { method: 'POST', body: sub.toJSON() });
+    toast('Notificações ativadas neste aparelho.');
+    return true;
+  } catch (e) { toast(e.message || 'Não foi possível ativar as notificações.'); return false; }
+}
+async function disablePush() {
+  const sub = await pushSubscription();
+  if (sub) {
+    await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }
+  toast('Notificações desativadas neste aparelho.');
+}
+/* Caixa de ativação reutilizável (Configurações e chat). */
+async function paintPushBox(box) {
+  if (!box) return;
+  if (!pushSupported()) {
+    box.innerHTML = `<p class="muted small">${icon('bell','icon icon-sm')} ${isIosDevice() && !isStandaloneApp()
+      ? 'No iPhone/iPad, as notificações na barra só funcionam com o Biblibooks adicionado à <strong>Tela de Início</strong> (Compartilhar → Adicionar à Tela de Início). Depois abra pelo ícone e ative aqui.'
+      : 'Este navegador não suporta notificações na barra. No PC, use Chrome ou Edge; no Android, o Chrome ou o aplicativo instalado.'}</p>`;
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    box.innerHTML = `<p class="muted small">${icon('bell','icon icon-sm')} As notificações estão <strong>bloqueadas neste navegador</strong>. Para liberar: toque no cadeado (ou nos três pontos) ao lado do endereço, abra as permissões do site e permita <strong>Notificações</strong>. Depois volte aqui.</p>`;
+    return;
+  }
+  const sub = await pushSubscription();
+  box.innerHTML = sub
+    ? `<p class="small">${icon('check','icon icon-sm')} <strong>Notificações ativadas neste aparelho</strong> — mensagem nova aparece na barra de notificações, mesmo com o Biblibooks fechado.</p>
+       <div class="actions"><button type="button" class="btn small secondary" data-push-test>${icon('bell','icon icon-sm')} Enviar teste</button>
+       <button type="button" class="btn small secondary" data-push-off>Desativar neste aparelho</button></div>`
+    : `<p class="muted small">Receba mensagem nova na <strong>barra de notificações do PC ou celular</strong>, mesmo com o Biblibooks fechado.</p>
+       <button type="button" class="btn small" data-push-on>${icon('bell','icon icon-sm')} Ativar notificações</button>`;
+  box.querySelector('[data-push-on]')?.addEventListener('click', async () => {
+    if (await enablePush()) paintPushBox(box);
+  });
+  box.querySelector('[data-push-off]')?.addEventListener('click', async () => {
+    await disablePush(); paintPushBox(box);
+  });
+  box.querySelector('[data-push-test]')?.addEventListener('click', async () => {
+    const r = await api('/push/test', { method: 'POST' }).catch(e => ({ sent: 0, err: e }));
+    toast(r.sent ? 'Teste enviado — olhe a barra de notificações.'
+      : 'O teste não saiu. Confira se as notificações seguem permitidas neste aparelho.');
+  });
+}
+async function openConversationWith(userId) {
+  try {
+    const r = await api('/conversations', { method: 'POST', body: { member_ids: [userId] } });
+    location.hash = '#/mensagens/' + r.id;
+  } catch (e) { toast(e.message); }
 }
 document.getElementById('searchForm').onsubmit = e => { e.preventDefault();
   location.hash = '#/busca/' + encodeURIComponent(document.getElementById('searchInput').value.trim()); };
@@ -1166,8 +1326,7 @@ async function viewHome() {
     ${d.activity.length ? d.activity.map(postCard).join('') : `<div class="empty"><img class="logo-img empty-logo" alt="">Ainda não há publicações. Seja a primeira pessoa a compartilhar uma leitura! ${icon('heart','icon icon-sm')}</div>`}`;
   bindPosts();
   bindMoodPicker(app);
-  const badge = document.getElementById('unreadBadge');
-  if (badge && d.unread) badge.textContent = ' ' + d.unread;
+  setBadges(d.unread, undefined);
 }
 async function viewExplore(params) {
   const genre = params.get('genre') || '';
@@ -2832,7 +2991,7 @@ async function viewProfile(id) {
     <p class="small">${icon('check','icon icon-sm')} ${stats.read} lidos · ${icon('club','icon icon-sm')} ${stats.reading} lendo · ${icon('users','icon icon-sm')} ${stats.followers} seguidores · seguindo ${stats.following}</p>
     ${achievements.filter(a => a.earned).map(a => `<span class="badge gold">${icon('trophy','icon icon-sm')} ${esc(a.name)}</span>`).join(' ')}
     ${me && me.id !== u.id ? `<div class="actions">
-      <a class="btn small" href="#/mensagens">${icon('message','icon icon-sm')} Enviar mensagem</a>
+      <button type="button" class="btn small" onclick="openConversationWith(${u.id})">${icon('message','icon icon-sm')} Enviar mensagem</button>
       <button class="btn small danger" id="blockBtn">${icon('ban','icon icon-sm')} Bloquear / desbloquear</button></div>` : ''}
     ${me && me.id === u.id ? `<div class="actions"><a class="btn small" href="#/configuracoes?foto=1">${icon('camera','icon icon-sm')} Foto de perfil</a>
       <a class="btn small secondary" href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
@@ -3203,6 +3362,8 @@ async function viewSettings(params) {
       ${switchRow('notif_seguidores','Novos seguidores','Quando alguém começar a seguir você.', notif.seguidores)}
       ${switchRow('notif_mensagens','Mensagens','Quando receber uma mensagem nova.', notif.mensagens)}
       ${switchRow('notif_sistema','Avisos do Biblibooks','Moderação, convites e novidades da plataforma.', notif.sistema)}
+      <h3 style="margin:1.1rem 0 .4rem">${icon('phone','icon icon-sm')} Na barra do PC ou celular</h3>
+      <div id="settingsPushBox"></div>
     </section>
 
     ${settingsAppCardHtml(seg)}
@@ -3279,6 +3440,7 @@ async function viewSettings(params) {
       blocked.map(b => `<p class="small">${esc(b.name)} @${esc(b.username)}</p>`).join(''); } catch {}
   bindSettingsAppCard();
   bindSettingsAvatarCard();
+  paintPushBox(document.getElementById('settingsPushBox'));
   if (params && params.get('foto') === '1')
     setTimeout(() => document.getElementById('avatarCard')
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
@@ -3322,13 +3484,37 @@ async function viewWorkspace() {
 }
 async function viewNotifications() {
   if (!me) return viewAuth();
-  const { notifications } = await api('/notifications');
+  const { notifications, unread } = await api('/notifications');
+  const kindIcon = { mensagens: 'message', curtidas: 'heart', comentarios: 'comment',
+    seguidores: 'users', sistema: 'bell' };
   app.innerHTML = `<h1 class="page-title">${icon('bell','icon title-ic')} Notificações</h1>
-    ${notifications.length ? notifications.map(n => `<div class="card" style="margin-bottom:.6rem;${n.is_read ? 'opacity:.65' : ''}">
-      ${esc(n.text)} <span class="muted small">${esc((n.created_at || '').slice(0, 16))}</span>
-      ${n.link ? `<a href="${esc(n.link)}">abrir</a>` : ''}</div>`).join('')
-    : `<div class="empty">Nenhuma notificação por aqui. ${icon('universe','icon icon-sm')}</div>`}`;
-  await api('/notifications/read', { method: 'POST' });
+    <div class="card settings-card" style="margin-bottom:1rem">
+      <h2>${icon('bell','icon icon-sm')} Notificações neste aparelho</h2>
+      <div id="notifPushBox"></div>
+    </div>
+    ${notifications.length ? `<div class="notif-list">${notifications.map(n => {
+      const actor = n.actor_name ? { id: n.actor_id, name: n.actor_name,
+        avatar_kind: n.avatar_kind, avatar_biblo_key: n.avatar_biblo_key,
+        avatar_biblo_name: n.avatar_biblo_name, avatar_biblo_rarity: n.avatar_biblo_rarity,
+        avatar_version: n.avatar_version } : null;
+      return `<button type="button" class="notif-item${n.is_read ? '' : ' unread'}" data-notif="${n.id}"
+          data-notif-link="${esc(n.link || '')}">
+        ${actor ? avatarHtml(actor, 44) : `<span class="notif-banner-ic">${icon(kindIcon[n.kind] || 'bell')}</span>`}
+        <span class="chat-item-main"><span class="notif-text">${esc(n.text)}</span>
+        <span class="muted small">${chatDayLabel(n.created_at)} · ${chatTime(n.created_at)}</span></span>
+        ${n.is_read ? '' : '<span class="notif-dot" aria-label="não lida"></span>'}
+      </button>`; }).join('')}</div>`
+    : `<div class="empty"><img class="logo-img empty-logo" alt="">Nenhuma notificação por aqui ainda.</div>`}`;
+  paintPushBox(document.getElementById('notifPushBox'));
+  app.querySelectorAll('[data-notif]').forEach(btn => btn.onclick = async () => {
+    await api(`/notifications/${btn.dataset.notif}/read`, { method: 'POST' }).catch(() => {});
+    if (btn.dataset.notifLink) location.hash = btn.dataset.notifLink;
+    else render();
+  });
+  if (unread) {
+    await api('/notifications/read', { method: 'POST' }).catch(() => {});
+    setBadges(0, undefined);
+  }
 }
 async function viewAdmin() {
   if (!me) return viewAuth();
@@ -3563,38 +3749,331 @@ function subnav(){return `<div class="chips" style="margin:.6rem 0 1rem">
  ['#/calendario','calendar','Calendário'],['#/salvos','bookmark','Salvos'],['#/destaques','megaphone','Destaques'],
  ['#/oportunidades','briefcase','Oportunidades'],['#/materiais','gift','Materiais extras'],['#/suporte','lifebuoy','Suporte']]
  .map(([h,ic,t])=>`<a class="chip" href="${h}">${icon(ic,'icon icon-sm')} ${t}</a>`).join('')}</div>`;}
-async function viewMessages(){if(!me)return viewAuth();
- const [{conversations},{users}]=await Promise.all([api('/conversations'),api('/users')]);
- app.innerHTML=`<h1>${icon('message','icon icon-sm')} Mensagens</h1>${subnav()}
- <div class="card"><h2 style="margin-top:0">Nova conversa</h2><form id="convForm">
- <div class="field"><label>Com quem? (marque uma pessoa = privada; várias = grupo)</label>
- <select name="members" multiple size="5">${users.filter(u=>u.id!==me.id).map(u=>`<option value="${u.id}">${esc(u.name)} @${esc(u.username)}</option>`).join('')}</select></div>
- <div class="field"><label>Nome do grupo (opcional)</label><input name="name"></div>
- <button class="btn">Iniciar conversa</button>
- <p class="muted small">Mensagens privadas são apenas para maiores de 18 anos. Você pode bloquear usuários no perfil deles.</p></form></div>
- ${conversations.length?conversations.map(c=>{const others=c.members.filter(m=>m.id!==me.id);
-  return `<div class="card" style="margin-bottom:.7rem">
-  <div class="post-head">${c.kind==='grupo'
-    ? `<span class="avatar-stack">${others.slice(0,3).map(m=>avatarHtml(m,34)).join('') || avatarHtml(me,34)}</span>`
-    : avatarHtml(others[0]||me,40)}
-  <div><strong>${c.kind==='grupo'?icon('users','icon icon-sm')+' '+(esc(c.name)||'Grupo'):esc(others.map(m=>m.name).join(', ')||'Conversa')}</strong>
-  <div class="muted small">${c.members.map(m=>'@'+esc(m.username)).join(' ')}</div></div></div>
-  ${c.last_text?`<p class="muted">${esc(c.last_text)}</p>`:''}
-  <button class="btn small secondary" data-open-conv="${c.id}">Abrir conversa</button>
-  <div id="conv-${c.id}"></div></div>`;}).join(''):'<div class="empty">Nenhuma conversa ainda.</div>'}`;
- document.getElementById('convForm').onsubmit=async e=>{e.preventDefault();
-  const ids=[...e.target.members.selectedOptions].map(o=>+o.value);
-  try{await api('/conversations',{method:'POST',body:{member_ids:ids,name:e.target.name.value}});render();}
-  catch(err){toast(err.message);}};
- app.querySelectorAll('[data-open-conv]').forEach(btn=>btn.onclick=async()=>{
-  const box=document.getElementById('conv-'+btn.dataset.openConv);
-  const {messages}=await api(`/conversations/${btn.dataset.openConv}/messages`);
-  box.innerHTML=`<div style="margin-top:.7rem">${messages.map(m=>`<div class="msg-row${m.user_id===me.id?' mine':''}">${avatarHtml(m,28)}
-   <p class="small"><strong>${esc(m.name)}</strong> <span class="muted">${esc((m.created_at||'').slice(5,16))}</span><br>${linkify(m.text)}</p></div>`).join('')||'<p class="muted small">Sem mensagens ainda.</p>'}</div>
-   <form data-msg-form="${btn.dataset.openConv}" class="row"><input name="text" placeholder="Escreva uma mensagem…" required>
-   <button class="btn small" style="flex:none">Enviar</button></form>`;
-  const f=box.querySelector('form');f.onsubmit=async ev=>{ev.preventDefault();
-   await api(`/conversations/${btn.dataset.openConv}/messages`,{method:'POST',body:{text:f.text.value}});render();};});}
+/* ============================================================
+   Chat organizado (v64): caixa de conversas estilo mensageiro.
+   - Lista: foto/Biblo, nome, prévia, horário e não lidas.
+   - Nova conversa: busca de usuários, escolha organizada
+     (uma pessoa = privada; várias = grupo).
+   - Conversa: balões por dia, campo fixo embaixo, voltar no
+     celular; no desktop, lista e conversa lado a lado.
+   - Envio sem duplicar: trava durante o envio, campo limpa na
+     hora, client_msg_id idempotente no servidor e tela/polling
+     deduplicando por id. */
+let chatState = null; // { conversations, users, openId, messages, seen:Set, timer, sending }
+const chatTime = iso => {
+  if (!iso) return '';
+  const d = new Date(String(iso).replace(' ', 'T') + 'Z');
+  if (isNaN(d)) return '';
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
+    && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const hm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay(d, now)) return hm;
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return 'ontem';
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
+    + (d.getFullYear() !== now.getFullYear() ? '/' + String(d.getFullYear()).slice(2) : '');
+};
+const chatDayLabel = iso => {
+  const d = new Date(String(iso || '').replace(' ', 'T') + 'Z');
+  if (isNaN(d)) return '';
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
+    && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(d, now)) return 'Hoje';
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return 'Ontem';
+  return d.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
+};
+const convOthers = c => c.members.filter(m => m.id !== me.id);
+const convTitle = c => c.kind === 'grupo'
+  ? (c.name || 'Grupo') : (convOthers(c).map(m => m.name).join(', ') || 'Conversa');
+const convAvatar = (c, size = 46) => c.kind === 'grupo'
+  ? `<span class="avatar-stack">${convOthers(c).slice(0, 3).map(m => avatarHtml(m, size)).join('') || avatarHtml(me, size)}</span>`
+  : avatarHtml(convOthers(c)[0] || me, size);
+
+function chatListItemHtml(c) {
+  const unread = c.unread_count || 0;
+  const preview = c.last_text
+    ? (c.last_sender_id === me.id ? 'Você: ' : '') + c.last_text
+    : 'Conversa nova — diga oi!';
+  return `<button type="button" class="chat-item${chatState.openId === c.id ? ' active' : ''}${unread ? ' unread' : ''}"
+      data-chat-open="${c.id}" aria-label="Abrir conversa com ${esc(convTitle(c))}">
+    ${convAvatar(c)}
+    <span class="chat-item-main">
+      <span class="chat-item-top"><strong>${c.kind === 'grupo' ? icon('users','icon icon-sm') + ' ' : ''}${esc(convTitle(c))}</strong>
+      <time>${chatTime(c.last_at || c.created_at)}</time></span>
+      <span class="chat-item-preview">${esc(preview)}</span>
+    </span>
+    ${unread ? `<span class="chat-unread-pill">${unread > 99 ? '99+' : unread}</span>` : ''}
+  </button>`;
+}
+function paintChatList() {
+  const box = document.getElementById('chatList');
+  if (!box || !chatState) return;
+  const q = (document.getElementById('chatSearch')?.value || '').trim().toLowerCase();
+  const list = chatState.conversations.filter(c => !q
+    || convTitle(c).toLowerCase().includes(q)
+    || c.members.some(m => ('@' + m.username).toLowerCase().includes(q)));
+  box.innerHTML = list.length ? list.map(chatListItemHtml).join('')
+    : `<div class="chat-empty">${icon('message','icon section-ic')}
+       <p>${q ? 'Nenhuma conversa com esse nome.' : 'Nenhuma conversa ainda.'}</p>
+       <p class="muted small">Toque em <strong>Nova conversa</strong> e escolha com quem falar.</p></div>`;
+  box.querySelectorAll('[data-chat-open]').forEach(btn =>
+    btn.onclick = () => { location.hash = '#/mensagens/' + btn.dataset.chatOpen; });
+}
+async function refreshChatList() {
+  if (!chatState || !document.getElementById('chatList')) return;
+  try {
+    const { conversations } = await api('/conversations');
+    chatState.conversations = conversations;
+    paintChatList();
+  } catch { /* mantém a lista atual */ }
+}
+function chatBubbleHtml(m, conv) {
+  const mine = m.user_id === me.id;
+  const showWho = !mine && conv.kind === 'grupo';
+  const time = chatTime(m.created_at) || '';
+  const state = m._pending ? '<span class="chat-msg-state">enviando…</span>'
+    : m._failed ? `<button type="button" class="chat-msg-retry" data-chat-retry="${esc(m.client_msg_id)}">não enviou — tocar para tentar de novo</button>` : '';
+  return `<div class="chat-row${mine ? ' mine' : ''}" data-msg-id="${m.id || ''}" data-client-id="${esc(m.client_msg_id || '')}">
+    ${!mine ? avatarHtml(m, 30) : ''}
+    <div class="chat-bubble${mine ? ' mine' : ''}${m._pending ? ' pending' : ''}">
+      ${showWho ? `<strong class="chat-bubble-who">${esc(m.name)}</strong>` : ''}
+      <span class="chat-bubble-text">${linkify(m.text)}</span>
+      <span class="chat-bubble-meta">${state}<time>${time}</time></span>
+    </div></div>`;
+}
+function paintChatMessages(scroll = true) {
+  const box = document.getElementById('chatMessages');
+  if (!box || !chatState?.openConv) return;
+  const conv = chatState.openConv;
+  let html = '', lastDay = '';
+  for (const m of chatState.messages) {
+    const day = chatDayLabel(m.created_at || new Date().toISOString());
+    if (day && day !== lastDay) { html += `<div class="chat-day"><span>${day}</span></div>`; lastDay = day; }
+    html += chatBubbleHtml(m, conv);
+  }
+  box.innerHTML = html || `<div class="chat-empty">${icon('message','icon section-ic')}
+    <p>Sem mensagens ainda.</p><p class="muted small">Escreva a primeira aqui embaixo.</p></div>`;
+  box.querySelectorAll('[data-chat-retry]').forEach(btn =>
+    btn.onclick = () => retryChatMessage(btn.dataset.chatRetry));
+  if (scroll) box.scrollTop = box.scrollHeight;
+}
+function upsertChatMessage(msg) {
+  if (!chatState) return false;
+  const i = chatState.messages.findIndex(m =>
+    (msg.id && m.id === msg.id)
+    || (msg.client_msg_id && m.client_msg_id === msg.client_msg_id));
+  if (i >= 0) { chatState.messages[i] = { ...chatState.messages[i], ...msg, _pending: false, _failed: false }; return false; }
+  chatState.messages.push(msg);
+  chatState.messages.sort((a, b) => (a.id || 1e15) - (b.id || 1e15));
+  return true;
+}
+async function sendChatMessage(text, clientMsgId) {
+  const conv = chatState.openConv;
+  const optimistic = { id: 0, conv_id: conv.id, user_id: me.id, name: me.name,
+    username: me.username, text, client_msg_id: clientMsgId,
+    created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    avatar_kind: me.avatar_kind, avatar_biblo_key: me.avatar_biblo_key,
+    avatar_biblo_name: me.avatar_biblo_name, avatar_biblo_rarity: me.avatar_biblo_rarity,
+    avatar_version: me.avatar_version, _pending: true };
+  upsertChatMessage(optimistic);
+  paintChatMessages();
+  try {
+    const r = await api(`/conversations/${conv.id}/messages`,
+      { method: 'POST', body: { text, client_msg_id: clientMsgId } });
+    if (r.message) upsertChatMessage(r.message);
+    paintChatMessages();
+    refreshChatList();
+    return true;
+  } catch (e) {
+    const m = chatState.messages.find(x => x.client_msg_id === clientMsgId);
+    if (m) { m._pending = false; m._failed = true; }
+    paintChatMessages(false);
+    toast(e.message);
+    return false;
+  }
+}
+function retryChatMessage(clientMsgId) {
+  const m = chatState?.messages.find(x => x.client_msg_id === clientMsgId);
+  if (!m || chatState.sending) return;
+  m._failed = false; m._pending = true; paintChatMessages(false);
+  sendChatMessage(m.text, clientMsgId);
+}
+async function pollChatThread() {
+  if (!chatState?.openId || document.hidden) return;
+  const lastId = Math.max(0, ...chatState.messages.map(m => m.id || 0));
+  try {
+    const { messages } = await api(`/conversations/${chatState.openId}/messages?after_id=${lastId}`);
+    let added = false;
+    for (const m of messages) added = upsertChatMessage(m) || added;
+    if (added) {
+      paintChatMessages();
+      api(`/conversations/${chatState.openId}/read`, { method: 'POST', body: {} }).catch(() => {});
+      refreshChatList(); pollNotifications(false);
+    }
+  } catch { /* próximo ciclo */ }
+}
+function stopChatPolling() {
+  if (chatState?.timer) clearInterval(chatState.timer);
+  chatState = null; chatOpenConvId = 0;
+}
+async function viewMessages(openId) {
+  if (!me) return viewAuth();
+  const [{ conversations }, { users }] = await Promise.all([api('/conversations'), api('/users')]);
+  chatState = { conversations, users: users.filter(u => u.id !== me.id),
+    openId: +openId || 0, openConv: null, messages: [], timer: null, sending: false };
+  chatState.openConv = conversations.find(c => c.id === chatState.openId) || null;
+  if (chatState.openId && !chatState.openConv) chatState.openId = 0;
+  chatOpenConvId = chatState.openId;
+  const conv = chatState.openConv;
+  app.innerHTML = `<h1 class="page-title">${icon('message','icon title-ic')} Chat</h1>
+  <div class="chat-shell${conv ? ' show-thread' : ''}">
+    <section class="chat-panel chat-list-panel" aria-label="Suas conversas">
+      <div class="chat-panel-head">
+        <h2>Conversas</h2>
+        <button type="button" class="btn small" id="chatNewBtn">${icon('pen','icon icon-sm')} Nova conversa</button>
+      </div>
+      <div class="chat-search">${icon('search','icon icon-sm')}
+        <input id="chatSearch" type="search" placeholder="Buscar conversa ou @usuário" aria-label="Buscar conversa"></div>
+      <div id="chatNewBox" hidden></div>
+      <div class="chat-list" id="chatList"></div>
+      <div class="chat-push-box" id="chatPushBox"></div>
+      <p class="muted small chat-note">Mensagens privadas são apenas para maiores de 18 anos. Você pode bloquear usuários no perfil deles.</p>
+    </section>
+    <section class="chat-panel chat-thread-panel" aria-label="Conversa">
+      ${conv ? `
+      <div class="chat-thread-head">
+        <a class="icon-btn chat-back" href="#/mensagens" aria-label="Voltar para as conversas">${icon('back')}</a>
+        ${convAvatar(conv, 42)}
+        <div class="chat-thread-who"><strong>${esc(convTitle(conv))}</strong>
+          <span class="muted small">${conv.kind === 'grupo'
+            ? conv.members.length + ' pessoas · ' + conv.members.map(m => '@' + esc(m.username)).join(' ')
+            : '@' + esc(convOthers(conv)[0]?.username || '')}</span></div>
+        ${conv.kind !== 'grupo' && convOthers(conv)[0]
+          ? `<a class="btn small secondary" href="#/perfil/${convOthers(conv)[0].id}">Ver perfil</a>` : ''}
+      </div>
+      <div class="chat-messages" id="chatMessages" aria-live="polite"></div>
+      <form class="chat-composer" id="chatForm">
+        <textarea id="chatInput" rows="1" placeholder="Escreva uma mensagem…" aria-label="Escreva uma mensagem" maxlength="2000"></textarea>
+        <button type="submit" class="chat-send" id="chatSendBtn" aria-label="Enviar mensagem">${icon('send')}</button>
+      </form>`
+      : `<div class="chat-empty chat-thread-empty"><img class="logo-img empty-logo" alt="">
+         <p><strong>Escolha uma conversa</strong></p>
+         <p class="muted small">Toque numa conversa ao lado para ler e responder, ou comece uma nova.</p></div>`}
+    </section>
+  </div>`;
+  paintChatList();
+  document.getElementById('chatSearch').oninput = paintChatList;
+  paintPushBox(document.getElementById('chatPushBox'));
+
+  /* nova conversa: busca + lista organizada de usuários */
+  const newBox = document.getElementById('chatNewBox');
+  document.getElementById('chatNewBtn').onclick = () => {
+    newBox.hidden = !newBox.hidden;
+    if (newBox.hidden) return;
+    const selected = new Set();
+    newBox.innerHTML = `<div class="chat-new">
+      <strong>Com quem você quer falar?</strong>
+      <div class="chat-search">${icon('search','icon icon-sm')}
+        <input id="chatUserSearch" type="search" placeholder="Buscar leitor por nome ou @usuário" aria-label="Buscar leitor"></div>
+      <div class="chat-user-list" id="chatUserList"></div>
+      <div id="chatGroupName" hidden><input id="chatGroupInput" placeholder="Nome do grupo (opcional)" maxlength="80"></div>
+      <div class="actions">
+        <button type="button" class="btn small" id="chatStartBtn" disabled>${icon('message','icon icon-sm')} Iniciar conversa</button>
+        <button type="button" class="btn small secondary" id="chatCancelBtn">Cancelar</button>
+      </div>
+      <p class="muted small">Marque uma pessoa para conversa privada, ou várias para criar um grupo.</p>
+    </div>`;
+    const listBox = document.getElementById('chatUserList');
+    const startBtn = document.getElementById('chatStartBtn');
+    let userSearchTimer = null;
+    const paintUsers = () => {
+      const q = document.getElementById('chatUserSearch').value.trim().toLowerCase();
+      const list = chatState.users.filter(u => !q
+        || u.name.toLowerCase().includes(q) || ('@' + u.username).toLowerCase().includes(q));
+      listBox.innerHTML = list.length ? list.map(u => `
+        <button type="button" class="chat-user${selected.has(u.id) ? ' selected' : ''}" data-chat-user="${u.id}"
+            aria-pressed="${selected.has(u.id)}">
+          ${avatarHtml(u, 40)}
+          <span class="chat-item-main"><strong>${esc(u.name)}</strong>
+          <span class="chat-item-preview">@${esc(u.username)}${u.following ? ' · você segue' : ''}</span></span>
+          <span class="chat-user-check">${selected.has(u.id) ? icon('check','icon icon-sm') : ''}</span>
+        </button>`).join('')
+        : '<p class="muted small" style="padding:.6rem">Nenhum leitor com esse nome.</p>';
+      listBox.querySelectorAll('[data-chat-user]').forEach(btn => btn.onclick = () => {
+        const id = +btn.dataset.chatUser;
+        selected.has(id) ? selected.delete(id) : selected.add(id);
+        document.getElementById('chatGroupName').hidden = selected.size < 2;
+        startBtn.disabled = !selected.size;
+        startBtn.innerHTML = `${icon('message','icon icon-sm')} ${selected.size > 1 ? 'Criar grupo' : 'Iniciar conversa'}`;
+        paintUsers();
+      });
+    };
+    document.getElementById('chatUserSearch').oninput = e => {
+      paintUsers();
+      const q = e.target.value.trim();
+      clearTimeout(userSearchTimer);
+      if (q.length < 2) return;
+      userSearchTimer = setTimeout(async () => {
+        try {
+          const { users } = await api('/users?q=' + encodeURIComponent(q));
+          const known = new Map(chatState.users.map(u => [u.id, u]));
+          for (const u of users) if (u.id !== me.id) known.set(u.id, u);
+          chatState.users = [...known.values()];
+          paintUsers();
+        } catch { /* mantém a lista local */ }
+      }, 350);
+    };
+    paintUsers();
+    document.getElementById('chatCancelBtn').onclick = () => { newBox.hidden = true; };
+    startBtn.onclick = async () => {
+      startBtn.disabled = true;
+      try {
+        const r = await api('/conversations', { method: 'POST',
+          body: { member_ids: [...selected], name: document.getElementById('chatGroupInput')?.value || '' } });
+        location.hash = '#/mensagens/' + r.id;
+      } catch (e) { toast(e.message); startBtn.disabled = false; }
+    };
+    document.getElementById('chatUserSearch').focus();
+  };
+
+  if (conv) {
+    const { messages } = await api(`/conversations/${conv.id}/messages`);
+    if (!chatState || chatState.openId !== conv.id) return; // trocou de tela no meio
+    chatState.messages = messages;
+    paintChatMessages();
+    await api(`/conversations/${conv.id}/read`, { method: 'POST', body: {} }).catch(() => {});
+    const mine = chatState.conversations.find(c => c.id === conv.id);
+    if (mine) mine.unread_count = 0;
+    paintChatList(); pollNotifications(false);
+    const form = document.getElementById('chatForm');
+    const input = document.getElementById('chatInput');
+    const sendBtn = document.getElementById('chatSendBtn');
+    const grow = () => { input.style.height = 'auto';
+      input.style.height = Math.min(input.scrollHeight, 120) + 'px'; };
+    input.oninput = grow;
+    input.onkeydown = e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text || chatState.sending) return; // trava: clique duplo/Enter repetido não reenvia
+      chatState.sending = true;
+      sendBtn.disabled = true;
+      input.value = ''; grow();
+      const clientMsgId = (crypto.randomUUID ? crypto.randomUUID()
+        : 'msg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10));
+      await sendChatMessage(text, clientMsgId);
+      chatState.sending = false;
+      sendBtn.disabled = false;
+      input.focus();
+    };
+    chatState.timer = setInterval(pollChatThread, 5000);
+  }
+}
 async function viewRooms(){const [{rooms},{books}]=await Promise.all([api('/rooms'),api('/books')]);
  app.innerHTML=`<h1>${icon('club','icon icon-sm')} Salas de Leitura</h1>${subnav()}
  ${rooms.map(r=>`<div class="card" style="margin-bottom:1rem"><strong>${esc(r.name)}</strong>
@@ -3636,7 +4115,7 @@ async function viewMatch(){if(!me)return viewAuth();const {matches}=await api('/
   <p class="small">${u.common_books} livros em comum${u.common_titles.length?': '+esc(u.common_titles.join(', ')):''}</p>
   ${u.common_genres.length?`<p class="small muted">Gêneros: ${esc(u.common_genres.join(', '))}</p>`:''}
   <div class="actions"><button class="btn small ${u.following?'secondary':''}" data-follow="${u.id}">${u.following?'Seguindo':'Seguir'}</button>
-  <a class="btn small secondary" href="#/mensagens">${icon('message','icon icon-sm')} Mensagem</a></div></div>`).join('')}</div>`
+  <button type="button" class="btn small secondary" onclick="openConversationWith(${u.id})">${icon('message','icon icon-sm')} Mensagem</button></div></div>`).join('')}</div>`
  :`<div class="empty">Adicione livros à sua biblioteca para encontrarmos seus matches. ${icon('heart','icon icon-sm')}</div>`}`;
  app.querySelectorAll('[data-follow]').forEach(b=>b.onclick=async()=>{await api(`/users/${b.dataset.follow}/follow`,{method:'POST'});render();});}
 async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/polls'),api('/books')]);
@@ -5042,7 +5521,9 @@ async function viewSupport(){let tickets=[];
   await api('/support/'+f.dataset.supReply,{method:'PUT',body:{reply:f.reply.value,status:'respondido'}});render();});}
 
 async function render() {
-  nav();
+  stopChatPolling();
+  nav(); paintBadges();
+  if (me && !me.offline) startNotifPolling();
   const [path, query] = location.hash.replace(/^#/, '').split('?');
   const params = new URLSearchParams(query || '');
   const seg = path.split('/').filter(Boolean);
@@ -5063,7 +5544,7 @@ async function render() {
     else if (seg[0] === 'admin') await viewAdmin();
     else if (seg[0] === 'busca') await viewSearch(decodeURIComponent(seg.slice(1).join('/') || ''));
     else if (seg[0] === 'institucional') viewInstitutional();
-    else if (seg[0] === 'mensagens') await viewMessages();
+    else if (seg[0] === 'mensagens') await viewMessages(seg[1]);
     else if (seg[0] === 'salas') await viewRooms();
     else if (seg[0] === 'match') await viewMatch();
     else if (seg[0] === 'premios') await viewPolls();
@@ -5093,7 +5574,7 @@ async function render() {
           <button type="button" class="btn small secondary" onclick="location.reload()">Tentar de novo</button></p></div>`
       : `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`;
   }
-  nav(); window.scrollTo(0, 0); showBirthdateGate();
+  nav(); paintBadges(); window.scrollTo(0, 0); showBirthdateGate();
 }
 registerServiceWorker();
 if (isIosDevice()) setTimeout(maybeShowInstallBanner, 3500);

@@ -282,7 +282,7 @@ function companionView(c) {
   if (!c) return c;
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
-    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=63` : '' };
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=64` : '' };
 }
 
 /* ---------- missões de leitura dos Biblos (v61) ----------
@@ -1069,10 +1069,70 @@ const MOOD_LABELS = { leve: 'leve', emocionante: 'emocionante', engracado: 'engr
 const estWords = chars => Math.max(1, Math.round((chars || 0) / 5.8));
 const estMinutes = chars => Math.max(1, Math.round(estWords(chars) / 200));
 
+/* ---------- chat organizado + notificações (v64) ----------
+   - messages.client_msg_id: id gerado no aparelho de quem envia.
+     Reenviar o mesmo id (clique duplo, Enter repetido, retry de rede)
+     devolve a mensagem que já existe em vez de criar outra — era a
+     causa das mensagens duplicadas/triplicadas.
+   - conv_members.last_read_id: até onde cada pessoa leu (não lidas).
+   - notifications ganha kind/actor_id/conv_id para o aviso na tela
+     mostrar foto/nome de quem mandou e abrir a conversa certa.
+   - push_subscriptions + app_settings: Web Push (notificação na
+     barra do PC/celular) sem serviço pago; as chaves VAPID nascem
+     uma vez e ficam no banco permanente — se ficassem em arquivo do
+     Render, cada deploy trocaria as chaves e quebraria as assinaturas.
+   A limpeza das duplicatas antigas roda só na migração (primeiro
+   boot da v64), com critério conservador e cópia de segurança. */
+async function migrateChatAndPush() {
+  let firstRun = false;
+  try { await dbRun("ALTER TABLE messages ADD COLUMN client_msg_id TEXT DEFAULT ''"); firstRun = true; } catch {}
+  try { await dbRun('ALTER TABLE conv_members ADD COLUMN last_read_id INTEGER DEFAULT 0'); } catch {}
+  for (const col of ["kind TEXT DEFAULT 'sistema'", 'actor_id INTEGER', 'conv_id INTEGER']) {
+    try { await dbRun(`ALTER TABLE notifications ADD COLUMN ${col}`); } catch {}
+  }
+  await dbExec(`CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS push_subscriptions(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')));`);
+  await dbRun(`CREATE UNIQUE INDEX IF NOT EXISTS messages_client_msg_idx
+    ON messages(conv_id,user_id,client_msg_id) WHERE client_msg_id<>''`);
+  if (!firstRun) return;
+  /* Duplicatas já existentes: só apaga cópias idênticas (mesma
+     conversa, mesmo remetente, mesmo texto) criadas a até 10s da
+     mensagem mantida — o padrão do clique duplo/Enter repetido.
+     Repetição legítima em outro horário fica. As removidas vão
+     para messages_dup_backup_v64 antes de apagar (reversível). */
+  const rows = await dbAll('SELECT id,conv_id,user_id,text,created_at FROM messages ORDER BY conv_id,id');
+  const parseTs = s => Date.parse(String(s || '').replace(' ', 'T') + 'Z') || 0;
+  const keptByKey = new Map(); const dupIds = [];
+  for (const m of rows) {
+    const key = m.conv_id + '|' + m.user_id + '|' + m.text;
+    const kept = keptByKey.get(key);
+    if (kept && Math.abs(parseTs(m.created_at) - parseTs(kept.created_at)) <= 10000) dupIds.push(m.id);
+    else keptByKey.set(key, m);
+  }
+  if (dupIds.length) {
+    await dbExec(`CREATE TABLE IF NOT EXISTS messages_dup_backup_v64(
+      id INTEGER, conv_id INTEGER, user_id INTEGER, text TEXT, created_at TEXT,
+      removed_at TEXT DEFAULT (datetime('now')))`);
+    for (let i = 0; i < dupIds.length; i += 200) {
+      const chunk = dupIds.slice(i, i + 200);
+      const marks = chunk.map(() => '?').join(',');
+      await dbRun(`INSERT INTO messages_dup_backup_v64(id,conv_id,user_id,text,created_at)
+        SELECT id,conv_id,user_id,text,created_at FROM messages WHERE id IN (${marks})`, ...chunk);
+      await dbRun(`DELETE FROM messages WHERE id IN (${marks})`, ...chunk);
+    }
+  }
+  console.log(`Chat v64: ${dupIds.length} mensagem(ns) duplicada(s) antiga(s) removida(s) (cópia em messages_dup_backup_v64).`);
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
   await dbExec(SCHEMA_2);
+  await migrateChatAndPush();
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
 for(const [e,n] of [['\u{1F989}','owl'],['\u{1F98A}','fox'],['\u{1F431}','cat'],['\u{1F419}','octopus'],['\u{1F525}','flame'],['\u{1F409}','dragon'],['\u{1F436}','dog'],['\u{1F98B}','butterfly']])
   (await dbRun('UPDATE companions SET emoji=? WHERE emoji=?', n,e));
@@ -1191,12 +1251,120 @@ async function userWithAvatar(userId) {
   return dbGet(`SELECT u.*, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, userId);
 }
 function userPrefs(u) { try { return JSON.parse(u?.prefs || '{}'); } catch { return {}; } }
-async function notify(userId, text, link = '', kind = 'sistema') {
+async function notify(userId, text, link = '', kind = 'sistema', extra = {}) {
   if (!userId) return;
   const target = (await dbGet('SELECT prefs FROM users WHERE id=?', userId));
   const prefs = userPrefs(target);
   if (prefs.notifications && prefs.notifications[kind] === false) return;
-  (await dbRun('INSERT INTO notifications(user_id,text,link) VALUES(?,?,?)', userId, text, link));
+  const info = await dbRun(
+    'INSERT INTO notifications(user_id,text,link,kind,actor_id,conv_id) VALUES(?,?,?,?,?,?)',
+    userId, text, link, kind, extra.actor_id || null, extra.conv_id || null);
+  /* Notificação na barra do PC/celular (Web Push), mesmo com o
+     site/app fechado. Dispara sem travar a resposta de quem enviou;
+     falha de push nunca derruba a ação principal. */
+  sendPushToUser(userId, {
+    title: extra.push_title || 'Biblibooks',
+    body: extra.push_body || text,
+    url: link || '#/notificacoes',
+    tag: 'bb-notif-' + Number(info.lastInsertRowid),
+  }).catch(e => console.error('Push:', e.message));
+}
+
+/* ---------- Web Push (v64) — sem serviço pago ----------
+   Protocolo padrão do navegador (RFC 8030/8291/8292) implementado
+   com o crypto do Node: VAPID (JWT ES256) + payload cifrado
+   aes128gcm (ECDH P-256 + HKDF). As chaves VAPID são geradas uma
+   vez e guardadas no banco (app_settings); as assinaturas de cada
+   aparelho ficam em push_subscriptions. */
+const b64url = buf => Buffer.from(buf).toString('base64url');
+let vapidCache = null;
+async function vapidKeys() {
+  if (vapidCache) return vapidCache;
+  const row = await dbGet("SELECT value FROM app_settings WHERE key='vapid_keys'");
+  if (row && row.value) { vapidCache = JSON.parse(row.value); return vapidCache; }
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const pubJwk = publicKey.export({ format: 'jwk' });
+  const privJwk = privateKey.export({ format: 'jwk' });
+  const rawPub = Buffer.concat([Buffer.from([4]),
+    Buffer.from(pubJwk.x, 'base64url'), Buffer.from(pubJwk.y, 'base64url')]);
+  vapidCache = { publicKey: b64url(rawPub), privateJwk: privJwk };
+  await dbRun(`INSERT INTO app_settings(key,value) VALUES('vapid_keys',?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, JSON.stringify(vapidCache));
+  return vapidCache;
+}
+async function vapidAuthHeader(endpoint) {
+  const { publicKey, privateJwk } = await vapidKeys();
+  const aud = new URL(endpoint).origin;
+  const header = b64url(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const payload = b64url(JSON.stringify({
+    aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: 'mailto:biblibooks@biblibooks.onrender.com' }));
+  const signingInput = header + '.' + payload;
+  const key = crypto.createPrivateKey({ key: privateJwk, format: 'jwk' });
+  const sig = crypto.sign('sha256', Buffer.from(signingInput),
+    { key, dsaEncoding: 'ieee-p1363' });
+  return `vapid t=${signingInput}.${b64url(sig)}, k=${publicKey}`;
+}
+function hkdfExpand(prk, info, len) {
+  const out = []; let prev = Buffer.alloc(0);
+  for (let i = 1; Buffer.concat(out).length < len; i++) {
+    prev = crypto.createHmac('sha256', prk)
+      .update(Buffer.concat([prev, info, Buffer.from([i])])).digest();
+    out.push(prev);
+  }
+  return Buffer.concat(out).subarray(0, len);
+}
+function hkdf(salt, ikm, info, len) {
+  const prk = crypto.createHmac('sha256', salt).update(ikm).digest();
+  return hkdfExpand(prk, info, len);
+}
+/* Cifra o payload para uma assinatura (RFC 8291, aes128gcm). */
+function encryptPushPayload(sub, plaintext) {
+  const uaPublic = Buffer.from(sub.p256dh, 'base64url');   // 65 bytes
+  const authSecret = Buffer.from(sub.auth, 'base64url');   // 16 bytes
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const asPublic = ecdh.getPublicKey();                    // 65 bytes
+  const shared = ecdh.computeSecret(uaPublic);
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic]);
+  const ikm = hkdf(authSecret, shared, keyInfo, 32);
+  const salt = crypto.randomBytes(16);
+  const cek = hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const ciphertext = Buffer.concat([
+    cipher.update(Buffer.concat([Buffer.from(plaintext), Buffer.from([2])])),
+    cipher.final(), cipher.getAuthTag()]);
+  const header = Buffer.alloc(16 + 4 + 1);
+  salt.copy(header, 0);
+  header.writeUInt32BE(4096, 16);                          // record size
+  header[20] = asPublic.length;
+  return Buffer.concat([header, asPublic, ciphertext]);
+}
+async function sendPushToUser(userId, payload) {
+  const subs = await dbAll('SELECT * FROM push_subscriptions WHERE user_id=?', userId);
+  if (!subs.length) return { sent: 0 };
+  const body = JSON.stringify(payload);
+  let sent = 0;
+  for (const sub of subs) {
+    try {
+      const res = await fetch(sub.endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: await vapidAuthHeader(sub.endpoint),
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'aes128gcm',
+          TTL: '86400', Urgency: 'high',
+        },
+        body: encryptPushPayload(sub, body),
+      });
+      if (res.status === 404 || res.status === 410)
+        await dbRun('DELETE FROM push_subscriptions WHERE id=?', sub.id); // assinatura expirada
+      else if (res.ok || res.status === 201) sent++;
+      else console.error('Push recusado:', res.status, sub.endpoint.slice(0, 60));
+    } catch (e) { console.error('Push falhou:', e.message); }
+  }
+  return { sent };
 }
 function send(res, status, data, headers = {}) {
   const body = JSON.stringify(data);
@@ -1981,13 +2149,68 @@ async function api(req, res, url) {
   }
   if (route === 'notifications' && method === 'GET') {
     if (needAuth()) return;
-    const rows = (await dbAll('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50', user.id));
-    return send(res, 200, { notifications: rows, unread: rows.filter(n => !n.is_read).length });
+    /* after_id: polling leve do aviso na tela — só o que chegou
+       depois do último id visto, sem repetir aviso. Sem after_id:
+       a central de notificações (50 mais recentes). */
+    const afterId = +url.searchParams.get('after_id') || 0;
+    const rows = afterId
+      ? (await dbAll(`SELECT n.*, u.name actor_name, u.username actor_username, ${AVATAR_COLS}
+          FROM notifications n LEFT JOIN users u ON u.id=n.actor_id ${AVATAR_JOIN}
+          WHERE n.user_id=? AND n.id>? ORDER BY n.id LIMIT 20`, user.id, afterId))
+      : (await dbAll(`SELECT n.*, u.name actor_name, u.username actor_username, ${AVATAR_COLS}
+          FROM notifications n LEFT JOIN users u ON u.id=n.actor_id ${AVATAR_JOIN}
+          WHERE n.user_id=? ORDER BY n.id DESC LIMIT 50`, user.id));
+    const unread = (await dbGet(
+      'SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c;
+    const chatUnread = (await dbGet(`SELECT COUNT(*) c FROM messages ms
+      JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
+      WHERE ms.user_id<>? AND ms.id>COALESCE(m.last_read_id,0)`, user.id, user.id)).c;
+    return send(res, 200, { notifications: rows, unread, chat_unread: chatUnread });
   }
   if (route === 'notifications/read' && method === 'POST') {
     if (needAuth()) return;
     (await dbRun('UPDATE notifications SET is_read=1 WHERE user_id=?', user.id));
     return send(res, 200, { ok: true });
+  }
+  const notifReadMatch = route.match(/^notifications\/(\d+)\/read$/);
+  if (notifReadMatch && method === 'POST') {
+    if (needAuth()) return;
+    (await dbRun('UPDATE notifications SET is_read=1 WHERE id=? AND user_id=?',
+      +notifReadMatch[1], user.id));
+    return send(res, 200, { ok: true });
+  }
+
+  /* Web Push: chave pública VAPID + assinatura por aparelho */
+  if (route === 'push/key' && method === 'GET') {
+    const { publicKey } = await vapidKeys();
+    return send(res, 200, { public_key: publicKey });
+  }
+  if (route === 'push/subscribe' && method === 'POST') {
+    if (needAuth()) return;
+    const endpoint = String(body.endpoint || '');
+    const p256dh = String(body.keys?.p256dh || '');
+    const auth = String(body.keys?.auth || '');
+    if (!/^https:\/\//.test(endpoint) || endpoint.length > 2000
+        || Buffer.from(p256dh, 'base64url').length !== 65
+        || Buffer.from(auth, 'base64url').length < 16)
+      return send(res, 400, { error: 'Assinatura de notificação inválida.' });
+    await dbRun(`INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth) VALUES(?,?,?,?)
+      ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,
+        p256dh=excluded.p256dh, auth=excluded.auth`, user.id, endpoint, p256dh, auth);
+    return send(res, 201, { ok: true });
+  }
+  if (route === 'push/unsubscribe' && method === 'POST') {
+    if (needAuth()) return;
+    await dbRun('DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',
+      String(body.endpoint || ''), user.id);
+    return send(res, 200, { ok: true });
+  }
+  if (route === 'push/test' && method === 'POST') {
+    if (needAuth()) return;
+    const { sent } = await sendPushToUser(user.id, {
+      title: 'Biblibooks', body: 'Notificações ativadas neste aparelho.',
+      url: '#/notificacoes', tag: 'bb-teste-' + Date.now() });
+    return send(res, 200, { ok: true, sent });
   }
   if (route === 'saved' && method === 'POST') {
     if (needAuth()) return;
@@ -2122,10 +2345,19 @@ async function api(req, res, url) {
   // chats privados e em grupo
   if(route==='conversations'&&method==='GET'){if(needAuth())return;
     const rows=(await dbAll(`SELECT c.*, (SELECT text FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1) last_text,
-      (SELECT created_at FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1) last_at FROM conversations c
+      (SELECT user_id FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1) last_sender_id,
+      (SELECT created_at FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1) last_at,
+      (SELECT COUNT(*) FROM messages ms WHERE ms.conv_id=c.id AND ms.user_id<>?
+        AND ms.id>COALESCE(m.last_read_id,0)) unread_count
+      FROM conversations c
       JOIN conv_members m ON m.conv_id=c.id WHERE m.user_id=?
-      ORDER BY COALESCE((SELECT created_at FROM messages WHERE conv_id=c.id ORDER BY id DESC LIMIT 1),c.created_at) DESC`, user.id));
+      ORDER BY COALESCE((SELECT MAX(id) FROM messages WHERE conv_id=c.id),0) DESC, c.id DESC`, user.id, user.id));
     return send(res,200,{conversations:await Promise.all(rows.map(async c=>({...c,members:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id=?`, c.id))})))});}
+  if(route==='conversations/unread'&&method==='GET'){if(needAuth())return;
+    const row=(await dbGet(`SELECT COUNT(*) c FROM messages ms
+      JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
+      WHERE ms.user_id<>? AND ms.id>COALESCE(m.last_read_id,0)`, user.id, user.id));
+    return send(res,200,{unread:row.c});}
   if(route==='conversations'&&method==='POST'){if(needAuth())return;
     const ids=[...new Set((body.member_ids||[]).map(Number).filter(i=>i&&i!==user.id))];
     if(!ids.length)return send(res,400,{error:'Escolha ao menos uma pessoa.'});
@@ -2141,16 +2373,49 @@ async function api(req, res, url) {
       if(ex)return send(res,200,{id:ex.id});}
     const info=(await dbRun('INSERT INTO conversations(kind,name,created_by) VALUES(?,?,?)', ids.length>1?'grupo':'privada',esc(body.name),user.id));
     const cid=Number(info.lastInsertRowid);
-    for(const i of [user.id,...ids])(await dbRun('INSERT OR IGNORE INTO conv_members VALUES(?,?)', cid,i));
+    for(const i of [user.id,...ids])(await dbRun('INSERT OR IGNORE INTO conv_members(conv_id,user_id) VALUES(?,?)', cid,i));
     await logActivity(user.id,'iniciou uma conversa');return send(res,201,{id:cid});}
+  if(await R(/^conversations\/(\d+)\/read$/,async m=>{if(needAuth())return;const cid=+m[1];
+    if(!(await dbGet('SELECT 1 FROM conv_members WHERE conv_id=? AND user_id=?', cid,user.id)))return send(res,403,{error:'Você não participa desta conversa.'});
+    const upTo=+body.up_to_id||0;
+    const last=upTo||(await dbGet('SELECT COALESCE(MAX(id),0) id FROM messages WHERE conv_id=?',cid)).id;
+    await dbRun(`UPDATE conv_members SET last_read_id=? WHERE conv_id=? AND user_id=?
+      AND COALESCE(last_read_id,0)<?`, last,cid,user.id,last);
+    /* abrir a conversa também limpa os avisos dela na central */
+    await dbRun('UPDATE notifications SET is_read=1 WHERE user_id=? AND conv_id=?', user.id,cid);
+    return send(res,200,{ok:true,last_read_id:last});}))return;
   if(await R(/^conversations\/(\d+)\/messages$/,async m=>{if(needAuth())return;const cid=+m[1];
     if(!(await dbGet('SELECT 1 FROM conv_members WHERE conv_id=? AND user_id=?', cid,user.id)))return send(res,403,{error:'Você não participa desta conversa.'});
-    if(method==='GET')return send(res,200,{messages:(await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? ORDER BY ms.id LIMIT 300`, cid))});
+    const msgView=async id=>(await dbGet(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.id=?`, id));
+    if(method==='GET'){const afterId=+url.searchParams.get('after_id')||0;
+      const messages=afterId
+        ? (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id>? ORDER BY ms.id LIMIT 300`, cid,afterId))
+        : (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id IN (SELECT id FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 300) ORDER BY ms.id`, cid,cid));
+      return send(res,200,{messages});}
     if(method==='POST'){const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
-      (await dbRun('INSERT INTO messages(conv_id,user_id,text) VALUES(?,?,?)', cid,user.id,text));
+      if(ageOf(user)<18)return send(res,403,{error:'Mensagens privadas são apenas para maiores de 18 anos (proteção de menores).'});
       for(const mem of (await dbAll('SELECT user_id FROM conv_members WHERE conv_id=? AND user_id<>?', cid,user.id)))
-        await notify(mem.user_id,`${user.name} enviou uma mensagem para você.`,'#/mensagens','mensagens');
-      return send(res,201,{ok:true});}
+        if(await blockedPair(user.id,mem.user_id))return send(res,403,{error:'Há um bloqueio entre você e um dos participantes.'});
+      /* Idempotência: o aparelho gera um client_msg_id por envio.
+         Clique duplo, Enter repetido ou retry com o mesmo id
+         devolve a mensagem existente — nunca cria cópia. */
+      const clientMsgId=/^[A-Za-z0-9-]{8,80}$/.test(String(body.client_msg_id||''))?String(body.client_msg_id):'';
+      if(clientMsgId){const ex=(await dbGet('SELECT id FROM messages WHERE conv_id=? AND user_id=? AND client_msg_id=?',cid,user.id,clientMsgId));
+        if(ex)return send(res,200,{ok:true,duplicate:true,message:await msgView(ex.id)});}
+      let info;
+      try{info=(await dbRun('INSERT INTO messages(conv_id,user_id,text,client_msg_id) VALUES(?,?,?,?)', cid,user.id,text,clientMsgId));}
+      catch(e){/* corrida entre dois envios simultâneos: o índice único segura */
+        if(clientMsgId){const ex=(await dbGet('SELECT id FROM messages WHERE conv_id=? AND user_id=? AND client_msg_id=?',cid,user.id,clientMsgId));
+          if(ex)return send(res,200,{ok:true,duplicate:true,message:await msgView(ex.id)});}
+        throw e;}
+      const mid=Number(info.lastInsertRowid);
+      await dbRun(`UPDATE conv_members SET last_read_id=? WHERE conv_id=? AND user_id=?
+        AND COALESCE(last_read_id,0)<?`, mid,cid,user.id,mid);
+      const preview=text.length>90?text.slice(0,90)+'…':text;
+      for(const mem of (await dbAll('SELECT user_id FROM conv_members WHERE conv_id=? AND user_id<>?', cid,user.id)))
+        await notify(mem.user_id,`${user.name} te mandou mensagem: “${preview}”`,'#/mensagens/'+cid,'mensagens',
+          {actor_id:user.id,conv_id:cid,push_title:user.name,push_body:preview});
+      return send(res,201,{ok:true,message:await msgView(mid)});}
     send(res,405,{error:'Método não permitido.'});}))return;
 
   // salas de leitura
@@ -2617,7 +2882,7 @@ async function shareBiblo(req, res, param) {
   // prévia 1200x630 gerada da foto (public/og/<chave>.jpg); sem ela, a foto
   const ogFile = glbFile(path.join('og', c.catalog_key + '.jpg'));
   const image = ogFile ? base + '/og/' + c.catalog_key + '.jpg'
-    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=63';
+    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=64';
   const description = trunc(
     `${name} é um Biblo ${c.rarity} (${c.species}${c.origin ? ' · ' + c.origin : ''}) `
     + `do Catálogo Oficial do Biblibooks. Leia, registre no diário e conquiste o seu em Meu Amigo Literário.`, 220);
