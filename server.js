@@ -1609,11 +1609,32 @@ async function api(req, res, url) {
 
 /* ---------- servidor estático + API ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary' };
+/* Modelo 3D real da Yumi (otimizado, ~2,1 MB). No repositório ele viaja em
+   base64 (public/yumi.glb.b64, arquivo de texto) porque o push pelo GitHub
+   aqui só aceita texto; localmente o binário public/yumi.glb tem prioridade.
+   A rota /yumi.glb sempre entrega o binário de verdade. */
+let yumiGlbCache = null;
+function yumiGlb() {
+  if (yumiGlbCache) return yumiGlbCache;
+  const bin = path.join(PUBLIC_DIR, 'yumi.glb');
+  if (fs.existsSync(bin)) return (yumiGlbCache = fs.readFileSync(bin));
+  const b64 = path.join(PUBLIC_DIR, 'yumi.glb.b64');
+  if (fs.existsSync(b64)) return (yumiGlbCache = Buffer.from(fs.readFileSync(b64, 'utf8'), 'base64'));
+  return null;
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname === '/yumi.glb') {
+      const glb = yumiGlb();
+      if (!glb) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Modelo não encontrado.'); }
+      res.writeHead(200, { 'Content-Type': MIME['.glb'], 'Content-Length': glb.length,
+        'Cache-Control': 'public, max-age=31536000, immutable' });
+      return res.end(req.method === 'HEAD' ? undefined : glb);
+    }
     let file = url.pathname === '/' ? '/index.html' : url.pathname;
     const full = path.normalize(path.join(PUBLIC_DIR, file));
     if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {

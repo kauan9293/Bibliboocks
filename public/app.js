@@ -2577,11 +2577,14 @@ async function viewCompanion(){if(!me)return viewAuth();
    document.getElementById('biblo3dOverlay')?.remove();
    const owned=ownedById.get(c.id);
    const name=owned?displayName(c):(c.name||c.species);
+   const isYumi=c.catalog_key==='biblo-yumi'; /* só a Yumi tem modelo 3D real (GLB) */
    document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 360 graus">
      <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button>
      <div class="biblo3d-stage" id="biblo3dStage" tabindex="0" aria-label="Arraste para girar ${esc(name)} em 360 graus">
        <div class="biblo3d-ring biblo3d-ring-${rarityClass(c.rarity)}" aria-hidden="true"></div>
        <div class="biblo3d-shadow" aria-hidden="true"></div>
+       ${isYumi?`<div class="biblo3d-model-wrap" id="biblo3dModelWrap"></div>
+       <div class="biblo3d-loading" id="biblo3dLoading" role="status">Carregando a Yumi em 3D…</div>`:''}
        <div class="biblo3d-mascot" id="biblo3dMascot">
          <img class="biblo3d-layer biblo3d-depth biblo3d-depth-2" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
         <img class="biblo3d-layer biblo3d-depth biblo3d-depth-1" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
@@ -2593,7 +2596,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
        <strong>${esc(name)}</strong>
        <span>${esc(c.species)} · ${esc(c.origin)}${c.official_owner?' · dono: '+esc(c.official_owner):''}</span>
-       <p class="biblo3d-hint">Arraste para girar o mascote em 360°</p>
+       <p class="biblo3d-hint">${isYumi?'Arraste para girar a Yumi em 360° · pinçe ou role para aproximar':'Arraste para girar o mascote em 360°'}</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
@@ -2605,7 +2608,7 @@ async function viewCompanion(){if(!me)return viewAuth();
      mascot=document.getElementById('biblo3dMascot'),shadow=overlay.querySelector('.biblo3d-shadow'),
      ring=overlay.querySelector('.biblo3d-ring');
    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-   let ry=0,rx=0,drag=null,raf=0,vel=0;
+   let ry=0,rx=0,drag=null,raf=0,vel=0,modelActive=false;
    const apply=()=>{
      const rad=ry*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad),side=Math.abs(sin);
      const flip=cos<0?-1:1, squeeze=Math.max(.16,Math.abs(cos));
@@ -2626,7 +2629,7 @@ async function viewCompanion(){if(!me)return viewAuth();
    overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
    const act=document.getElementById('biblo3dActivate');
    if(act)act.onclick=async()=>{try{await api(`/companions/${c.id}/activate`,{method:'POST',body:{}});close();render();}catch(err){toast(err.message);}};
-   stage.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,ry,rx};vel=0;cancelAnimationFrame(raf);
+   stage.addEventListener('pointerdown',e=>{if(modelActive)return;drag={x:e.clientX,y:e.clientY,ry,rx};vel=0;cancelAnimationFrame(raf);
      mascot.classList.remove('biblo3d-anim');stage.setPointerCapture(e.pointerId);});
    stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
      vel=dx*.55;ry=drag.ry+dx*.55;rx=Math.max(-16,Math.min(16,drag.rx-dy*.18));apply();});
@@ -2635,7 +2638,54 @@ async function viewCompanion(){if(!me)return viewAuth();
    stage.addEventListener('pointerup',endDrag);stage.addEventListener('pointercancel',endDrag);
    stage.addEventListener('keydown',e=>{if(e.key==='Escape')close();
      if(e.key==='ArrowLeft'){ry-=30;apply();}if(e.key==='ArrowRight'){ry+=30;apply();}});
+   overlay.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
    stage.focus({preventScroll:true});
+   if(isYumi){
+     /* Viewer 3D preguiçoso: o script (model-viewer 4.4.0, hospedado no
+        próprio site em /vendor) e o
+        modelo só baixam quando a Yumi é aberta. Se algo falhar, a foto
+        atual continua no palco, girando do jeito simulado de antes. */
+     const wrap=document.getElementById('biblo3dModelWrap'),loading=document.getElementById('biblo3dLoading');
+     const fail=()=>{if(!document.body.contains(overlay))return;wrap.remove();
+       mascot.hidden=false;loading.hidden=false;
+       loading.textContent='Não deu para carregar o 3D agora — mostrando a foto da Yumi.';};
+     const loadViewer=async()=>{
+       if(customElements.get('model-viewer'))return;
+       const mod=await Promise.race([
+         import('/vendor/model-viewer.min.js?v=42'),
+         new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),25000))]);
+       /* O GLB usa EXT_meshopt_compression: sem apontar o decoder, o
+          model-viewer recusa o arquivo. Versões fixadas dos dois. */
+       if(mod.ModelViewerElement)mod.ModelViewerElement.meshoptDecoderLocation=
+         '/vendor/meshopt_decoder.mjs?v=42';
+     };
+     loadViewer().then(()=>{
+       if(!document.body.contains(overlay))return;
+       const mv=document.createElement('model-viewer');
+       mv.className='biblo3d-model';
+       mv.setAttribute('src','/yumi.glb?v=42');
+       mv.setAttribute('alt','Yumi, a kitsune mascote oficial do Biblibooks, em 3D');
+       mv.setAttribute('camera-controls','');
+       mv.setAttribute('disable-pan','');
+       mv.setAttribute('interaction-prompt','none');
+       mv.setAttribute('camera-orbit','14deg 76deg auto');
+       mv.setAttribute('min-camera-orbit','auto 38deg auto');
+       mv.setAttribute('max-camera-orbit','auto 102deg auto');
+       mv.setAttribute('min-field-of-view','16deg');
+       mv.setAttribute('max-field-of-view','55deg');
+       mv.setAttribute('exposure','1.05');
+       mv.setAttribute('shadow-intensity','0.65');
+       mv.setAttribute('shadow-softness','0.8');
+       if(!reduced){mv.setAttribute('auto-rotate','');
+         mv.setAttribute('auto-rotate-delay','3000');
+         mv.setAttribute('rotation-per-second','12deg');}
+       mv.addEventListener('load',()=>{if(!document.body.contains(overlay))return;
+         modelActive=true;cancelAnimationFrame(raf);
+         mascot.hidden=true;loading.hidden=true;wrap.classList.add('ready');});
+       mv.addEventListener('error',fail);
+       wrap.appendChild(mv);
+     }).catch(fail);
+   }
  }
  function bindActions(root){
    root.querySelectorAll('[data-biblo3d]').forEach(b=>b.onclick=()=>{
