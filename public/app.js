@@ -2598,7 +2598,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
        <strong>${esc(name)}</strong>
        <span>${esc(c.species)} · ${esc(c.origin)}${c.official_owner?' · dono: '+esc(c.official_owner):''}</span>
-       <p class="biblo3d-hint">${isYumi?'Arraste para girar ${esc(name)} em 360° · toque nele para pular · pinçe para aproximar':'Arraste para girar o mascote em 360°'}</p>
+       <p class="biblo3d-hint">${isYumi?`Arraste para girar ${esc(name)} em 360° · toque nele para fazer festa · pinçe para aproximar`:'Arraste para girar o mascote em 360°'}</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
@@ -2643,94 +2643,150 @@ async function viewCompanion(){if(!me)return viewAuth();
    overlay.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
    stage.focus({preventScroll:true});
    if(isYumi){
-     /* Viewer 3D preguiçoso: o script (model-viewer 4.4.0, hospedado no
-        próprio site em /vendor) e o
-        modelo só baixam quando a Yumi é aberta. A foto 2D fica escondida
-        e só aparece no lugar do modelo se o GLB/WebGL falhar. */
+     /* Viewer 3D próprio (Three.js em /vendor, preguiçoso: só baixa ao
+        abrir um mascote com GLB). Os modelos não têm rig/esqueleto, então
+        o movimento do corpo é deformação por vértice no vertex shader:
+        caudas/parte de trás balançam, orelhas mexem, a cabeça inclina,
+        o peito respira e as patinhas alternam — o mascote se mexe, não
+        o modelo inteiro deslizando. A foto 2D fica escondida e só aparece
+        no lugar do modelo se o GLB/WebGL falhar. */
      const wrap=document.getElementById('biblo3dModelWrap'),loading=document.getElementById('biblo3dLoading');
      const fail=()=>{if(modelActive||!document.body.contains(overlay))return;wrap.remove();
        mascot.hidden=false;loading.hidden=false;
        loading.textContent='Não deu para carregar o 3D agora — mostrando a foto de ${name}.';};
-     const loadViewer=async()=>{
-       if(customElements.get('model-viewer'))return;
-       const mod=await Promise.race([
-         import('/vendor/model-viewer.min.js?v=42'),
+     const startViewer=async()=>{
+       const THREE=await import('three');
+       const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+       const {MeshoptDecoder}=await import('three/addons/libs/meshopt_decoder.module.js');
+       const loader=new GLTFLoader();loader.setMeshoptDecoder(MeshoptDecoder);
+       const gltf=await Promise.race([loader.loadAsync(modelUrl),
          new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),25000))]);
-       /* O GLB usa EXT_meshopt_compression: sem apontar o decoder, o
-          model-viewer recusa o arquivo. Versões fixadas dos dois. */
-       if(mod.ModelViewerElement)mod.ModelViewerElement.meshoptDecoderLocation=
-         '/vendor/meshopt_decoder.mjs?v=42';
-     };
-     loadViewer().then(()=>{
        if(!document.body.contains(overlay))return;
-       const mv=document.createElement('model-viewer');
-       mv.className='biblo3d-model';
-       mv.setAttribute('src',modelUrl);
-       mv.setAttribute('alt',name+', '+c.species+', em 3D');
-       mv.setAttribute('camera-controls','');
-       mv.setAttribute('disable-pan','');
-       mv.setAttribute('interaction-prompt','none');
-       mv.setAttribute('camera-orbit','14deg 76deg auto');
-       mv.setAttribute('min-camera-orbit','auto 38deg auto');
-       mv.setAttribute('max-camera-orbit','auto 102deg auto');
-       mv.setAttribute('min-field-of-view','16deg');
-       mv.setAttribute('max-field-of-view','55deg');
-       mv.setAttribute('exposure','1.05');
-       mv.setAttribute('shadow-intensity','0.65');
-       mv.setAttribute('shadow-softness','0.8');
-       if(!reduced){mv.setAttribute('auto-rotate','');
-         mv.setAttribute('auto-rotate-delay','3000');
-         mv.setAttribute('rotation-per-second','12deg');}
-       mv.addEventListener('load',()=>{if(!document.body.contains(overlay))return;
-         modelActive=true;cancelAnimationFrame(raf);
-         mascot.remove();loading.hidden=true;wrap.classList.add('ready');
-         /* Animação procedural (os GLBs não têm rig/esqueleto): o corpo
-            inteiro flutua, respira e balança; sombra e anel acompanham.
-            Toque rápido no mascote = pulinho alegre com giro de 360°.
-            Arrastar continua girando com a inércia do próprio viewer. */
+       const model=gltf.scene;
+       const uniforms={uTime:{value:0},uAmp:{value:1},uMin:{value:new THREE.Vector3()},
+         uSize:{value:new THREE.Vector3(1,1,1)}};
+       model.traverse(o=>{if(!o.isMesh)return;
+         o.geometry.computeBoundingBox();
+         const bb=o.geometry.boundingBox;
+         uniforms.uMin.value.copy(bb.min);
+         uniforms.uSize.value.copy(bb.max).sub(bb.min);
+         const mats=Array.isArray(o.material)?o.material:[o.material];
+         mats.forEach(m=>{m.onBeforeCompile=sh=>{
+           Object.assign(sh.uniforms,uniforms);
+           sh.vertexShader='uniform float uTime;uniform float uAmp;uniform vec3 uMin;uniform vec3 uSize;\n'
+             +sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+             {
+               vec3 p=(position-uMin)/uSize; /* 0..1: x lado, y altura, z trás(0)->frente(1) */
+               float t=uTime; float A=uAmp;
+               /* caudas / parte de trás: onda que cresce para trás e para as pontas */
+               float wBack=smoothstep(0.52,0.02,p.z)*smoothstep(0.02,0.30,p.y);
+               float tailWave=sin(t*2.6+p.y*5.0+p.x*3.0);
+               transformed.x+=tailWave*0.055*A*wBack*uSize.x;
+               transformed.y+=cos(t*2.6+p.y*4.0)*0.028*A*wBack*uSize.y;
+               transformed.z+=sin(t*2.1+p.x*4.0)*0.020*A*wBack*uSize.z;
+               /* asas/laterais abertas (Stellaryth) e flancos: batida suave */
+               float wSide=smoothstep(0.30,0.48,abs(p.x-0.5))*smoothstep(0.35,0.70,p.y);
+               transformed.y+=sin(t*2.9+abs(p.x-0.5)*6.0)*0.030*A*wSide*uSize.y;
+               /* orelhas / topo da cabeça: mexidinhas alternadas */
+               float wEar=smoothstep(0.74,1.0,p.y);
+               float earSide=p.x>0.5?1.0:-1.0;
+               transformed.x+=sin(t*3.4+earSide*1.6)*0.020*A*wEar*uSize.x;
+               transformed.y+=max(0.0,sin(t*3.4+earSide*1.6+1.2))*0.012*A*wEar*uSize.y;
+               /* cabeça inclinando de leve ao redor do pescoço */
+               float wHead=smoothstep(0.58,0.86,p.y);
+               float tilt=sin(t*0.95)*0.075*A*wHead;
+               vec2 neck=vec2(uMin.x+uSize.x*0.5,uMin.y+uSize.y*0.60);
+               vec2 rel=transformed.xy-neck;
+               float c=cos(tilt),s2=sin(tilt);
+               transformed.xy=neck+vec2(rel.x*c-rel.y*s2,rel.x*s2+rel.y*c);
+               /* peito respirando (frente, altura média) */
+               float wChest=smoothstep(0.55,0.95,p.z)*smoothstep(0.25,0.45,p.y)*(1.0-smoothstep(0.62,0.80,p.y));
+               float breath=sin(t*2.0)*0.5+0.5;
+               transformed.z+=breath*0.022*A*wChest*uSize.z;
+               transformed.x+=(p.x-0.5)*breath*0.030*A*wChest*uSize.x;
+               /* patinhas da frente alternando, como quem quer brincar */
+               float wPaw=(1.0-smoothstep(0.10,0.30,p.y))*smoothstep(0.45,0.85,p.z);
+               float pawPhase=p.x>0.5?0.0:3.14159;
+               transformed.y+=max(0.0,sin(t*2.8+pawPhase))*0.035*A*wPaw*uSize.y;
+               transformed.z+=max(0.0,cos(t*2.8+pawPhase))*0.018*A*wPaw*uSize.z;
+             }`);
+         };m.customProgramCacheKey=()=>'biblo-vivo';});
+       });
+       /* enquadra: centraliza e escala para altura ~2 */
+       const box=new THREE.Box3().setFromObject(model);
+       const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
+       const group=new THREE.Group();group.add(model);
+       model.position.sub(center);
+       const scale=1.72/Math.max(size.y,size.x);
+       group.scale.setScalar(scale);
+       const scene=new THREE.Scene();scene.add(group);
+       scene.add(new THREE.HemisphereLight(0xffffff,0x334466,1.15));
+       const key=new THREE.DirectionalLight(0xffffff,2.0);key.position.set(2.5,3.5,4);scene.add(key);
+       const rim=new THREE.DirectionalLight(0x9fc4ff,0.9);rim.position.set(-3,1.5,-3);scene.add(rim);
+       const camera=new THREE.PerspectiveCamera(32,1,0.1,50);
+       const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});
+       renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+       renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.08;
+       renderer.domElement.className='biblo3d-model';
+       renderer.domElement.setAttribute('aria-label',name+', '+c.species+', em 3D');
+       wrap.appendChild(renderer.domElement);
+       const resize=()=>{const w=wrap.clientWidth||stage.clientWidth,h=wrap.clientHeight||stage.clientHeight;
+         if(!w||!h)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();};
+       resize();addEventListener('resize',resize);
+       /* câmera orbital própria: arrastar gira com inércia, pinça aproxima */
+       let theta=0.24,phi=1.32,dist=4.9,velT=0,lastInteract=performance.now();
+       const pointers=new Map();let pinchDist=0,tap=null,exciteUntil=0;
+       const el=renderer.domElement;el.style.touchAction='none';
+       el.addEventListener('pointerdown',e=>{pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+         el.setPointerCapture(e.pointerId);velT=0;lastInteract=performance.now();
+         if(pointers.size===1)tap={x:e.clientX,y:e.clientY,t:performance.now()};else tap=null;
+         if(pointers.size===2){const [a,b]=[...pointers.values()];pinchDist=Math.hypot(a.x-b.x,a.y-b.y);}});
+       el.addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;
+         const prev=pointers.get(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+         lastInteract=performance.now();
+         if(pointers.size===1){const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+           theta-=dx*0.011;phi=Math.max(0.65,Math.min(1.85,phi-dy*0.007));velT=-dx*0.011;}
+         else if(pointers.size===2){const [a,b]=[...pointers.values()];
+           const d=Math.hypot(a.x-b.x,a.y-b.y);
+           if(pinchDist>0)dist=Math.max(3.1,Math.min(8,dist*pinchDist/d));pinchDist=d;}});
+       const endPointer=e=>{pointers.delete(e.pointerId);lastInteract=performance.now();
+         if(tap&&e.type==='pointerup'){
+           const moved=Math.hypot(e.clientX-tap.x,e.clientY-tap.y),dt=performance.now()-tap.t;
+           if(moved<12&&dt<400)exciteUntil=performance.now()+1800; /* toque = festa */
+         }
+         if(pointers.size<2)pinchDist=0;tap=null;};
+       el.addEventListener('pointerup',endPointer);el.addEventListener('pointercancel',endPointer);
+       el.addEventListener('wheel',e=>{e.preventDefault();lastInteract=performance.now();
+         dist=Math.max(3.1,Math.min(8,dist*(e.deltaY>0?1.09:0.92)));},{passive:false});
+       modelActive=true;cancelAnimationFrame(raf);
+       mascot.remove();loading.hidden=true;wrap.classList.add('ready');
+       let last=performance.now(),animTime=0;
+       const animate=now=>{
+         if(!document.body.contains(overlay)){removeEventListener('resize',resize);
+           renderer.dispose();return;}
+         const dt=Math.min(0.05,(now-last)/1000);last=now;
+         const excited=now<exciteUntil;
          if(!reduced){
-           let jumpStart=0,spinBase=null,tap=null;
-           mv.addEventListener('pointerdown',e=>{tap={x:e.clientX,y:e.clientY,t:performance.now()};});
-           mv.addEventListener('pointerup',e=>{if(!tap)return;
-             const moved=Math.hypot(e.clientX-tap.x,e.clientY-tap.y),dt=performance.now()-tap.t;tap=null;
-             if(moved<12&&dt<400&&!jumpStart){jumpStart=performance.now();
-               try{spinBase=mv.getCameraOrbit();}catch(_){spinBase=null;}
-               mv.removeAttribute('auto-rotate');}});
-           const easeIO=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
-           const animate=now=>{
-             if(!document.body.contains(overlay))return;
-             const t=now/1000;
-             const floatY=Math.sin(t*1.7)*14;              /* flutuação ±14px */
-             const breathe=Math.sin(t*2.3)*.02;            /* respiração ±2% */
-             const sway=Math.sin(t*1.15)*2.4;              /* balanço ±2,4° */
-             let jumpY=0,jumpScale=0,jumpTilt=0;
-             if(jumpStart){
-               const p=Math.min(1,(now-jumpStart)/950);
-               const arc=Math.sin(p*Math.PI);
-               jumpY=-arc*58;                              /* sobe até 58px */
-               jumpScale=arc*.07;
-               jumpTilt=Math.sin(p*Math.PI*2)*5;
-               if(spinBase){try{
-                 mv.cameraOrbit=`${spinBase.theta+Math.PI*2*easeIO(p)}rad ${spinBase.phi}rad ${spinBase.radius}m`;
-                 mv.jumpCameraToGoal&&mv.jumpCameraToGoal();
-               }catch(_){}}
-               if(p>=1){jumpStart=0;spinBase=null;
-                 mv.setAttribute('auto-rotate','');}
-             }
-             const lift=(-floatY-jumpY)/72;                /* 0..~1 no topo */
-             wrap.style.transform=
-               `translateY(${(floatY+jumpY).toFixed(1)}px) rotate(${(sway+jumpTilt).toFixed(2)}deg)`+
-               ` scale(${(1+breathe+jumpScale).toFixed(4)},${(1-breathe*.6+jumpScale).toFixed(4)})`;
-             shadow.style.transform=`translateX(-50%) scale(${(1-lift*.22).toFixed(3)})`;
-             shadow.style.opacity=String(Math.max(.35,.92-lift*.45));
-             ring.style.transform=`translateX(-50%) rotateX(72deg) scale(${(1+Math.sin(t*1.7)*.035).toFixed(4)})`;
-             animRaf=requestAnimationFrame(animate);
-           };
-           animRaf=requestAnimationFrame(animate);
-         }});
-       mv.addEventListener('error',fail);
-       wrap.appendChild(mv);
-     }).catch(fail);
+           animTime+=dt*(excited?2.1:1);            /* festa: mexe mais rápido */
+           uniforms.uTime.value=animTime;
+           const targetAmp=excited?2.3:1;
+           uniforms.uAmp.value+=(targetAmp-uniforms.uAmp.value)*Math.min(1,dt*6);
+           /* sobe-e-desce bem sutil só para não parecer estátua no chão */
+           group.position.y=Math.sin(animTime*1.7)*0.018+(excited?Math.abs(Math.sin(animTime*3.2))*0.05:0);
+           if(pointers.size===0){
+             theta+=velT;velT*=0.94;                 /* inércia do arrastar */
+             if(now-lastInteract>3000)theta+=dt*0.21;/* giro lento sozinho */
+           }
+         }
+         camera.position.set(dist*Math.sin(phi)*Math.sin(theta),
+           dist*Math.cos(phi)+0.12,dist*Math.sin(phi)*Math.cos(theta));
+         camera.lookAt(0,0.02,0);
+         renderer.render(scene,camera);
+         animRaf=requestAnimationFrame(animate);
+       };
+       animRaf=requestAnimationFrame(animate);
+     };
+     startViewer().catch(fail);
    }
  }
  function bindActions(root){

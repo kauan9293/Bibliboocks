@@ -1987,7 +1987,7 @@ html[data-page-bg="escuro"] .reader-leaf-back::before{opacity:.25}
 .biblo3d-mascot[hidden],.biblo3d-loading[hidden]{display:none!important}
 .biblo3d-model-wrap{position:absolute;inset:0;z-index:2;opacity:0;pointer-events:none;transition:opacity .45s ease;transform-origin:50% 72%;will-change:transform}
 .biblo3d-model-wrap.ready{opacity:1;pointer-events:auto}
-.biblo3d-model{width:100%;height:100%;--poster-color:transparent;background:transparent;outline:none}
+.biblo3d-model{display:block;width:100%;height:100%;background:transparent;outline:none;cursor:grab}.biblo3d-model:active{cursor:grabbing}
 .biblo3d-loading{position:absolute;left:50%;bottom:6%;transform:translateX(-50%);z-index:3;
   background:rgba(10,24,54,.72);border:1px solid rgba(255,255,255,.28);color:#fff;
   border-radius:var(--r-full);padding:.45rem .9rem;font-size:.85rem;font-weight:600;
