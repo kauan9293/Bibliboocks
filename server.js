@@ -1615,21 +1615,24 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
    base64 (public/yumi.glb.b64, arquivo de texto) porque o push pelo GitHub
    aqui só aceita texto; localmente o binário public/yumi.glb tem prioridade.
    A rota /yumi.glb sempre entrega o binário de verdade. */
-let yumiGlbCache = null;
-function yumiGlb() {
-  if (yumiGlbCache) return yumiGlbCache;
-  const bin = path.join(PUBLIC_DIR, 'yumi.glb');
-  if (fs.existsSync(bin)) return (yumiGlbCache = fs.readFileSync(bin));
-  const b64 = path.join(PUBLIC_DIR, 'yumi.glb.b64');
-  if (fs.existsSync(b64)) return (yumiGlbCache = Buffer.from(fs.readFileSync(b64, 'utf8'), 'base64'));
-  return null;
+const glbCache = new Map();
+function glbFile(rel) {
+  if (glbCache.has(rel)) return glbCache.get(rel);
+  const bin = path.join(PUBLIC_DIR, rel);
+  let data = null;
+  if (fs.existsSync(bin)) data = fs.readFileSync(bin);
+  else if (fs.existsSync(bin + '.b64')) data = Buffer.from(fs.readFileSync(bin + '.b64', 'utf8'), 'base64');
+  glbCache.set(rel, data);
+  return data;
 }
+function yumiGlb() { return glbFile('yumi.glb'); }
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
-    if (url.pathname === '/yumi.glb') {
-      const glb = yumiGlb();
+    const modelMatch = url.pathname.match(/^\/models\/([a-z0-9-]+)\.glb$/);
+    if (url.pathname === '/yumi.glb' || modelMatch) {
+      const glb = modelMatch ? glbFile(path.join('models', modelMatch[1] + '.glb')) : yumiGlb();
       if (!glb) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Modelo não encontrado.'); }
       res.writeHead(200, { 'Content-Type': MIME['.glb'], 'Content-Length': glb.length,
         'Cache-Control': 'public, max-age=31536000, immutable' });

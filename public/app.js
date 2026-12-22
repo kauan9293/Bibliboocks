@@ -2577,14 +2577,16 @@ async function viewCompanion(){if(!me)return viewAuth();
    document.getElementById('biblo3dOverlay')?.remove();
    const owned=ownedById.get(c.id);
    const name=owned?displayName(c):(c.name||c.species);
-   const isYumi=c.catalog_key==='biblo-yumi'; /* só a Yumi tem modelo 3D real (GLB) */
+   const BIBLO_3D_MODELS={'biblo-yumi':'/yumi.glb?v=42','biblo-mochi':'/models/mochi.glb?v=44','biblo-onyx':'/models/onyx.glb?v=44','biblo-stellaryth':'/models/stellaryth.glb?v=44'};
+   const modelUrl=BIBLO_3D_MODELS[c.catalog_key]||null; /* mascotes com modelo 3D real (GLB) */
+   const isYumi=!!modelUrl;
    document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 360 graus">
      <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button>
      <div class="biblo3d-stage" id="biblo3dStage" tabindex="0" aria-label="Arraste para girar ${esc(name)} em 360 graus">
        <div class="biblo3d-ring biblo3d-ring-${rarityClass(c.rarity)}" aria-hidden="true"></div>
        <div class="biblo3d-shadow" aria-hidden="true"></div>
        ${isYumi?`<div class="biblo3d-model-wrap" id="biblo3dModelWrap"></div>
-       <div class="biblo3d-loading" id="biblo3dLoading" role="status">Carregando a Yumi em 3D…</div>`:''}
+       <div class="biblo3d-loading" id="biblo3dLoading" role="status">Carregando ${esc(name)} em 3D…</div>`:''}
        <div class="biblo3d-mascot" id="biblo3dMascot"${isYumi?' hidden':''}>
          <img class="biblo3d-layer biblo3d-depth biblo3d-depth-2" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
         <img class="biblo3d-layer biblo3d-depth biblo3d-depth-1" src="${esc(c.photo_url)}" alt="" aria-hidden="true" draggable="false">
@@ -2596,7 +2598,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
        <strong>${esc(name)}</strong>
        <span>${esc(c.species)} · ${esc(c.origin)}${c.official_owner?' · dono: '+esc(c.official_owner):''}</span>
-       <p class="biblo3d-hint">${isYumi?'Arraste para girar a Yumi em 360° · pinçe ou role para aproximar':'Arraste para girar o mascote em 360°'}</p>
+       <p class="biblo3d-hint">${isYumi?'Arraste para girar ${esc(name)} em 360° · pinçe ou role para aproximar':'Arraste para girar o mascote em 360°'}</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
@@ -2648,7 +2650,7 @@ async function viewCompanion(){if(!me)return viewAuth();
      const wrap=document.getElementById('biblo3dModelWrap'),loading=document.getElementById('biblo3dLoading');
      const fail=()=>{if(modelActive||!document.body.contains(overlay))return;wrap.remove();
        mascot.hidden=false;loading.hidden=false;
-       loading.textContent='Não deu para carregar o 3D agora — mostrando a foto da Yumi.';};
+       loading.textContent='Não deu para carregar o 3D agora — mostrando a foto de ${name}.';};
      const loadViewer=async()=>{
        if(customElements.get('model-viewer'))return;
        const mod=await Promise.race([
@@ -2663,8 +2665,8 @@ async function viewCompanion(){if(!me)return viewAuth();
        if(!document.body.contains(overlay))return;
        const mv=document.createElement('model-viewer');
        mv.className='biblo3d-model';
-       mv.setAttribute('src','/yumi.glb?v=42');
-       mv.setAttribute('alt','Yumi, a kitsune mascote oficial do Biblibooks, em 3D');
+       mv.setAttribute('src',modelUrl);
+       mv.setAttribute('alt',name+', '+c.species+', em 3D');
        mv.setAttribute('camera-controls','');
        mv.setAttribute('disable-pan','');
        mv.setAttribute('interaction-prompt','none');
