@@ -65,6 +65,24 @@ ativo** (e o selo de desbloqueado na coleção):
   capítulos faltam. Ao concluir o capítulo que completa uma missão, um
   aviso discreto aparece durante a leitura.
 
+## Biblos sem 3D: fotos refeitas em alta qualidade (v63)
+
+Os **25 Biblos que ainda não têm modelo 3D real** (todos menos Yumi,
+Mochi, Onyx e Stellaryth) ganharam foto nova: recorte limpo sem fundo,
+**896×896 WebP transparente** (~35–117 KB cada), enquadramento
+consistente na grade, no giro solto e no avatar circular. A fonte foi a
+melhor vista (frente, três quartos ou lado) das folhas de referência já
+existentes, reprocessada localmente **sem custo e sem regeneração por
+IA** — as fotos antigas eram pequenas (~130–435 px) e várias estavam
+cortadas; as novas mostram o mascote inteiro com os traços da folha
+(orelhas, asas, caudas, chifres e cores conferidos um a um, sem halo
+branco no tema escuro nem no Verde Sálvia). Exceção honesta: a **Yukiri**
+manteve a foto original, só limpa e ampliada, porque na folha os olhos
+dela saíram incertos (na foto estavam cobertos) — refazer de verdade
+depende de confirmar os olhos ou de regeneração aprovada. As imagens de
+prévia de compartilhamento (`/biblo/<chave>`) foram regeneradas com as
+fotos novas. Script do reprocessamento: `scripts/reprocessar-biblos-v63.py`.
+
 ## Foto de perfil: foto própria ou Biblo desbloqueado
 
 Em **Configurações → Foto de perfil** (ou tocando na foto do seu perfil, ou

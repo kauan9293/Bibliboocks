@@ -282,7 +282,7 @@ function companionView(c) {
   if (!c) return c;
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
-    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=41` : '' };
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=63` : '' };
 }
 
 /* ---------- missões de leitura dos Biblos (v61) ----------
@@ -2617,7 +2617,7 @@ async function shareBiblo(req, res, param) {
   // prévia 1200x630 gerada da foto (public/og/<chave>.jpg); sem ela, a foto
   const ogFile = glbFile(path.join('og', c.catalog_key + '.jpg'));
   const image = ogFile ? base + '/og/' + c.catalog_key + '.jpg'
-    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=41';
+    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=63';
   const description = trunc(
     `${name} é um Biblo ${c.rarity} (${c.species}${c.origin ? ' · ' + c.origin : ''}) `
     + `do Catálogo Oficial do Biblibooks. Leia, registre no diário e conquiste o seu em Meu Amigo Literário.`, 220);

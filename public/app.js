@@ -339,7 +339,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57, mantido na v62)
+   PWA + leitura offline (assets v57, mantido na v63)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -348,7 +348,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v62';
+const APP_VERSION = 'v63';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -915,7 +915,7 @@ function avatarHtml(person, size) {
   let img = '', cls = 'avatar';
   if (p.avatar_kind === 'biblo' && p.avatar_biblo_key) {
     cls += ' avatar-biblo avatar-rarity-' + rarityClassOf(p.avatar_biblo_rarity);
-    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=41" alt="" loading="lazy" onerror="this.remove()">`;
+    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=63" alt="" loading="lazy" onerror="this.remove()">`;
   } else if (p.avatar_kind === 'upload' && id) {
     cls += ' avatar-photo';
     img = `<img src="/api/avatar/${id}?v=${p.avatar_version || 1}" alt="" loading="lazy" onerror="this.remove()">`;
