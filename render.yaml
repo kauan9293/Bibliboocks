@@ -15,3 +15,23 @@ services:
         sync: false
       - key: DATABASE_PATH
         value: /tmp/biblibooks.db
+      # Recuperação de senha por e-mail: cole os valores no painel do
+      # Render (Environment). Escolha Resend (RESEND_API_KEY+EMAIL_FROM)
+      # ou SMTP (SMTP_HOST/PORT/USER/PASS/FROM). Sem isso, o fluxo existe
+      # mas nenhum e-mail é enviado — o painel admin do site avisa.
+      - key: APP_URL
+        value: https://biblibooks.onrender.com
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false

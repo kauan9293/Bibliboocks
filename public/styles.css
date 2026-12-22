@@ -2064,3 +2064,10 @@ html[data-theme="dark"] .offline-box .btn.secondary{color:var(--sky-300);backgro
   .pwa-banner .btn{order:4;flex:1 1 100%}
   .pwa-banner-close{order:3}
 }
+
+/* Recuperação de senha (v58): cartão único central, link discreto no login */
+.auth-single{max-width:460px;margin:1.2rem auto 0}
+.auth-single .btn{width:100%}
+.auth-alt{margin:.8rem 0 0;text-align:center;font-size:.92rem}
+.auth-alt a{color:var(--blue-600);font-weight:600}
+html[data-theme="dark"] .auth-alt a{color:var(--sky-300)}

@@ -4,7 +4,9 @@
   "description": "Biblibooks — Seu universo literário em um só lugar. Plataforma literária standalone (Node.js + Postgres permanente via DATABASE_URL, ou SQLite local).",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs"
   },
   "engines": {
     "node": ">=22.5"

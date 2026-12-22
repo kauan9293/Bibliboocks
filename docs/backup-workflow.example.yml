@@ -1,0 +1,43 @@
+# Biblibooks — backup semanal do banco (DESATIVADO de propósito).
+# Para ativar: crie os segredos DATABASE_URL e BACKUP_PASSPHRASE em
+# Settings > Secrets and variables > Actions, mova este arquivo para
+# .github/workflows/backup.yml e rode uma vez na mão para conferir.
+# Passo a passo completo em docs/backup.md.
+name: Backup semanal
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # toda segunda, 06:00 UTC (03:00 em São Paulo)
+  workflow_dispatch: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Instalar dependências
+        run: npm install --omit=dev
+      - name: Exportar o banco
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node scripts/backup.mjs --out backup.json
+      - name: Criptografar (o artefato nunca guarda dado puro)
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -salt \
+            -in backup.json -out biblibooks-backup.json.enc \
+            -pass env:BACKUP_PASSPHRASE
+          rm backup.json
+      - name: Guardar o backup criptografado
+        uses: actions/upload-artifact@v4
+        with:
+          name: biblibooks-backup
+          path: biblibooks-backup.json.enc
+          retention-days: 30
+# Para restaurar: baixe o artefato, descriptografe com
+#   openssl enc -d -aes-256-cbc -pbkdf2 -in biblibooks-backup.json.enc -out backup.json
+# e rode: node scripts/restore.mjs backup.json

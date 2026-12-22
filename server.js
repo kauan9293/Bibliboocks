@@ -10,6 +10,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { BIBLOS_CATALOG, BIBLOS_PHOTOS } = require('./biblos-catalog');
+const { sendMail, mailStatus } = require('./lib/mailer');
 
 const PORT = process.env.PORT || 3000;
 const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data', 'biblibooks.db');
@@ -25,7 +26,7 @@ const ID_TABLES = new Set(['users','books','shelves','diary','posts','comments',
   'notifications','reports','releases','author_workspace','conversations','messages','rooms','room_posts',
   'polls','poll_options','companions','map_pins','encyclopedia','catalog_requests','catalog_history',
   'editions','highlights','purchase_links','gallery','moods','support_tickets','announcements',
-  'opportunities','extra_materials','verification_requests','activity_log']);
+  'opportunities','extra_materials','verification_requests','activity_log','password_resets']);
 const NOW_PG = "to_char(now() AT TIME ZONE 'utc','YYYY-MM-DD HH24:MI:SS')";
 function pgSql(sql) {
   let s = String(sql);
@@ -217,6 +218,14 @@ CREATE TABLE IF NOT EXISTS reading_positions(user_id INTEGER NOT NULL REFERENCES
   book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   chapter_idx INTEGER DEFAULT 0, page_idx INTEGER DEFAULT 0,
   updated_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id,book_id));
+/* Recuperação de senha: só o HASH do token fica no banco (o token puro
+   vai apenas no link do e-mail), uso único e expiração curta (1h). */
+CREATE TABLE IF NOT EXISTS password_resets(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT UNIQUE NOT NULL, expires_at TEXT NOT NULL,
+  used_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS password_resets_user_idx ON password_resets(user_id);
 `;
 /* Catálogo Oficial de Biblos: somente os 29 com foto no documento (31 fotos).
    Companheiros antigos (pré-catálogo) são preservados como clássicos dos
@@ -620,6 +629,77 @@ function verifyPassword(pw, stored) {
   const test = crypto.scryptSync(pw, salt, 64);
   return crypto.timingSafeEqual(test, Buffer.from(hash, 'hex'));
 }
+/* ---------- recuperação de senha ---------- */
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hora
+const FORGOT_GENERIC_MSG = 'Se houver uma conta com esse e-mail, enviamos um link para redefinir a senha. Confira sua caixa de entrada e também o spam.';
+const resetTokenHash = token => crypto.createHash('sha256').update(String(token)).digest('hex');
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket?.remoteAddress || 'desconhecido';
+}
+/* Limite de tentativas em memória (por processo): segura abuso sem vazar
+   se o e-mail existe — a contagem é pela string enviada, exista conta ou não. */
+const rateBuckets = new Map();
+function rateLimited(key, max, windowMs) {
+  const now = Date.now();
+  const hits = (rateBuckets.get(key) || []).filter(t => now - t < windowMs);
+  hits.push(now);
+  rateBuckets.set(key, hits);
+  if (rateBuckets.size > 5000) { // poda simples p/ não crescer sem fim
+    for (const [k, v] of rateBuckets) if (!v.some(t => now - t < windowMs)) rateBuckets.delete(k);
+  }
+  return hits.length > max;
+}
+function appBaseUrl(req) {
+  const configured = String(process.env.APP_URL || '').trim().replace(/\/$/, '');
+  if (/^https?:\/\//.test(configured)) return configured;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = String(req.headers.host || 'localhost').replace(/[^a-zA-Z0-9.:-]/g, '');
+  return proto + '://' + host;
+}
+async function processForgotPassword(email, req) {
+  const user = await dbGet('SELECT id, name, email FROM users WHERE email=?', email);
+  if (!user) return; // resposta já foi genérica; nada a fazer
+  await dbRun('DELETE FROM password_resets WHERE expires_at < ?', new Date().toISOString());
+  await dbRun("DELETE FROM password_resets WHERE user_id=? AND used_at=''", user.id);
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+  await dbRun('INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES(?,?,?)',
+    user.id, resetTokenHash(token), expiresAt);
+  const link = appBaseUrl(req) + '/#/redefinir-senha?token=' + encodeURIComponent(token);
+  const firstName = String(user.name || '').split(' ')[0];
+  const text = [
+    'Olá' + (firstName ? ', ' + firstName : '') + '!',
+    '',
+    'Recebemos um pedido para redefinir a senha da sua conta no Biblibooks.',
+    'Para criar uma nova senha, abra este link (vale por 1 hora e só pode ser usado uma vez):',
+    '',
+    link,
+    '',
+    'Ao redefinir, todos os aparelhos conectados à sua conta serão desconectados.',
+    'Se você não pediu isso, ignore este e-mail: sua senha continua a mesma.',
+    '',
+    'Biblibooks — Seu universo literário em um só lugar.',
+  ].join('\n');
+  const html = '<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#10233f">'
+    + '<h2 style="color:#0b3d91">Redefinir sua senha</h2>'
+    + '<p>Olá' + (firstName ? ', ' + firstName.replace(/[<>&"]/g, '') : '') + '! Recebemos um pedido para redefinir a senha da sua conta no <strong>Biblibooks</strong>.</p>'
+    + '<p><a href="' + link + '" style="display:inline-block;background:#0b6bcb;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Criar nova senha</a></p>'
+    + '<p>O link vale por <strong>1 hora</strong> e só pode ser usado uma vez. Ao redefinir, todos os aparelhos conectados serão desconectados.</p>'
+    + '<p style="color:#5b6b82;font-size:14px">Se o botão não funcionar, copie e cole este endereço no navegador:<br>' + link + '</p>'
+    + '<p style="color:#5b6b82;font-size:14px">Se você não pediu isso, ignore este e-mail: sua senha continua a mesma.</p></div>';
+  const result = await sendMail({ to: user.email,
+    subject: 'Biblibooks — redefinir sua senha', text, html });
+  if (!result.configured)
+    console.warn('Recuperação de senha: e-mail não configurado (defina RESEND_API_KEY+EMAIL_FROM ou SMTP_* no ambiente). Nenhum e-mail foi enviado.');
+}
+async function findValidReset(token) {
+  if (!token || String(token).length < 20) return null;
+  const row = await dbGet('SELECT * FROM password_resets WHERE token_hash=?', resetTokenHash(token));
+  if (!row || row.used_at) return null;
+  if (!(Date.parse(row.expires_at) > Date.now())) return null;
+  return row;
+}
 function parseCookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie || '').split(';')) {
@@ -734,6 +814,45 @@ async function api(req, res, url) {
     if (token) (await dbRun('DELETE FROM sessions WHERE token=?', token));
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'bb_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax' });
   }
+  if (route === 'auth/forgot-password' && method === 'POST') {
+    const email = esc(body.email).trim().toLowerCase();
+    const overLimit =
+      rateLimited('forgot-email:' + resetTokenHash(email), 3, 60 * 60 * 1000) ||
+      rateLimited('forgot-ip:' + clientIp(req), 10, 60 * 60 * 1000);
+    /* Resposta SEMPRE igual, exista a conta ou não (e mesmo no limite):
+       nada aqui revela se o e-mail está cadastrado. O trabalho pesado
+       (buscar conta, gerar token, enviar) roda depois da resposta, o
+       que também iguala o tempo de resposta dos dois casos. */
+    send(res, 200, { ok: true, message: FORGOT_GENERIC_MSG });
+    if (!overLimit && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+      processForgotPassword(email, req)
+        .catch(e => console.error('Falha no fluxo de recuperação de senha:', e.message));
+    return;
+  }
+  if (route === 'auth/reset-password/validate' && method === 'POST') {
+    if (rateLimited('reset-ip:' + clientIp(req), 30, 60 * 60 * 1000))
+      return send(res, 200, { ok: false });
+    return send(res, 200, { ok: !!(await findValidReset(body.token)) });
+  }
+  if (route === 'auth/reset-password' && method === 'POST') {
+    if (rateLimited('reset-ip:' + clientIp(req), 30, 60 * 60 * 1000))
+      return send(res, 429, { error: 'Muitas tentativas. Aguarde um pouco e peça um novo link.' });
+    const password = String(body.password || '');
+    if (password.length < 6)
+      return send(res, 400, { error: 'A nova senha precisa ter pelo menos 6 caracteres.' });
+    const reset = await findValidReset(body.token);
+    if (!reset)
+      return send(res, 400, { error: 'Este link é inválido, já foi usado ou expirou. Peça um novo em “Esqueci minha senha”.' });
+    await dbTransaction(async () => {
+      await dbRun('UPDATE users SET pass_hash=? WHERE id=?', hashPassword(password), reset.user_id);
+      await dbRun('UPDATE password_resets SET used_at=? WHERE id=?', new Date().toISOString(), reset.id);
+      await dbRun('DELETE FROM password_resets WHERE user_id=? AND id<>?', reset.user_id, reset.id);
+      await dbRun('DELETE FROM sessions WHERE user_id=?', reset.user_id);
+    });
+    await logActivity(reset.user_id, 'senha-redefinida-por-email');
+    await notify(reset.user_id, 'Sua senha foi redefinida pelo link enviado ao seu e-mail. Todos os aparelhos foram desconectados.', '#/configuracoes', 'sistema');
+    return send(res, 200, { ok: true, message: 'Senha redefinida! Entre com a nova senha.' });
+  }
   if (route === 'me' && method === 'GET') return send(res, 200, { user: publicUser(user) });
   if (route === 'me' && method === 'PUT') {
     if (needAuth()) return;
@@ -781,6 +900,7 @@ async function api(req, res, url) {
         'DELETE FROM poll_votes WHERE user_id=?',
         'DELETE FROM user_companions WHERE user_id=?',
         'DELETE FROM reading_positions WHERE user_id=?',
+        'DELETE FROM password_resets WHERE user_id=?',
         'DELETE FROM shelf_collaborators WHERE user_id=?',
         'DELETE FROM moods WHERE user_id=?',
         'DELETE FROM activity_log WHERE user_id=?',
@@ -1231,6 +1351,7 @@ async function api(req, res, url) {
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
       users: (await dbAll('SELECT id,name,username,email,role,is_admin,created_at FROM users ORDER BY id DESC LIMIT 100')),
+      email: mailStatus(),
     });
   }
   const reportMatch = route.match(/^admin\/reports\/(\d+)$/);
@@ -1696,6 +1817,8 @@ const server = http.createServer(async (req, res) => {
 });
 initDb().then(() => {
   server.listen(PORT, () => { console.log(`Biblibooks rodando em http://localhost:${PORT}`);
+    const mail = mailStatus();
+    console.log(mail.configured ? `E-mail de recuperação: ativo (${mail.transport})` : 'E-mail de recuperação: NÃO configurado (aguardando RESEND_API_KEY+EMAIL_FROM ou SMTP_*)');
     prefetchPublicDomainTexts(); });
 }).catch(err => {
   console.error('Falha ao inicializar o banco de dados:', err.message);

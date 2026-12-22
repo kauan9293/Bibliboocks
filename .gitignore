@@ -6,3 +6,5 @@ data/*.db-*
 assets-src/
 
 public/yumi.glb
+backups/
+*.enc

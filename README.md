@@ -26,6 +26,43 @@ que a pessoa usa (folheio ou Kindle). Livros em domínio público podem ser
 leitura): os capítulos ficam guardados só naquele aparelho (IndexedDB),
 com progresso, tamanho aproximado e opção de remover o download.
 
+## Recuperação de senha por e-mail
+
+Na tela de entrar, **“Esqueci minha senha”** pede o e-mail e envia um link
+para criar uma nova senha. O fluxo é seguro por desenho: a resposta é sempre
+a mesma (não revela se o e-mail tem conta), o link usa um token aleatório
+forte guardado no banco **só como hash**, vale **1 hora**, só pode ser usado
+**uma vez**, tem limite de pedidos por e-mail e por IP, e ao redefinir todos
+os aparelhos conectados são desconectados.
+
+O envio usa um transporte configurado por variáveis de ambiente — escolha um:
+
+| Opção | Variáveis | Observação |
+|---|---|---|
+| **Resend** | `RESEND_API_KEY` + `EMAIL_FROM` | Plano gratuito (3.000 e-mails/mês, 100/dia). Para enviar a qualquer pessoa, o remetente precisa ser de um **domínio verificado** no Resend; sem domínio, ele só entrega para o e-mail do dono da conta. |
+| **SMTP** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Funciona já, sem domínio: ex. Gmail (`smtp.gmail.com`, porta 587, **senha de app** criada com a verificação em duas etapas ativa — não é a senha da conta) ou Brevo (`smtp-relay.brevo.com`, 587, chave SMTP; plano gratuito de 300 e-mails/dia). |
+
+Defina também `APP_URL=https://biblibooks.onrender.com` para o link do e-mail
+apontar para o site. Cole os valores no Render em **Environment** — nunca no
+código nem no chat. **Sem credencial configurada, nenhum e-mail é enviado**
+(o usuário continua vendo a mensagem genérica) e o **painel administrativo**
+do site mostra “E-mail de recuperação de senha: aguardando configuração”;
+quando ativar, ele passa a mostrar “Ativo” com o transporte e o remetente.
+
+Para testar localmente sem enviar e-mail de verdade, rode com
+`EMAIL_CAPTURE_FILE=/tmp/emails.jsonl` (fora de produção): cada e-mail vira
+uma linha JSON nesse arquivo, com o link de recuperação.
+
+## Backup do banco
+
+`npm run backup` exporta todas as tabelas para
+`backups/biblibooks-AAAAMMDD-HHMMSS.json` (Postgres via `DATABASE_URL` ou o
+SQLite local) e `npm run restore -- <arquivo>` restaura conferindo as
+contagens. Sessões e tokens de recuperação ficam fora do arquivo por
+segurança. Guia completo — como rodar, onde guardar, frequência, teste de
+restauração e o workflow semanal do GitHub Actions preparado (desativado,
+aguardando segredos) — em [`docs/backup.md`](docs/backup.md).
+
 ## Tecnologia
 
 - **Node.js** + **Postgres permanente** (Supabase/Neon gratuitos, via `DATABASE_URL`)
@@ -53,6 +90,9 @@ Variáveis de ambiente (veja `.env.example`):
 | `PORT` | `3000` | Porta do servidor |
 | `DATABASE_URL` | *(vazia)* | Connection string do Postgres (Supabase/Neon). Se definida, é o banco usado |
 | `DATABASE_PATH` | `./data/biblibooks.db` | Arquivo do banco SQLite (só sem `DATABASE_URL`) |
+| `APP_URL` | *(host da requisição)* | URL pública usada no link de recuperação de senha |
+| `RESEND_API_KEY` + `EMAIL_FROM` | *(vazias)* | E-mail de recuperação via Resend |
+| `SMTP_HOST/PORT/USER/PASS/FROM` | *(vazias)* | E-mail de recuperação via SMTP genérico |
 
 ## Publicar grátis no Render (link público)
 
@@ -159,11 +199,15 @@ biblibooks-app/
 - Segurança: bloqueios, filtros por faixa etária, privacidade detalhada, histórico de atividades
 - Painel administrativo completo: filas de moderação (galeria, catálogo, suporte, verificações)
 
-> Pagamentos de campanhas, e-mails oficiais e verificação de identidade estão como
-> estrutura interna sinalizada na interface, sem integração externa por enquanto.
+> Pagamentos de campanhas e verificação de identidade estão como estrutura
+> interna sinalizada na interface, sem integração externa por enquanto. O
+> e-mail de recuperação de senha é real assim que um transporte (Resend ou
+> SMTP) é configurado no ambiente; o painel admin mostra o estado atual.
 
 ## Segurança
 
 - Senhas nunca são guardadas em texto puro (hash scrypt com salt)
+- Recuperação de senha com token de uso único (1h), guardado só como hash,
+  resposta genérica que não revela cadastro e limite de tentativas
 - Cookie de sessão `httpOnly` + `SameSite=Lax`; validação de entrada nas rotas
 - Nenhum segredo no código; configuração só por variáveis de ambiente

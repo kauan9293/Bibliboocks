@@ -283,7 +283,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57)
+   PWA + leitura offline (assets v57, mantido na v58)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -292,7 +292,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v57';
+const APP_VERSION = 'v58';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -2903,6 +2903,11 @@ async function viewAdmin() {
       <div class="grid">${Object.entries(d.counts).map(([k, v]) =>
         `<div class="card"><h3 style="text-transform:capitalize">${esc(k.replace('_', ' '))}</h3>
         <p style="font-size:1.8rem;margin:.2rem 0">${v}</p></div>`).join('')}</div>
+      <div class="card" style="margin-top:1rem"><h3>${icon('inbox','icon icon-sm')} E-mail de recuperação de senha</h3>
+      ${d.email && d.email.configured
+        ? `<p><strong>Ativo</strong> (${esc(d.email.transport === 'resend' ? 'Resend' : d.email.transport === 'smtp' ? 'SMTP' : d.email.transport)})${d.email.from ? ' · remetente: ' + esc(d.email.from) : ''}. Quem esquecer a senha recebe o link por e-mail.</p>`
+        : `<p><strong>Aguardando configuração.</strong> O fluxo “Esqueci minha senha” já existe, mas nenhum e-mail é enviado até configurar o transporte no Render (Environment): <code>RESEND_API_KEY</code> + <code>EMAIL_FROM</code>, ou <code>SMTP_HOST</code>/<code>SMTP_PORT</code>/<code>SMTP_USER</code>/<code>SMTP_PASS</code>/<code>SMTP_FROM</code>. Passo a passo no README, seção “Recuperação de senha por e-mail”.</p>`}
+      </div>
       <h2 class="section">${icon('flag','icon icon-sm')} Denúncias</h2>
       ${d.reports.length ? `<div class="card"><table><tr><th>Tipo</th><th>Alvo</th><th>Motivo</th><th>Por</th><th>Status</th><th></th></tr>
         ${d.reports.map(r => `<tr><td>${esc(r.target_kind)}</td><td>${r.target_id}</td><td>${esc(r.reason)}</td>
@@ -3005,9 +3010,10 @@ function viewAuth() {
         <div class="account-chips">${recent.map(a =>
           `<button type="button" class="chip" data-account="${esc(a.username)}"><span class="avatar" style="width:26px;height:26px;font-size:.68rem">${initials(a.name)}</span> @${esc(a.username)}</button>`).join('')}</div>` : ''}
       <form id="loginForm">
-      <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required></div>
-      <div class="field"><label>Senha</label><input name="password" type="password" required></div>
-      <button class="btn">Entrar</button></form></div></div>`;
+      <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required autocomplete="username"></div>
+      <div class="field"><label>Senha</label><input name="password" type="password" required autocomplete="current-password"></div>
+      <button class="btn">Entrar</button>
+      <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>`;
   const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); showBirthdateGate(); };
   document.getElementById('registerForm').onsubmit = async e => { e.preventDefault();
     if (!checkBirthdateInput(e.target.birthdate)) return;
@@ -3020,6 +3026,87 @@ function viewAuth() {
   document.getElementById('loginForm').onsubmit = async e => { e.preventDefault();
     try { after((await api('/auth/login', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
     catch (err) { toast(err.message); } };
+}
+
+/* Recuperação de senha: pedir link por e-mail e redefinir pelo link.
+   A resposta do pedido é sempre a mesma, exista a conta ou não. */
+function viewForgotPassword() {
+  app.innerHTML = `<section class="hero"><div class="orbit"></div><img class="logo-img auth-logo" alt="Logo do Biblibooks">
+    <h1 style="text-align:center;max-width:none">Esqueci minha senha ${icon('lock','icon icon-sm')}</h1>
+    <p>Informe o e-mail da sua conta e enviamos um link para criar uma nova senha.</p></section>
+    <div class="card auth-single">
+      <form id="forgotForm">
+        <div class="field"><label>E-mail da conta</label>
+          <input name="email" type="email" required autocomplete="email" placeholder="voce@exemplo.com"></div>
+        <button class="btn" id="forgotBtn">${icon('inbox','icon icon-sm')} Enviar link de recuperação</button>
+      </form>
+      <div id="forgotDone" hidden>
+        <p><strong>Confira seu e-mail.</strong></p>
+        <p class="muted">Se houver uma conta com esse e-mail, enviamos um link para redefinir a senha.
+        Ele vale por 1 hora. Não esqueça de olhar também a caixa de spam.</p>
+        <p class="auth-alt"><a href="#/entrar">Voltar para entrar</a></p>
+      </div>
+      <p class="auth-alt" id="forgotBack"><a href="#/entrar">Lembrei a senha — voltar para entrar</a></p>
+    </div>`;
+  document.getElementById('forgotForm').onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById('forgotBtn');
+    btn.disabled = true; btn.textContent = 'Enviando…';
+    try {
+      await api('/auth/forgot-password', { method:'POST',
+        body:{ email: new FormData(e.target).get('email') } });
+      e.target.hidden = true;
+      document.getElementById('forgotBack').hidden = true;
+      document.getElementById('forgotDone').hidden = false;
+    } catch (err) {
+      btn.disabled = false;
+      btn.innerHTML = icon('inbox','icon icon-sm') + ' Enviar link de recuperação';
+      toast(err.message);
+    }
+  };
+}
+async function viewResetPassword(params) {
+  const token = params.get('token') || '';
+  app.innerHTML = `<section class="hero"><div class="orbit"></div><img class="logo-img auth-logo" alt="Logo do Biblibooks">
+    <h1 style="text-align:center;max-width:none">Criar nova senha ${icon('lock','icon icon-sm')}</h1>
+    <p>Escolha uma nova senha para a sua conta no Biblibooks.</p></section>
+    <div class="card auth-single" id="resetCard"><p class="muted">Conferindo seu link…</p></div>`;
+  const card = document.getElementById('resetCard');
+  let valid = false;
+  try { valid = (await api('/auth/reset-password/validate', { method:'POST', body:{ token } })).ok; }
+  catch { valid = false; }
+  if (!valid) {
+    card.innerHTML = `<p><strong>Este link é inválido, já foi usado ou expirou.</strong></p>
+      <p class="muted">Links de recuperação valem por 1 hora e só podem ser usados uma vez.
+      Peça um novo link para continuar.</p>
+      <p><a class="btn" href="#/esqueci-senha">Pedir um novo link</a></p>
+      <p class="auth-alt"><a href="#/entrar">Voltar para entrar</a></p>`;
+    return;
+  }
+  card.innerHTML = `<form id="resetForm">
+      <div class="field"><label>Nova senha (mín. 6)</label>
+        <input name="password" type="password" required minlength="6" autocomplete="new-password"></div>
+      <div class="field"><label>Repita a nova senha</label>
+        <input name="confirm" type="password" required minlength="6" autocomplete="new-password"></div>
+      <button class="btn" id="resetBtn">Salvar nova senha</button>
+      <p class="muted small">Ao salvar, todos os aparelhos conectados à sua conta serão desconectados.</p>
+    </form>`;
+  document.getElementById('resetForm').onsubmit = async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    if (data.password !== data.confirm) return toast('As senhas não são iguais. Confira e tente de novo.');
+    const btn = document.getElementById('resetBtn');
+    btn.disabled = true; btn.textContent = 'Salvando…';
+    try {
+      await api('/auth/reset-password', { method:'POST', body:{ token, password: data.password } });
+      card.innerHTML = `<p><strong>Senha redefinida! ${icon('check','icon icon-sm')}</strong></p>
+        <p class="muted">Agora entre com a sua nova senha. Por segurança, os outros aparelhos foram desconectados.</p>
+        <p><a class="btn" href="#/entrar">Entrar no Biblibooks</a></p>`;
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'Salvar nova senha';
+      toast(err.message);
+    }
+  };
 }
 
 /* ===== telas dos módulos completos ===== */
@@ -4504,6 +4591,8 @@ async function render() {
     else if (seg[0] === 'suporte') await viewSupport();
     else if (seg[0] === 'materiais') await viewMaterials();
     else if (seg[0] === 'entrar') viewAuth();
+    else if (seg[0] === 'esqueci-senha') viewForgotPassword();
+    else if (seg[0] === 'redefinir-senha') await viewResetPassword(params);
     else await viewHome();
   } catch (e) {
     app.innerHTML = (e.network || !navigator.onLine)
