@@ -2598,7 +2598,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        <span class="badge biblo-rarity-${rarityClass(c.rarity)}">${esc(c.rarity)}</span>
        <strong>${esc(name)}</strong>
        <span>${esc(c.species)} · ${esc(c.origin)}${c.official_owner?' · dono: '+esc(c.official_owner):''}</span>
-       <p class="biblo3d-hint">${isYumi?'Arraste para girar ${esc(name)} em 360° · pinçe ou role para aproximar':'Arraste para girar o mascote em 360°'}</p>
+       <p class="biblo3d-hint">${isYumi?'Arraste para girar ${esc(name)} em 360° · toque nele para pular · pinçe para aproximar':'Arraste para girar o mascote em 360°'}</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
@@ -2610,7 +2610,7 @@ async function viewCompanion(){if(!me)return viewAuth();
      mascot=document.getElementById('biblo3dMascot'),shadow=overlay.querySelector('.biblo3d-shadow'),
      ring=overlay.querySelector('.biblo3d-ring');
    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-   let ry=0,rx=0,drag=null,raf=0,vel=0,modelActive=false;
+   let ry=0,rx=0,drag=null,raf=0,vel=0,modelActive=false,animRaf=0;
    const apply=()=>{if(modelActive)return;
      const rad=ry*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad),side=Math.abs(sin);
      const flip=cos<0?-1:1, squeeze=Math.max(.16,Math.abs(cos));
@@ -2625,7 +2625,7 @@ async function viewCompanion(){if(!me)return viewAuth();
    apply();
    if(!reduced){mascot.classList.add('biblo3d-anim');ry=32;apply();
      setTimeout(()=>{ry=0;apply();setTimeout(()=>mascot.classList.remove('biblo3d-anim'),650);},600);}
-   const close=()=>{cancelAnimationFrame(raf);overlay.remove();};
+   const close=()=>{cancelAnimationFrame(raf);cancelAnimationFrame(animRaf);overlay.remove();};
    document.getElementById('biblo3dClose').onclick=close;
    document.getElementById('biblo3dBack').onclick=close;
    overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
@@ -2683,7 +2683,51 @@ async function viewCompanion(){if(!me)return viewAuth();
          mv.setAttribute('rotation-per-second','12deg');}
        mv.addEventListener('load',()=>{if(!document.body.contains(overlay))return;
          modelActive=true;cancelAnimationFrame(raf);
-         mascot.remove();loading.hidden=true;wrap.classList.add('ready');});
+         mascot.remove();loading.hidden=true;wrap.classList.add('ready');
+         /* Animação procedural (os GLBs não têm rig/esqueleto): o corpo
+            inteiro flutua, respira e balança; sombra e anel acompanham.
+            Toque rápido no mascote = pulinho alegre com giro de 360°.
+            Arrastar continua girando com a inércia do próprio viewer. */
+         if(!reduced){
+           let jumpStart=0,spinBase=null,tap=null;
+           mv.addEventListener('pointerdown',e=>{tap={x:e.clientX,y:e.clientY,t:performance.now()};});
+           mv.addEventListener('pointerup',e=>{if(!tap)return;
+             const moved=Math.hypot(e.clientX-tap.x,e.clientY-tap.y),dt=performance.now()-tap.t;tap=null;
+             if(moved<12&&dt<400&&!jumpStart){jumpStart=performance.now();
+               try{spinBase=mv.getCameraOrbit();}catch(_){spinBase=null;}
+               mv.removeAttribute('auto-rotate');}});
+           const easeIO=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
+           const animate=now=>{
+             if(!document.body.contains(overlay))return;
+             const t=now/1000;
+             const floatY=Math.sin(t*1.7)*14;              /* flutuação ±14px */
+             const breathe=Math.sin(t*2.3)*.02;            /* respiração ±2% */
+             const sway=Math.sin(t*1.15)*2.4;              /* balanço ±2,4° */
+             let jumpY=0,jumpScale=0,jumpTilt=0;
+             if(jumpStart){
+               const p=Math.min(1,(now-jumpStart)/950);
+               const arc=Math.sin(p*Math.PI);
+               jumpY=-arc*58;                              /* sobe até 58px */
+               jumpScale=arc*.07;
+               jumpTilt=Math.sin(p*Math.PI*2)*5;
+               if(spinBase){try{
+                 mv.cameraOrbit=`${spinBase.theta+Math.PI*2*easeIO(p)}rad ${spinBase.phi}rad ${spinBase.radius}m`;
+                 mv.jumpCameraToGoal&&mv.jumpCameraToGoal();
+               }catch(_){}}
+               if(p>=1){jumpStart=0;spinBase=null;
+                 mv.setAttribute('auto-rotate','');}
+             }
+             const lift=(-floatY-jumpY)/72;                /* 0..~1 no topo */
+             wrap.style.transform=
+               `translateY(${(floatY+jumpY).toFixed(1)}px) rotate(${(sway+jumpTilt).toFixed(2)}deg)`+
+               ` scale(${(1+breathe+jumpScale).toFixed(4)},${(1-breathe*.6+jumpScale).toFixed(4)})`;
+             shadow.style.transform=`translateX(-50%) scale(${(1-lift*.22).toFixed(3)})`;
+             shadow.style.opacity=String(Math.max(.35,.92-lift*.45));
+             ring.style.transform=`translateX(-50%) rotateX(72deg) scale(${(1+Math.sin(t*1.7)*.035).toFixed(4)})`;
+             animRaf=requestAnimationFrame(animate);
+           };
+           animRaf=requestAnimationFrame(animate);
+         }});
        mv.addEventListener('error',fail);
        wrap.appendChild(mv);
      }).catch(fail);
