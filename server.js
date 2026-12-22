@@ -1759,10 +1759,173 @@ function glbFile(rel) {
   return data;
 }
 function yumiGlb() { return glbFile('yumi.glb'); }
+
+/* ---------- compartilhamento (Open Graph) ----------
+   Links bonitos para mandar no WhatsApp/redes:
+   - /livro/<id>-<slug>  (também aceita só o id ou só o slug)
+   - /biblo/<chave>      (ex.: /biblo/biblo-yumi, também aceita /biblo/yumi)
+   O robô da prévia só lê o HTML: ele recebe título, descrição e imagem
+   específicos (og:/twitter:). Quem clica é levado para a tela certa do
+   app (meta refresh + JS + link visível, nessa ordem de reserva).
+   Livro/Biblo inexistente: 404 digno, com caminho de volta ao início. */
+const htmlEsc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const slugify = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+const trunc = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim();
+  return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
+function sharePage(req, res, { status = 200, title, description, image, imageAlt = '',
+    url, type = 'website', extraMeta = '', redirect = '', heading = '', body = '' }) {
+  const meta = [
+    `<title>${htmlEsc(title)}</title>`,
+    `<meta name="description" content="${htmlEsc(description)}">`,
+    `<link rel="canonical" href="${htmlEsc(url)}">`,
+    `<meta property="og:site_name" content="Biblibooks">`,
+    `<meta property="og:locale" content="pt_BR">`,
+    `<meta property="og:type" content="${htmlEsc(type)}">`,
+    `<meta property="og:title" content="${htmlEsc(title)}">`,
+    `<meta property="og:description" content="${htmlEsc(description)}">`,
+    `<meta property="og:url" content="${htmlEsc(url)}">`,
+    `<meta property="og:image" content="${htmlEsc(image)}">`,
+    imageAlt ? `<meta property="og:image:alt" content="${htmlEsc(imageAlt)}">` : '',
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${htmlEsc(title)}">`,
+    `<meta name="twitter:description" content="${htmlEsc(description)}">`,
+    `<meta name="twitter:image" content="${htmlEsc(image)}">`,
+    extraMeta,
+    redirect ? `<meta http-equiv="refresh" content="0; url=${htmlEsc(redirect)}">` : '',
+  ].filter(Boolean).join('\n');
+  const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#071633">
+${meta}
+<style>
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;
+    background:radial-gradient(900px 520px at 85% -10%,#0b3d91 0%,#071633 55%,#050f28 100%);
+    color:#eaf2ff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center}
+  main{max-width:520px}
+  img{width:min(320px,80vw);border-radius:20px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+  h1{font-size:1.7rem;line-height:1.2;margin:22px 0 8px}
+  p{color:#bcd6f7;line-height:1.55;margin:0 0 22px}
+  a.btn{display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:700;
+    padding:13px 26px;border-radius:999px}
+  .brand{letter-spacing:.14em;font-size:.78rem;font-weight:700;color:#7dd3fc;text-transform:uppercase}
+</style>
+</head>
+<body>
+<main>
+  <p class="brand">Biblibooks</p>
+  <img src="${htmlEsc(image)}" alt="${htmlEsc(imageAlt)}">
+  <h1>${htmlEsc(heading || title)}</h1>
+  <p>${htmlEsc(body || description)}</p>
+  <a class="btn" href="${htmlEsc(redirect || '/')}">${redirect ? 'Abrir no Biblibooks' : 'Ir para o início'}</a>
+</main>
+${redirect ? `<script>location.replace(${JSON.stringify(redirect)});</script>` : ''}
+</body>
+</html>`;
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
+    // prévia pode ser cacheada um pouco pelos robôs; a página em si é leve
+    'Cache-Control': status === 200 ? 'public, max-age=300' : 'no-store' });
+  res.end(req.method === 'HEAD' ? undefined : html);
+}
+async function shareBook(req, res, param) {
+  const base = appBaseUrl(req);
+  let book = null;
+  const idMatch = param.match(/^(\d+)(?:-.*)?$/);
+  if (idMatch) book = await dbGet('SELECT * FROM books WHERE id=?', +idMatch[1]);
+  if (!book && param) { // só o slug: procura pelo título (catálogo é pequeno)
+    const rows = await dbAll('SELECT * FROM books ORDER BY id LIMIT 5000');
+    book = rows.find(b => slugify(b.title) === param) || null;
+  }
+  if (!book) return sharePage(req, res, { status: 404,
+    title: 'Livro não encontrado | Biblibooks',
+    description: 'Este livro não está no catálogo do Biblibooks. Explore outros títulos no seu universo literário.',
+    image: base + '/og/biblibooks.png', imageAlt: 'Biblibooks — Seu universo literário em um só lugar',
+    url: base + '/livro/' + encodeURIComponent(param),
+    heading: 'Livro não encontrado',
+    body: 'Este link não aponta para um livro do catálogo. Volte ao início para explorar outros títulos.' });
+  const canonical = base + '/livro/' + book.id + '-' + slugify(book.title);
+  const adult = isAdultBook(book);
+  const cover = /^https:\/\//.test(String(book.cover_url || '')) ? book.cover_url : '';
+  const description = adult
+    ? `“${book.title}”, de ${book.author}, no Biblibooks. Livro classificado para maiores de 18 anos.`
+    : trunc(`“${book.title}”, de ${book.author}. ${book.synopsis || 'Veja este livro no Biblibooks.'}`, 220);
+  return sharePage(req, res, {
+    title: `${book.title}, de ${book.author} | Biblibooks`,
+    description,
+    image: cover || base + '/og/biblibooks.png',
+    imageAlt: `Capa de ${book.title}, de ${book.author}`,
+    url: canonical, type: 'book',
+    extraMeta: `<meta property="book:author" content="${htmlEsc(book.author)}">`
+      + (book.isbn ? `\n<meta property="book:isbn" content="${htmlEsc(book.isbn)}">` : ''),
+    redirect: '/#/livro/' + book.id,
+    heading: book.title,
+    body: `de ${book.author} — abrindo no Biblibooks…` });
+}
+async function shareBiblo(req, res, param) {
+  const base = appBaseUrl(req);
+  const key = param.startsWith('biblo-') ? param : 'biblo-' + param;
+  const c = /^[a-z0-9-]+$/.test(key)
+    ? await dbGet('SELECT * FROM companions WHERE catalog_key=? AND is_legacy=0', key) : null;
+  if (!c) return sharePage(req, res, { status: 404,
+    title: 'Biblo não encontrado | Biblibooks',
+    description: 'Este Biblo não está no Catálogo Oficial do Biblibooks. Conheça os mascotes em Meu Amigo Literário.',
+    image: base + '/og/biblibooks.png', imageAlt: 'Biblibooks — Seu universo literário em um só lugar',
+    url: base + '/biblo/' + encodeURIComponent(param),
+    heading: 'Biblo não encontrado',
+    body: 'Este link não aponta para um Biblo do catálogo oficial. Volte ao início para conhecer os mascotes.' });
+  const name = c.name || c.species;
+  // prévia 1200x630 gerada da foto (public/og/<chave>.jpg); sem ela, a foto
+  const ogFile = glbFile(path.join('og', c.catalog_key + '.jpg'));
+  const image = ogFile ? base + '/og/' + c.catalog_key + '.jpg'
+    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=41';
+  const description = trunc(
+    `${name} é um Biblo ${c.rarity} (${c.species}${c.origin ? ' · ' + c.origin : ''}) `
+    + `do Catálogo Oficial do Biblibooks. Leia, registre no diário e conquiste o seu em Meu Amigo Literário.`, 220);
+  return sharePage(req, res, {
+    title: `${name} (${c.rarity}) — Biblo no Biblibooks`,
+    description, image,
+    imageAlt: `${name}, Biblo ${c.rarity} do Biblibooks`,
+    url: base + '/biblo/' + c.catalog_key,
+    redirect: '/#/amigo?biblo=' + encodeURIComponent(c.catalog_key),
+    heading: name,
+    body: `${c.species} · Biblo ${c.rarity} — abrindo em Meu Amigo Literário…` });
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    /* Links compartilháveis com prévia (WhatsApp/redes): /livro/... e
+       /biblo/... servem HTML com Open Graph específico e levam quem
+       clica para a tela certa do app. */
+    const shareMatch = url.pathname.match(/^\/(livro|biblo)\/([^/]+)\/?$/);
+    if (shareMatch) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Método não permitido.');
+      }
+      let param = '';
+      try { param = decodeURIComponent(shareMatch[2]).toLowerCase(); } catch { param = ''; }
+      return shareMatch[1] === 'livro'
+        ? await shareBook(req, res, param)
+        : await shareBiblo(req, res, param);
+    }
+    /* Imagens de prévia (1200x630): mesmo esquema dos ícones — no
+       repositório viajam em base64 (public/og/<nome>.png.b64|.jpg.b64),
+       a rota entrega a imagem de verdade, com cache longo. */
+    const ogMatch = url.pathname.match(/^\/og\/([a-z0-9-]+)\.(png|jpg)$/);
+    if (ogMatch) {
+      const img = glbFile(path.join('og', ogMatch[1] + '.' + ogMatch[2]));
+      if (!img) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Imagem não encontrada.'); }
+      res.writeHead(200, { 'Content-Type': ogMatch[2] === 'png' ? MIME['.png'] : MIME['.jpg'],
+        'Content-Length': img.length,
+        'Cache-Control': 'public, max-age=604800' });
+      return res.end(req.method === 'HEAD' ? undefined : img);
+    }
     const modelMatch = url.pathname.match(/^\/models\/([a-z0-9-]+)\.glb$/);
     if (url.pathname === '/yumi.glb' || modelMatch) {
       const glb = modelMatch ? glbFile(path.join('models', modelMatch[1] + '.glb')) : yumiGlb();

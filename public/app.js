@@ -253,6 +253,43 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3200); }
+/* ---------- compartilhamento (v59) ----------
+   O link compartilhado é a rota bonita /livro/... ou /biblo/... (com
+   prévia Open Graph no WhatsApp/redes), nunca a rota hash interna.
+   navigator.share quando o aparelho oferece; senão copia o link e
+   confirma na tela ("Link copiado"). */
+const slugify = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+const bookShareUrl = b => location.origin + '/livro/' + b.id + '-' + slugify(b.title);
+const bibloShareUrl = c => location.origin + '/biblo/' + c.catalog_key;
+async function shareLink({ title, text, url }) {
+  if (navigator.share) {
+    try { await navigator.share({ title, text, url }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; /* senão, copia */ }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Link copiado');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    toast(ok ? 'Link copiado' : 'Copie o link: ' + url);
+  }
+}
+const shareBtnHtml = (url, title, text, cls = 'btn small secondary') =>
+  `<button type="button" class="${cls}" data-share-url="${esc(url)}"
+     data-share-title="${esc(title)}" data-share-text="${esc(text)}"
+     aria-label="Compartilhar ${esc(title)}">${icon('share', 'icon icon-sm')} Compartilhar</button>`;
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-share-url]');
+  if (!btn) return;
+  shareLink({ title: btn.dataset.shareTitle, text: btn.dataset.shareText,
+              url: btn.dataset.shareUrl });
+});
 async function api(path, opts = {}) {
   const method = opts.method || 'GET';
   // sem internet, livro baixado responde direto do aparelho
@@ -283,7 +320,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================
-   PWA + leitura offline (assets v57, mantido na v58)
+   PWA + leitura offline (assets v57, mantido na v59)
    - Instalável (manifest + convite discreto, dispensável)
    - Service worker network-first: versão nova chega sozinha,
      com aviso discreto para atualizar; nunca prende em versão velha
@@ -292,7 +329,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v58';
+const APP_VERSION = 'v59';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -1047,6 +1084,9 @@ async function viewBook(id) {
     <p>${b.avg_rating ? `${icon('star','icon icon-sm')} <strong>${b.avg_rating}</strong> (${b.ratings_count} avaliações)` : 'Ainda sem avaliações — seja a primeira pessoa a avaliar!'}</p>
     ${b.triggers ? `<p><span class="badge gold">${icon('warning','icon icon-sm')} Avisos de conteúdo:</span> ${esc(b.triggers)}</p>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
+    <div class="actions share-actions">${shareBtnHtml(bookShareUrl(b),
+      b.title + ', de ' + b.author,
+      '“' + b.title + '”, de ' + b.author + ' — veja no Biblibooks')}</div>
     ${b.public_domain ? `<div class="pd-box">${pdBadge(b)}
       <p class="small">Texto completo dentro do Biblibooks, para folhear e ler capítulo a capítulo${b.text_lang !== 'pt' ? ` — em <strong>${esc(b.text_lang_label)}</strong>, porque a tradução em português ainda tem direitos do tradutor` : ''}. Sua posição de leitura fica salva.</p>
       <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button>
@@ -3014,7 +3054,12 @@ function viewAuth() {
       <div class="field"><label>Senha</label><input name="password" type="password" required autocomplete="current-password"></div>
       <button class="btn">Entrar</button>
       <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>`;
-  const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!'); location.hash = '#/inicio'; render(); showBirthdateGate(); };
+  const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!');
+    let pending = null;
+    try { pending = sessionStorage.getItem('bb-pending-hash');
+      sessionStorage.removeItem('bb-pending-hash'); } catch {}
+    location.hash = pending && pending.startsWith('#/amigo') ? pending : '#/inicio';
+    render(); showBirthdateGate(); };
   document.getElementById('registerForm').onsubmit = async e => { e.preventDefault();
     if (!checkBirthdateInput(e.target.birthdate)) return;
     try { after((await api('/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) })).user); }
@@ -3215,7 +3260,11 @@ async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/poll
   body.options=body.options.split('\n').map(x=>x.trim()).filter(Boolean)
    .map(label=>({label,book_id:(books.find(b=>b.title.toLowerCase()===label.toLowerCase())||{}).id||null}));
   try{await api('/polls',{method:'POST',body});toast('Publicado!');render();}catch(err){toast(err.message);}};}
-async function viewCompanion(){if(!me)return viewAuth();
+async function viewCompanion(params){if(!me){
+   const wanted=params?.get('biblo');
+   if(wanted)try{sessionStorage.setItem('bb-pending-hash',
+     '#/amigo?biblo='+encodeURIComponent(wanted));}catch{}
+   return viewAuth();}
  const {mine,catalog,total,owned:ownedCount}=await api('/companions');
  const active=mine.find(c=>c.is_active)||mine[0];
  const ownedById=new Map(mine.map(c=>[c.id,c]));
@@ -3241,6 +3290,9 @@ async function viewCompanion(){if(!me)return viewAuth();
      <h2>Yumi</h2><p class="muted">${esc(yumi.species)} · ${esc(yumi.origin)}</p>${ownerLine(yumi)}
      <p>${esc(yumi.description)}</p>
      <p class="small">${ownedById.has(yumi.id)?icon('check','icon icon-sm')+' Yumi já faz parte da sua coleção.':icon('lock','icon icon-sm')+' Ainda não conquistada — ela pode aparecer no sorteio de companheiros.'}</p>
+     <div class="actions">${shareBtnHtml(bibloShareUrl(yumi),
+       'Yumi (' + yumi.rarity + ') — Biblo no Biblibooks',
+       'Conheça a Yumi, a kitsune mascote oficial do Biblibooks')}</div>
    </div></section>`:''}
  ${active?`<section class="card biblo-active">
    <div class="biblo-active-media">${active.photo_url?`<button type="button" class="biblo-photo-btn" data-biblo3d="${active.id}" aria-label="Ver ${esc(displayName(active))} em 3D">${photo(active,'biblo-active-photo')}<span class="biblo-3d-hint">Toque para ver em 3D</span></button>`:photo(active,'biblo-active-photo')}</div>
@@ -3252,7 +3304,12 @@ async function viewCompanion(){if(!me)return viewAuth();
     <p class="small muted">${active.xp}/${active.level*100} XP — leia, registre no diário e cuide do seu companheiro.</p>
     <div class="actions"><button class="btn" id="feedBtn">${icon('cookie','icon icon-sm')} Alimentar (+10 XP)</button>
     <button class="btn secondary" id="claimBtn">${icon('gift','icon icon-sm')} Conquistar novo Biblo</button>
-    <button class="btn secondary" data-rename="${active.id}">${icon('pen','icon icon-sm')} ${active.nickname?'Renomear':'Dar um nome'}</button></div>
+    <button class="btn secondary" data-rename="${active.id}">${icon('pen','icon icon-sm')} ${active.nickname?'Renomear':'Dar um nome'}</button>
+    ${active.catalog_key && active.catalog_key.startsWith('biblo-')
+      ? shareBtnHtml(bibloShareUrl(active),
+          displayName(active) + ' (' + active.rarity + ') — Biblo no Biblibooks',
+          'Conheça ' + displayName(active) + ', Biblo ' + active.rarity + ' do Biblibooks',
+          'btn secondary') : ''}</div>
     <p class="muted small">O sorteio é por raridade e suas chances de épico/lendário crescem com livros lidos e XP.</p></div></section>`:''}
  <section class="card biblo-progress"><div class="biblo-progress-head"><h2>${icon('trophy','icon icon-sm')} Minha coleção</h2>
    <strong>${ownedCount}/${total} Biblos</strong></div>
@@ -3291,8 +3348,14 @@ async function viewCompanion(){if(!me)return viewAuth();
    <div class="small muted">${icon('pin','icon icon-sm')} ${esc(c.origin)}</div>${ownerLine(c)}
    ${owned?`<p class="small">Nível ${owned.level}${owned.is_active?' · '+icon('star','icon icon-sm')+' ativo':''}</p>
      <div class="actions">${owned.is_active?'':`<button class="btn small" data-activate="${c.id}">Tornar ativo</button>`}
-     <button class="btn small secondary" data-rename="${c.id}">${owned.nickname?'Renomear':'Dar um nome'}</button></div>`
-   :`<p class="small muted">Continue lendo para ter a chance de conquistar este Biblo.</p>`}
+     <button class="btn small secondary" data-rename="${c.id}">${owned.nickname?'Renomear':'Dar um nome'}</button>
+     ${shareBtnHtml(bibloShareUrl(c),
+       (c.name || c.species) + ' (' + c.rarity + ') — Biblo no Biblibooks',
+       'Conheça ' + (c.name || c.species) + ', Biblo ' + c.rarity + ' do Biblibooks')}</div>`
+   :`<p class="small muted">Continue lendo para ter a chance de conquistar este Biblo.</p>
+     <div class="actions">${shareBtnHtml(bibloShareUrl(c),
+       (c.name || c.species) + ' (' + c.rarity + ') — Biblo no Biblibooks',
+       'Conheça ' + (c.name || c.species) + ', Biblo ' + c.rarity + ' do Biblibooks')}</div>`}
  </article>`;}
  function draw(){
    const q=norm(document.getElementById('bibloSearch').value),cat=document.getElementById('bibloCategory').value,
@@ -3620,6 +3683,11 @@ async function viewCompanion(){if(!me)return viewAuth();
        <p class="biblo3d-hint">${isYumi?`Arraste para girar ${esc(name)} em 360° · toque nele para ouvir o som dele · pinçe para aproximar`:'Arraste para girar o mascote em 360°'}</p>
        <div class="biblo3d-actions">
          <button type="button" class="biblo3d-ghost" id="biblo3dBack">Voltar ao catálogo</button>
+         ${c.catalog_key && c.catalog_key.startsWith('biblo-')
+           ? shareBtnHtml(bibloShareUrl(c),
+               name + ' (' + c.rarity + ') — Biblo no Biblibooks',
+               'Conheça ' + name + ', Biblo ' + c.rarity + ' do Biblibooks',
+               'biblo3d-ghost share-ghost') : ''}
          ${owned&&!owned.is_active?`<button type="button" class="btn" id="biblo3dActivate">Tornar companheiro ativo</button>`:''}
          ${owned&&owned.is_active?`<span class="badge biblo-rarity-${rarityClass(c.rarity)}">Companheiro ativo</span>`:''}
          ${!owned?`<span class="biblo3d-locked">${icon('lock','icon icon-sm')} Ainda não conquistado</span>`:''}
@@ -4319,6 +4387,10 @@ async function viewCompanion(){if(!me)return viewAuth();
    render();
   }catch(err){toast(err.message);}};
  draw();
+ const wanted=params?.get('biblo');
+ if(wanted){const c=catalog.find(x=>x.catalog_key===wanted);
+   if(c&&c.photo_url)openBiblo3d(c);
+   else toast('Biblo não encontrado no catálogo.');}
 }
 async function viewMuseum(){if(!me)return viewAuth();const {exhibits,favorites}=await api('/museum');
  app.innerHTML=`<h1>${icon('museum','icon icon-sm')} Museu Literário</h1>${subnav()}
@@ -4577,7 +4649,7 @@ async function render() {
     else if (seg[0] === 'salas') await viewRooms();
     else if (seg[0] === 'match') await viewMatch();
     else if (seg[0] === 'premios') await viewPolls();
-    else if (seg[0] === 'amigo') await viewCompanion();
+    else if (seg[0] === 'amigo') await viewCompanion(params);
     else if (seg[0] === 'museu') await viewMuseum();
     else if (seg[0] === 'mapa') await viewMap();
     else if (seg[0] === 'passaporte') await viewPassport();

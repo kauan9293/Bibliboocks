@@ -1,5 +1,5 @@
 'use strict';
-/* Biblibooks — service worker (PWA) · assets v58
+/* Biblibooks — service worker (PWA) · assets v59
    Estratégia para NUNCA prender o usuário numa versão velha:
    - HTML, app.js e styles.css: NETWORK-FIRST (busca a versão nova;
      o cache só entra se a rede falhar). Publicou versão nova, ela
@@ -13,7 +13,7 @@
    - API: nunca cacheada aqui (dados da conta). Livros baixados para
      ler offline ficam no IndexedDB do aparelho, fora destes caches,
      então atualizar o site nunca apaga um download. */
-const VERSION = 'v58';
+const VERSION = 'v59';
 const SHELL_CACHE = 'bb-shell-' + VERSION;
 const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
 const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];
@@ -92,12 +92,26 @@ self.addEventListener('fetch', event => {
   // e mostra os livros baixados); sem shell, a página offline.
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
+      // Links compartilháveis (/livro/..., /biblo/...): a página de prévia
+      // nunca vira o shell guardado. Com rede, ela mesma leva à tela certa;
+      // sem rede, cai direto na rota do app (livro baixado abre offline).
+      const share = url.pathname.match(/^\/(livro|biblo)\/([^/]+)\/?$/);
       try {
         const fresh = await fetch(request);
-        const cache = await caches.open(SHELL_CACHE);
-        if (fresh && fresh.ok) cache.put('/', fresh.clone());
+        if (!share && fresh && fresh.ok
+            && (url.pathname === '/' || url.pathname === '/index.html')) {
+          const cache = await caches.open(SHELL_CACHE);
+          cache.put('/', fresh.clone());
+        }
         return fresh;
       } catch {
+        if (share) {
+          const target = share[1] === 'livro'
+            ? '/#/livro/' + (share[2].match(/^\d+/) || [''])[0]
+            : '/#/amigo?biblo=' + encodeURIComponent(
+                share[2].startsWith('biblo-') ? share[2] : 'biblo-' + share[2]);
+          return Response.redirect(new URL(target, self.location.origin).href, 302);
+        }
         return (await caches.match('/', { ignoreSearch: true }))
           || (await caches.match('/offline.html'))
           || Response.error();

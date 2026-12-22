@@ -2071,3 +2071,8 @@ html[data-theme="dark"] .offline-box .btn.secondary{color:var(--sky-300);backgro
 .auth-alt{margin:.8rem 0 0;text-align:center;font-size:.92rem}
 .auth-alt a{color:var(--blue-600);font-weight:600}
 html[data-theme="dark"] .auth-alt a{color:var(--sky-300)}
+
+/* Compartilhamento (v59): botão discreto, ícone monocromático */
+.share-actions{margin:.4rem 0 1rem}
+.biblo3d-ghost.share-ghost{display:inline-flex;align-items:center;gap:.45rem;cursor:pointer}
+.biblo3d-ghost.share-ghost .icon{width:17px;height:17px}

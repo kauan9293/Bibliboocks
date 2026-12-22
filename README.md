@@ -53,6 +53,32 @@ Para testar localmente sem enviar e-mail de verdade, rode com
 `EMAIL_CAPTURE_FILE=/tmp/emails.jsonl` (fora de produção): cada e-mail vira
 uma linha JSON nesse arquivo, com o link de recuperação.
 
+## Compartilhamento com prévia (Open Graph)
+
+Mandar o link do Biblibooks no WhatsApp/redes mostra prévia bonita
+(título, descrição e imagem 1200×630 com a logo oficial). Cada livro e
+cada Biblo tem link próprio, com prévia específica:
+
+- **Livro:** `/livro/<id>-<slug>` (ex.: `/livro/1-dom-casmurro`) — prévia
+  com título, autor, sinopse e a capa; clicar abre a página do livro.
+  Também aceita só o id (`/livro/1`) ou só o slug (`/livro/dom-casmurro`).
+- **Biblo:** `/biblo/<chave>` (ex.: `/biblo/biblo-yumi`) — prévia com
+  nome, raridade e imagem gerada da foto do mascote; clicar abre o
+  mascote em Meu Amigo Literário (se precisar entrar na conta, volta
+  para ele depois do login).
+- Link de livro/Biblo inexistente responde 404 com caminho de volta.
+- Botões **Compartilhar** (ícone monocromático) na página do livro, no
+  destaque/companheiro ativo, nos cartões do catálogo e na tela 3D do
+  Biblo: usam o compartilhamento do aparelho quando existe, senão
+  copiam o link com confirmação "Link copiado".
+
+As imagens de prévia ficam em `public/og/` (no repositório viajam em
+`.b64`, como GLB/ícones/sons; o servidor entrega o binário em `/og/...`
+com cache de 7 dias) e são geradas localmente, sem custo, a partir da
+logo e das fotos dos Biblos: `python3 scripts/gerar-og.py`. Observação:
+WhatsApp/redes guardam a prévia em cache — trocar a imagem depois pode
+demorar a aparecer em links já compartilhados.
+
 ## Backup do banco
 
 `npm run backup` exporta todas as tabelas para
