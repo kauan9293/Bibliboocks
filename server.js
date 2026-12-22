@@ -97,7 +97,7 @@ function openDatabase() {
     pgPool = new Pool({
       connectionString: DATABASE_URL,
       ssl: sslOff ? false : { rejectUnauthorized: false },
-      max: 5, connectionTimeoutMillis: 15000, idleTimeoutMillis: 30000,
+      max: 10, connectionTimeoutMillis: 15000, idleTimeoutMillis: 60000, keepAlive: true,
     });
     pgPool.on('error', err => console.error('Erro no pool do Postgres:', err.message));
     console.log('Banco de dados: Postgres (DATABASE_URL)');
@@ -260,29 +260,32 @@ CREATE TABLE IF NOT EXISTS user_avatars(
    Companheiros antigos (pré-catálogo) são preservados como clássicos dos
    usuários que já os tinham, mas não entram no catálogo nem no sorteio. */
 async function seedBiblos() {
-  for (const col of ['catalog_key TEXT DEFAULT \'\'','category TEXT DEFAULT \'\'','origin TEXT DEFAULT \'\'',
-                     'official_owner TEXT DEFAULT \'\'','is_official INTEGER DEFAULT 0','is_legacy INTEGER DEFAULT 0']) {
-    try { await dbRun(`ALTER TABLE companions ADD COLUMN ${col}`); } catch {}
-  }
+  await Promise.all(['catalog_key TEXT DEFAULT \'\'','category TEXT DEFAULT \'\'','origin TEXT DEFAULT \'\'',
+                     'official_owner TEXT DEFAULT \'\'','is_official INTEGER DEFAULT 0','is_legacy INTEGER DEFAULT 0']
+    .map(col => dbRun(`ALTER TABLE companions ADD COLUMN ${col}`).catch(() => {})));
   await dbRun("UPDATE companions SET is_legacy=1, category='Companheiros clássicos', origin='Biblibooks', catalog_key='legacy-' || id WHERE catalog_key='' OR catalog_key IS NULL");
   await dbRun("CREATE UNIQUE INDEX IF NOT EXISTS companions_catalog_key_idx ON companions(catalog_key)");
+  /* v66: um único upsert com todos os Biblos (antes eram 29 consultas
+     sequenciais a cada boot — segundos a mais para o site acordar). */
+  const values = BIBLOS_CATALOG.map(() => '(?,?,?,?,?,?,?,?,?,?,0)').join(',');
+  const params = [];
   for (const [key,name,species,owner,origin,category,rarity,icon] of BIBLOS_CATALOG) {
     const description = key === 'biblo-yumi'
       ? 'Mascote oficial do Biblibooks, a kitsune guardiã das histórias.'
       : `${species} · ${origin}.`;
-    await dbRun(`INSERT INTO companions(catalog_key,name,species,emoji,rarity,description,category,origin,official_owner,is_official,is_legacy)
-      VALUES(?,?,?,?,?,?,?,?,?,?,0)
-      ON CONFLICT(catalog_key) DO UPDATE SET name=excluded.name,species=excluded.species,emoji=excluded.emoji,
-        rarity=excluded.rarity,description=excluded.description,category=excluded.category,origin=excluded.origin,
-        official_owner=excluded.official_owner,is_official=excluded.is_official,is_legacy=0`,
-      key,name,species,icon,rarity,description,category,origin,owner,key==='biblo-yumi'?1:0);
+    params.push(key,name,species,icon,rarity,description,category,origin,owner,key==='biblo-yumi'?1:0);
   }
+  await dbRun(`INSERT INTO companions(catalog_key,name,species,emoji,rarity,description,category,origin,official_owner,is_official,is_legacy)
+    VALUES ${values}
+    ON CONFLICT(catalog_key) DO UPDATE SET name=excluded.name,species=excluded.species,emoji=excluded.emoji,
+      rarity=excluded.rarity,description=excluded.description,category=excluded.category,origin=excluded.origin,
+      official_owner=excluded.official_owner,is_official=excluded.is_official,is_legacy=0`, ...params);
 }
 function companionView(c) {
   if (!c) return c;
   const photos = BIBLOS_PHOTOS[c.catalog_key] || [];
   return { ...c, photo_count: photos.length,
-    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=65` : '' };
+    photo_url: photos.length ? `/api/biblos/photo/${c.catalog_key}/0?v=66` : '' };
 }
 
 /* ---------- missões de leitura dos Biblos (v61) ----------
@@ -308,8 +311,12 @@ async function chaptersReadCount(userId) {
    contam, para quem já lia não começar do zero. Roda uma vez por
    usuário (mission_backfill); depois disso só capítulo concluído nos
    leitores soma — pular pelo sumário não vira progresso retroativo. */
+const missionBackfillDone = new Set();
 async function ensureMissionBackfill(userId) {
-  if (await dbGet('SELECT 1 FROM mission_backfill WHERE user_id=?', userId)) return;
+  if (missionBackfillDone.has(userId)) return;
+  if (await dbGet('SELECT 1 FROM mission_backfill WHERE user_id=?', userId)) {
+    missionBackfillDone.add(userId); return;
+  }
   const rows = [];
   const positions = await dbAll(`SELECT rp.book_id, rp.chapter_idx, rp.page_idx, bt.chapter_count
     FROM reading_positions rp JOIN book_texts bt ON bt.book_id=rp.book_id AND bt.chapter_count>0
@@ -343,15 +350,28 @@ async function ensureMissionBackfill(userId) {
       VALUES ${values}`, ...params);
   }
   await dbRun('INSERT OR IGNORE INTO mission_backfill(user_id) VALUES(?)', userId);
+  missionBackfillDone.add(userId);
 }
 /* Os 4 com 3D real ficam desbloqueados desde o início, sem mexer no
    companheiro ativo de quem já tem um. */
+/* v66: as garantias de missão/iniciais rodavam a cada abertura da tela
+   de Biblos (~13 consultas sequenciais). Agora rodam uma vez por usuário
+   por processo e em lote; o catálogo de Biblos fica em memória (ele só
+   muda no seed do boot). */
+const bibloEnsureDone = new Set();
+let bibloCatalogCache = null;
+async function bibloCatalog() {
+  if (!bibloCatalogCache)
+    bibloCatalogCache = await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id');
+  return bibloCatalogCache;
+}
 async function ensureStarterBiblos(userId) {
-  const starters = await dbAll(
-    `SELECT * FROM companions WHERE is_legacy=0 AND catalog_key IN (${BIBLO_3D_KEYS.map(() => '?').join(',')})`,
-    ...BIBLO_3D_KEYS);
-  for (const c of starters)
-    await dbRun('INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES(?,?)', userId, c.id);
+  const catalog = await bibloCatalog();
+  const starters = catalog.filter(c => BIBLO_3D_KEYS.includes(c.catalog_key));
+  if (starters.length)
+    await dbRun(`INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES ${
+      starters.map(() => '(?,?)').join(',')}`,
+      ...starters.flatMap(c => [userId, c.id]));
   const active = await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND is_active=1', userId);
   if (!active) {
     const mochi = starters.find(c => c.catalog_key === 'biblo-mochi') || starters[0];
@@ -359,20 +379,30 @@ async function ensureStarterBiblos(userId) {
       userId, mochi.id);
   }
 }
+async function ensureBibloSetup(userId) {
+  if (bibloEnsureDone.has(userId)) return;
+  await ensureMissionBackfill(userId);
+  await ensureStarterBiblos(userId);
+  bibloEnsureDone.add(userId);
+}
 /* Desbloqueia os Biblos de missão já alcançados pelos capítulos lidos.
    Devolve os recém-desbloqueados (para a celebração discreta na tela). */
 async function unlockMissions(userId) {
-  const read = await chaptersReadCount(userId);
-  const owned = new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', userId))
-    .map(x => x.companion_id));
-  const catalog = await dbAll('SELECT * FROM companions WHERE is_legacy=0 ORDER BY id');
-  const newly = [];
-  for (const c of catalog) {
+  const [read, ownedRows, catalog] = await Promise.all([
+    chaptersReadCount(userId),
+    dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', userId),
+    bibloCatalog(),
+  ]);
+  const owned = new Set(ownedRows.map(x => x.companion_id));
+  const newly = catalog.filter(c => {
     const mission = MISSION_BY_KEY.get(c.catalog_key);
-    if (!mission || owned.has(c.id) || read < mission.threshold) continue;
-    await dbRun('INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES(?,?)', userId, c.id);
-    newly.push(c);
-    await logActivity(userId, `desbloqueou o Biblo ${c.name || c.species} lendo capítulos`);
+    return mission && !owned.has(c.id) && read >= mission.threshold;
+  });
+  if (newly.length) {
+    await dbRun(`INSERT OR IGNORE INTO user_companions(user_id,companion_id) VALUES ${
+      newly.map(() => '(?,?)').join(',')}`, ...newly.flatMap(c => [userId, c.id]));
+    for (const c of newly)
+      await logActivity(userId, `desbloqueou o Biblo ${c.name || c.species} lendo capítulos`);
   }
   return { read, newly, catalog };
 }
@@ -385,8 +415,8 @@ function missionView(c, read, owned) {
     mission_threshold: mission ? mission.threshold : null,
     chapters_remaining: owned || !mission ? 0 : Math.max(0, mission.threshold - read) };
 }
-async function missionsSummary(userId, catalog, ownedIds) {
-  const read = await chaptersReadCount(userId);
+async function missionsSummary(userId, catalog, ownedIds, readKnown) {
+  const read = readKnown ?? await chaptersReadCount(userId);
   const byKey = new Map(catalog.map(c => [c.catalog_key, c]));
   let next = null, unlockedMissions = 0;
   for (const key of MISSION_KEYS) {
@@ -632,7 +662,13 @@ async function seed() {
   }
   // Corrige capas do catálogo inicial em bancos já semeados (URLs antigas da
   // Open Library retornavam 404 para a maioria dos ISBNs brasileiros).
-  for (const [isbn, url] of Object.entries(SEED_COVERS)) await dbRun('UPDATE books SET cover_url=? WHERE isbn=? AND cover_url<>?', url, isbn, url);
+  { const entries = Object.entries(SEED_COVERS);
+    const cases = entries.map(() => 'WHEN ? THEN ?').join(' ');
+    const isbns = entries.map(() => '?').join(',');
+    await dbRun(`UPDATE books SET cover_url=CASE isbn ${cases} ELSE cover_url END
+      WHERE isbn IN (${isbns}) AND cover_url<>CASE isbn ${cases} ELSE cover_url END`,
+      ...entries.flatMap(([i,u]) => [i,u]), ...entries.map(([i]) => i),
+      ...entries.flatMap(([i,u]) => [i,u])); }
   if (!(await dbGet('SELECT COUNT(*) c FROM releases')).c) {
     await dbRun('INSERT INTO releases(title,author,kind,description,link) VALUES(?,?,?,?,?)','Domínio público brasileiro','Vários autores','e-book gratuito','Clássicos brasileiros em domínio público para ler de graça.','https://www.dominiopublico.gov.br');
     await dbRun('INSERT INTO releases(title,author,kind,description,link) VALUES(?,?,?,?,?)','Project Gutenberg','Vários autores','e-book gratuito','Mais de 70 mil e-books gratuitos de obras em domínio público.','https://www.gutenberg.org');
@@ -1146,15 +1182,44 @@ async function migrateModeration() {
     PRIMARY KEY(message_id,user_id))`);
 }
 
+/* Índices das consultas quentes (v66): sem eles, cada tela varria as
+   tabelas inteiras no Postgres. IF NOT EXISTS = seguro a cada boot. */
+const INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_diary_book ON diary(book_id);
+CREATE INDEX IF NOT EXISTS idx_diary_user ON diary(user_id);
+CREATE INDEX IF NOT EXISTS idx_library_book ON library(book_id);
+CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
+CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id);
+CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conv_id, id);
+CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conv_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
+CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower_id);
+CREATE INDEX IF NOT EXISTS idx_follows_followed ON follows(followed_id);
+CREATE INDEX IF NOT EXISTS idx_blocks_blocker ON blocks(blocker_id);
+CREATE INDEX IF NOT EXISTS idx_shelf_books_shelf ON shelf_books(shelf_id);
+CREATE INDEX IF NOT EXISTS idx_shelves_user ON shelves(user_id);
+CREATE INDEX IF NOT EXISTS idx_club_members_user ON club_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_club_members_club ON club_members(club_id);
+CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_chapter_reads_user ON chapter_reads(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_companions_user ON user_companions(user_id);
+CREATE INDEX IF NOT EXISTS idx_reading_positions_user ON reading_positions(user_id);
+CREATE INDEX IF NOT EXISTS idx_books_mod ON books(mod_status);
+`;
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
   await dbExec(SCHEMA_2);
   await migrateChatAndPush();
   await migrateModeration();
+  await dbExec(INDEXES_SQL);
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
-for(const [e,n] of [['\u{1F989}','owl'],['\u{1F98A}','fox'],['\u{1F431}','cat'],['\u{1F419}','octopus'],['\u{1F525}','flame'],['\u{1F409}','dragon'],['\u{1F436}','dog'],['\u{1F98B}','butterfly']])
-  (await dbRun('UPDATE companions SET emoji=? WHERE emoji=?', n,e));
+await dbRun(`UPDATE companions SET emoji=CASE emoji
+  WHEN '\u{1F989}' THEN 'owl' WHEN '\u{1F98A}' THEN 'fox' WHEN '\u{1F431}' THEN 'cat'
+  WHEN '\u{1F419}' THEN 'octopus' WHEN '\u{1F525}' THEN 'flame' WHEN '\u{1F409}' THEN 'dragon'
+  WHEN '\u{1F436}' THEN 'dog' WHEN '\u{1F98B}' THEN 'butterfly' ELSE emoji END
+  WHERE emoji IN ('\u{1F989}','\u{1F98A}','\u{1F431}','\u{1F419}','\u{1F525}','\u{1F409}','\u{1F436}','\u{1F98B}')`);
 await seedBiblos();
 if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Realismo mágico','gênero','Gênero em que elementos fantásticos aparecem na realidade cotidiana com naturalidade. Expoente: Gabriel García Márquez, Cem Anos de Solidão.');
@@ -1255,11 +1320,25 @@ function parseCookies(req) {
   }
   return out;
 }
+/* Cache curto da sessão (v66): o banco fica longe do servidor e cada
+   consulta custa uma viagem longa; sem isto, TODA chamada de API pagava
+   essa viagem só para saber quem é o usuário. 10s de validade e qualquer
+   escrita do próprio usuário (ou do admin) invalida na hora. */
+const sessionCache = new Map();
+function invalidateSessionCache(userId) {
+  for (const [token, entry] of sessionCache)
+    if (!userId || entry.user?.id === userId) sessionCache.delete(token);
+}
 async function currentUser(req) {
   const token = parseCookies(req).bb_session;
   if (!token) return null;
-  return (await dbGet(`SELECT u.*, ${AVATAR_COLS} FROM sessions s JOIN users u ON u.id=s.user_id
+  const hit = sessionCache.get(token);
+  if (hit && Date.now() - hit.at < 10000) return hit.user ? { ...hit.user } : null;
+  const user = (await dbGet(`SELECT u.*, ${AVATAR_COLS} FROM sessions s JOIN users u ON u.id=s.user_id
     ${AVATAR_JOIN} WHERE s.token=?`, token)) || null;
+  if (sessionCache.size > 2000) sessionCache.clear();
+  sessionCache.set(token, { at: Date.now(), user });
+  return user ? { ...user } : null;
 }
 function publicUser(u) {
   if (!u) return null;
@@ -1345,15 +1424,28 @@ async function submitForApproval(user, kind, id, preview) {
   await notifyAdmins(user, cfg.label, preview, `#/admin?mod=${kind}:${id}`);
   return true;
 }
+/* v66: só a CONTAGEM de pendências numa consulta só. Antes, contar
+   buscava os itens dos 19 tipos um a um (19 viagens ao banco) — e isso
+   rodava no polling de notificações do admin a cada 12s, travando o
+   site inteiro para ele. */
+async function pendingModerationCount() {
+  const parts = Object.values(MOD_KINDS)
+    .map(cfg => `(SELECT COUNT(*) FROM ${cfg.table} WHERE ${cfg.status}='${cfg.pending}')`);
+  const row = await dbGet(`SELECT (${parts.join(' + ')}) c`);
+  return row.c;
+}
 async function pendingModerationItems(onlyAuthorId = null) {
   const items = [];
-  for (const [kind, cfg] of Object.entries(MOD_KINDS)) {
+  const perKind = await Promise.all(Object.entries(MOD_KINDS).map(async ([kind, cfg]) => {
     const rows = await dbAll(`SELECT t.*, u.name AS author_name, u.username AS author_username,
         ${AVATAR_COLS.replaceAll('ua.', 'ua.')}
       FROM ${cfg.table} t LEFT JOIN users u ON u.id=t.${cfg.author} ${AVATAR_JOIN}
       WHERE t.${cfg.status}=? ${onlyAuthorId ? `AND t.${cfg.author}=?` : ''}
       ORDER BY t.id DESC LIMIT 100`,
       ...(onlyAuthorId ? [cfg.pending, onlyAuthorId] : [cfg.pending]));
+    return [kind, cfg, rows];
+  }));
+  for (const [kind, cfg, rows] of perKind) {
     for (const r of rows) {
       const { title, preview } = modTitlePreview(kind, r);
       items.push({ kind, label: cfg.label, id: r.id, title, preview,
@@ -1520,32 +1612,65 @@ function readBody(req) {
   });
 }
 const STATUSES = ['quero-ler','lendo','lidos','quero-reler','em-pausa','abandonados'];
+/* v66 — fim do N+1: antes cada livro/post fazia 2-4 consultas próprias
+   (36 livros = 72 viagens ao banco, segundos de espera). Agora a lista
+   inteira resolve em 2 consultas agrupadas, seja qual for o tamanho. */
+async function mapBooks(rows, userId) {
+  if (!rows.length) return [];
+  const ids = rows.map(b => b.id);
+  const ph = ids.map(() => '?').join(',');
+  const [aggs, mine] = await Promise.all([
+    dbAll(`SELECT book_id, AVG(rating) avg, COUNT(*) c FROM diary
+      WHERE book_id IN (${ph}) AND rating>0 AND review_status='aprovado' GROUP BY book_id`, ...ids),
+    userId ? dbAll(`SELECT book_id,status,favorite FROM library WHERE user_id=? AND book_id IN (${ph})`,
+      userId, ...ids) : Promise.resolve([]),
+  ]);
+  const aggBy = new Map(aggs.map(a => [a.book_id, a]));
+  const mineBy = new Map(mine.map(m => [m.book_id, m]));
+  return rows.map(b => {
+    const agg = aggBy.get(b.id); const my = mineBy.get(b.id); const pd = pdConfig(b);
+    return { ...b, avg_rating: agg?.avg ? Math.round(agg.avg * 10) / 10 : 0,
+      ratings_count: agg?.c || 0, my_status: my?.status || b.my_status || null,
+      my_favorite: my?.favorite || 0, public_domain: !!pd,
+      text_lang: pd ? pd.lang : '', text_lang_label: pd ? pd.lang_label : '' };
+  });
+}
 async function bookWithStats(b, userId) {
   if (!b) return null;
-  const agg = (await dbGet("SELECT AVG(rating) avg, COUNT(*) c FROM diary WHERE book_id=? AND rating>0 AND review_status='aprovado'", b.id));
-  const mine = userId ? (await dbGet('SELECT status,favorite FROM library WHERE user_id=? AND book_id=?', userId, b.id)) : null;
-  const pd = pdConfig(b);
-  return { ...b, avg_rating: agg.avg ? Math.round(agg.avg * 10) / 10 : 0, ratings_count: agg.c,
-           my_status: mine?.status || null, my_favorite: mine?.favorite || 0,
-           public_domain: !!pd, text_lang: pd ? pd.lang : '', text_lang_label: pd ? pd.lang_label : '' };
+  return (await mapBooks([b], userId))[0];
 }
-async function postView(p, userId) {
-  const likes = (await dbGet('SELECT COUNT(*) c FROM likes WHERE post_id=?', p.id)).c;
-  const comments = (await dbGet("SELECT COUNT(*) c FROM comments WHERE post_id=? AND mod_status='aprovado'", p.id)).c;
-  const liked = userId ? !!(await dbGet('SELECT 1 FROM likes WHERE user_id=? AND post_id=?', userId, p.id)) : false;
-  const book = p.book_id ? (await dbGet('SELECT id,title,author,cover_url FROM books WHERE id=?', p.book_id)) : null;
-  return { ...p, likes, comments_count: comments, liked, book };
+async function mapPosts(rows, userId) {
+  if (!rows.length) return [];
+  const ids = rows.map(p => p.id);
+  const ph = ids.map(() => '?').join(',');
+  const bookIds = [...new Set(rows.map(p => p.book_id).filter(Boolean))];
+  const [likes, comments, liked, books] = await Promise.all([
+    dbAll(`SELECT post_id, COUNT(*) c FROM likes WHERE post_id IN (${ph}) GROUP BY post_id`, ...ids),
+    dbAll(`SELECT post_id, COUNT(*) c FROM comments WHERE post_id IN (${ph})
+      AND mod_status='aprovado' GROUP BY post_id`, ...ids),
+    userId ? dbAll(`SELECT post_id FROM likes WHERE user_id=? AND post_id IN (${ph})`, userId, ...ids)
+      : Promise.resolve([]),
+    bookIds.length ? dbAll(`SELECT id,title,author,cover_url FROM books
+      WHERE id IN (${bookIds.map(() => '?').join(',')})`, ...bookIds) : Promise.resolve([]),
+  ]);
+  const likeBy = new Map(likes.map(r => [r.post_id, r.c]));
+  const commentBy = new Map(comments.map(r => [r.post_id, r.c]));
+  const likedSet = new Set(liked.map(r => r.post_id));
+  const bookBy = new Map(books.map(b => [b.id, b]));
+  return rows.map(p => ({ ...p, likes: likeBy.get(p.id) || 0,
+    comments_count: commentBy.get(p.id) || 0, liked: likedSet.has(p.id),
+    book: p.book_id ? (bookBy.get(p.book_id) || null) : null }));
 }
-const mapBooks = (rows, userId) => Promise.all(rows.map(b => bookWithStats(b, userId)));
-const mapPosts = (rows, userId) => Promise.all(rows.map(p => postView(p, userId)));
 async function achievements(userId) {
-  const q = async sql => (await dbGet(sql, userId)).c;
-  const read = await q("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'");
-  const reading = await q("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lendo'");
-  const reviews = await q("SELECT COUNT(*) c FROM diary WHERE user_id=? AND review<>''");
-  const posts = await q('SELECT COUNT(*) c FROM posts WHERE user_id=?');
-  const clubs = await q('SELECT COUNT(*) c FROM club_members WHERE user_id=?');
-  const shelves = await q('SELECT COUNT(*) c FROM shelves WHERE user_id=?');
+  const r = await dbGet(`SELECT
+    (SELECT COUNT(*) FROM library WHERE user_id=? AND status='lidos') read,
+    (SELECT COUNT(*) FROM library WHERE user_id=? AND status='lendo') reading,
+    (SELECT COUNT(*) FROM diary WHERE user_id=? AND review<>'') reviews,
+    (SELECT COUNT(*) FROM posts WHERE user_id=?) posts,
+    (SELECT COUNT(*) FROM club_members WHERE user_id=?) clubs,
+    (SELECT COUNT(*) FROM shelves WHERE user_id=?) shelves`,
+    userId, userId, userId, userId, userId, userId);
+  const { read, reading, reviews, posts, clubs, shelves } = r;
   const defs = [
     ['Primeira página', 'Adicionou o primeiro livro à biblioteca', read + reading >= 1],
     ['Leitor em órbita', 'Terminou 5 livros', read >= 5],
@@ -1561,6 +1686,7 @@ async function achievements(userId) {
 /* ---------- API ---------- */
 async function api(req, res, url) {
   const user = await currentUser(req);
+  if (req.method !== 'GET' && user) invalidateSessionCache(user.is_admin ? null : user.id);
   const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
   const route = parts.slice(1).join('/');
   const method = req.method;
@@ -1715,8 +1841,7 @@ async function api(req, res, url) {
     if (rateLimited('avatar-biblo:' + user.id, 60, 60 * 60 * 1000))
       return send(res, 429, { error: 'Muitas trocas de foto em pouco tempo. Aguarde um pouco e tente de novo.' });
     /* mesma regra das missões (v61): reaproveita o desbloqueio existente */
-    await ensureMissionBackfill(user.id);
-    await ensureStarterBiblos(user.id);
+    await ensureBibloSetup(user.id);
     await unlockMissions(user.id);
     const key = esc(body.catalog_key).trim();
     const companion = key
@@ -2066,9 +2191,16 @@ async function api(req, res, url) {
     if (needAuth()) return;
     const rows = (await dbAll(`SELECT b.*, l.status, l.favorite FROM library l JOIN books b ON b.id=l.book_id
       WHERE l.user_id=? ORDER BY l.updated_at DESC`, user.id));
-    const shelves = await Promise.all((await dbAll('SELECT * FROM shelves WHERE user_id=? ORDER BY id', user.id)).map(async s => ({
-      ...s, books: await mapBooks((await dbAll(`SELECT b.* FROM shelf_books sb JOIN books b ON b.id=sb.book_id WHERE sb.shelf_id=?`, s.id)), user.id) })));
-    const library = (await mapBooks(rows, user.id)).map((b, i) => ({ ...b, status: rows[i].status, favorite: rows[i].favorite }));
+    const shelfRows = await dbAll('SELECT * FROM shelves WHERE user_id=? ORDER BY id', user.id);
+    const shelfBooks = shelfRows.length ? await dbAll(`SELECT sb.shelf_id, b.* FROM shelf_books sb
+      JOIN books b ON b.id=sb.book_id
+      WHERE sb.shelf_id IN (${shelfRows.map(() => '?').join(',')})`,
+      ...shelfRows.map(s => s.id)) : [];
+    const [mappedShelfBooks, mappedLibrary] = await Promise.all([
+      mapBooks(shelfBooks, user.id), mapBooks(rows, user.id)]);
+    const shelves = shelfRows.map(s => ({ ...s,
+      books: mappedShelfBooks.filter((b, i) => shelfBooks[i].shelf_id === s.id) }));
+    const library = mappedLibrary.map((b, i) => ({ ...b, status: rows[i].status, favorite: rows[i].favorite }));
     return send(res, 200, { library, shelves });
   }
   if (route === 'library' && method === 'POST') {
@@ -2222,8 +2354,11 @@ async function api(req, res, url) {
   if (route === 'users' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '')}%`;
     const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
-    return send(res, 200, { users: await Promise.all(rows.map(async u => ({ ...u,
-      following: user ? !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)) : false }))) });
+    const followedSet = new Set(user && rows.length
+      ? (await dbAll(`SELECT followed_id FROM follows WHERE follower_id=?
+          AND followed_id IN (${rows.map(() => '?').join(',')})`,
+          user.id, ...rows.map(u => u.id))).map(r => r.followed_id) : []);
+    return send(res, 200, { users: rows.map(u => ({ ...u, following: followedSet.has(u.id) })) });
   }
   const followMatch = route.match(/^users\/(\d+)\/follow$/);
   if (followMatch && method === 'POST') {
@@ -2241,37 +2376,57 @@ async function api(req, res, url) {
     const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(u).private_profile;
-    const following = user ? !!(await dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)) : false;
-    const blocked = user && user.id !== u.id ? await blockedPair(user.id, u.id) : false;
-    const iBlocked = user ? !!(await dbGet('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id, u.id)) : false;
+    const [followingRow, blocked, iBlockedRow] = await Promise.all([
+      user ? dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, u.id)
+        : Promise.resolve(null),
+      user && user.id !== u.id ? blockedPair(user.id, u.id) : Promise.resolve(false),
+      user ? dbGet('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id, u.id)
+        : Promise.resolve(null),
+    ]);
+    const following = !!followingRow, iBlocked = !!iBlockedRow;
     const canSee = !blocked && (!isPrivate || (user && (user.id === u.id || user.is_admin || following)));
     delete u.prefs; u.private_profile = isPrivate; u.following = following;
     u.blocked = blocked; u.i_blocked = iBlocked;
-    const stats = {
-      read: (await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lidos'", u.id)).c,
-      reading: (await dbGet("SELECT COUNT(*) c FROM library WHERE user_id=? AND status='lendo'", u.id)).c,
-      followers: (await dbGet('SELECT COUNT(*) c FROM follows WHERE followed_id=?', u.id)).c,
-      following: (await dbGet('SELECT COUNT(*) c FROM follows WHERE follower_id=?', u.id)).c,
-      posts: (await dbGet('SELECT COUNT(*) c FROM posts WHERE user_id=?', u.id)).c,
-      reviews: (await dbGet("SELECT COUNT(*) c FROM diary WHERE user_id=? AND review<>'' AND review_status='aprovado'", u.id)).c,
-      clubs: (await dbGet('SELECT COUNT(*) c FROM club_members WHERE user_id=?', u.id)).c,
-    };
-    const posts = canSee ? await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
-      WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id)), user?.id) : [];
-    const companion = canSee ? await dbGet(`SELECT c.name,c.species,c.catalog_key,c.rarity,uc.nickname,uc.level
-      FROM user_companions uc JOIN companions c ON c.id=uc.companion_id
-      WHERE uc.user_id=? AND uc.is_active=1`, u.id) : null;
-    const shelves = canSee ? await Promise.all((await dbAll(
-      `SELECT * FROM shelves WHERE user_id=? AND is_public=1
-       AND (mod_status='aprovado' OR user_id=? OR ?=1) ORDER BY id`, u.id, user?.id || 0, user?.is_admin ? 1 : 0))
-      .map(async sh => ({ ...sh, books: await mapBooks((await dbAll(
-        `SELECT b.* FROM shelf_books sb JOIN books b ON b.id=sb.book_id
-         WHERE sb.shelf_id=? AND b.mod_status='aprovado'`, sh.id)), user?.id) }))) : [];
-    const reviews = canSee ? (await dbAll(`SELECT d.rating,d.review,d.created_at,b.id AS book_id,b.title,b.cover_url
-      FROM diary d JOIN books b ON b.id=d.book_id
-      WHERE d.user_id=? AND d.review<>'' AND d.review_status='aprovado' ORDER BY d.id DESC LIMIT 20`, u.id)) : [];
+    /* v66: estatísticas numa consulta só e seções em paralelo
+       (antes eram ~20 consultas sequenciais — perfil levava 7s) */
+    const [stats, posts, companion, shelfRows, reviews, ach] = await Promise.all([
+      dbGet(`SELECT
+        (SELECT COUNT(*) FROM library WHERE user_id=? AND status='lidos') read,
+        (SELECT COUNT(*) FROM library WHERE user_id=? AND status='lendo') reading,
+        (SELECT COUNT(*) FROM follows WHERE followed_id=?) followers,
+        (SELECT COUNT(*) FROM follows WHERE follower_id=?) following,
+        (SELECT COUNT(*) FROM posts WHERE user_id=?) posts,
+        (SELECT COUNT(*) FROM diary WHERE user_id=? AND review<>'' AND review_status='aprovado') reviews,
+        (SELECT COUNT(*) FROM club_members WHERE user_id=?) clubs`,
+        u.id, u.id, u.id, u.id, u.id, u.id, u.id),
+      canSee ? dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+        WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id).then(rows => mapPosts(rows, user?.id))
+        : Promise.resolve([]),
+      canSee ? dbGet(`SELECT c.name,c.species,c.catalog_key,c.rarity,uc.nickname,uc.level
+        FROM user_companions uc JOIN companions c ON c.id=uc.companion_id
+        WHERE uc.user_id=? AND uc.is_active=1`, u.id) : Promise.resolve(null),
+      canSee ? dbAll(`SELECT * FROM shelves WHERE user_id=? AND is_public=1
+        AND (mod_status='aprovado' OR user_id=? OR ?=1) ORDER BY id`,
+        u.id, user?.id || 0, user?.is_admin ? 1 : 0) : Promise.resolve([]),
+      canSee ? dbAll(`SELECT d.rating,d.review,d.created_at,b.id AS book_id,b.title,b.cover_url
+        FROM diary d JOIN books b ON b.id=d.book_id
+        WHERE d.user_id=? AND d.review<>'' AND d.review_status='aprovado' ORDER BY d.id DESC LIMIT 20`, u.id)
+        : Promise.resolve([]),
+      achievements(u.id),
+    ]);
+    let shelves = [];
+    if (shelfRows.length) {
+      const shelfIds = shelfRows.map(sh => sh.id);
+      const shelfBooks = await dbAll(`SELECT sb.shelf_id, b.* FROM shelf_books sb
+        JOIN books b ON b.id=sb.book_id
+        WHERE sb.shelf_id IN (${shelfIds.map(() => '?').join(',')}) AND b.mod_status='aprovado'`,
+        ...shelfIds);
+      const mapped = await mapBooks(shelfBooks, user?.id);
+      shelves = shelfRows.map(sh => ({ ...sh,
+        books: mapped.filter((b, i) => shelfBooks[i].shelf_id === sh.id) }));
+    }
     return send(res, 200, { profile: u, stats, posts, companion, shelves, reviews,
-      achievements: await achievements(u.id) });
+      achievements: ach });
   }
 
   /* clubes de leitura */
@@ -2282,8 +2437,11 @@ async function api(req, res, url) {
       JOIN users u ON u.id=c.owner_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=c.current_book_id
       WHERE c.mod_status='aprovado' OR c.owner_id=? OR ?=1
       ORDER BY c.is_official DESC, c.id DESC`, user?.id || 0, user?.is_admin ? 1 : 0));
-    return send(res, 200, { clubs: await Promise.all(rows.map(async c => ({ ...c,
-      joined: user ? !!(await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', c.id, user.id)) : false }))) });
+    const joinedSet = new Set(user && rows.length
+      ? (await dbAll(`SELECT club_id FROM club_members WHERE user_id=?
+          AND club_id IN (${rows.map(() => '?').join(',')})`,
+          user.id, ...rows.map(c => c.id))).map(r => r.club_id) : []);
+    return send(res, 200, { clubs: rows.map(c => ({ ...c, joined: joinedSet.has(c.id) })) });
   }
   if (route === 'clubs' && method === 'POST') {
     if (needAuth()) return;
@@ -2366,12 +2524,14 @@ async function api(req, res, url) {
       : (await dbAll(`SELECT n.*, u.name actor_name, u.username actor_username, ${AVATAR_COLS}
           FROM notifications n LEFT JOIN users u ON u.id=n.actor_id ${AVATAR_JOIN}
           WHERE n.user_id=? ORDER BY n.id DESC LIMIT 50`, user.id));
-    const unread = (await dbGet(
-      'SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c;
-    const chatUnread = (await dbGet(`SELECT COUNT(*) c FROM messages ms
-      JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
-      WHERE ms.user_id<>? AND ms.id>COALESCE(m.last_read_id,0)`, user.id, user.id)).c;
-    const modPending = user.is_admin ? (await pendingModerationItems()).length : 0;
+    const [unreadRow, chatRow, modPending] = await Promise.all([
+      dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id),
+      dbGet(`SELECT COUNT(*) c FROM messages ms
+        JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
+        WHERE ms.user_id<>? AND ms.id>COALESCE(m.last_read_id,0)`, user.id, user.id),
+      user.is_admin ? pendingModerationCount() : Promise.resolve(0),
+    ]);
+    const unread = unreadRow.c, chatUnread = chatRow.c;
     return send(res, 200, { notifications: rows, unread, chat_unread: chatUnread, mod_pending: modPending });
   }
   if (route === 'notifications/read' && method === 'POST') {
@@ -2500,7 +2660,7 @@ async function api(req, res, url) {
     const decision = body.decision === 'aprovado' ? 'aprovado' : 'recusado';
     const r = await decideModeration(esc(body.kind), +body.id, decision, user);
     if (r.error) return send(res, 400, { error: r.error });
-    return send(res, 200, { ok: true, already: !!r.already, pending: (await pendingModerationItems()).length });
+    return send(res, 200, { ok: true, already: !!r.already, pending: (await pendingModerationCount()) });
   }
   if (route === 'me/pending' && method === 'GET') {
     if (needAuth()) return;
@@ -2515,7 +2675,7 @@ async function api(req, res, url) {
     return send(res, 200, {
       counts: { users: await c('users'), books: await c('books'), posts: await c('posts'), clubs: await c('clubs'), reports_open:
         (await dbGet("SELECT COUNT(*) c FROM reports WHERE status='aberta'")).c,
-        moderation_pending: (await pendingModerationItems()).length },
+        moderation_pending: (await pendingModerationCount()) },
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
       users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
@@ -2532,26 +2692,34 @@ async function api(req, res, url) {
 
   /* início: destaque, continuar lendo, recomendações, atividades */
   if (route === 'home' && method === 'GET') {
-    const featured = (await dbGet(`SELECT * FROM books WHERE mod_status='aprovado'${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`));
-    const trending = await mapBooks((await dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
-      WHERE b.mod_status='aprovado'${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`)), user?.id);
-    /* Continuar lendo: livros marcados como "lendo" OU com posição de
-       leitura salva no texto em domínio público, o mais recente primeiro,
-       já com capítulo/página/% para a tela inicial retomar em um toque. */
-    const continuing = user ? await mapBooks((await dbAll(`SELECT b.*, l.status,
-        rp.chapter_idx AS pos_chapter, rp.page_idx AS pos_page, rp.updated_at AS pos_updated_at,
-        (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id) AS text_total_pages,
-        (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx<rp.chapter_idx) AS text_pages_before,
-        (SELECT title FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx=rp.chapter_idx) AS pos_chapter_title
-      FROM books b
-      LEFT JOIN library l ON l.book_id=b.id AND l.user_id=?
-      LEFT JOIN reading_positions rp ON rp.book_id=b.id AND rp.user_id=?
-      WHERE l.status='lendo' OR rp.book_id IS NOT NULL
-      ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)), user.id) : [];
-    const activity = await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
-      ORDER BY p.id DESC LIMIT 10`)), user?.id);
-    const unread = user ? (await dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c : 0;
-    return send(res, 200, { featured: await bookWithStats(featured, user?.id), trending, continuing, activity, unread });
+    /* v66: tudo em paralelo (antes era uma consulta atrás da outra) */
+    const [featuredRow, trendingRows, continuingRows, activityRows, unreadRow] = await Promise.all([
+      dbGet(`SELECT * FROM books WHERE mod_status='aprovado'${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`),
+      dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
+        WHERE b.mod_status='aprovado'${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`),
+      user ? dbAll(`SELECT b.*, l.status,
+          rp.chapter_idx AS pos_chapter, rp.page_idx AS pos_page, rp.updated_at AS pos_updated_at,
+          (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id) AS text_total_pages,
+          (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx<rp.chapter_idx) AS text_pages_before,
+          (SELECT title FROM book_chapters bc WHERE bc.book_id=b.id AND bc.idx=rp.chapter_idx) AS pos_chapter_title
+        FROM books b
+        LEFT JOIN library l ON l.book_id=b.id AND l.user_id=?
+        LEFT JOIN reading_positions rp ON rp.book_id=b.id AND rp.user_id=?
+        WHERE l.status='lendo' OR rp.book_id IS NOT NULL
+        ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)
+        : Promise.resolve([]),
+      dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+        ORDER BY p.id DESC LIMIT 10`),
+      user ? dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)
+        : Promise.resolve({ c: 0 }),
+    ]);
+    const [featured, trending, continuing, activity] = await Promise.all([
+      bookWithStats(featuredRow, user?.id),
+      mapBooks(trendingRows, user?.id),
+      mapBooks(continuingRows, user?.id),
+      mapPosts(activityRows, user?.id),
+    ]);
+    return send(res, 200, { featured, trending, continuing, activity, unread: unreadRow.c });
   }
 
 
@@ -2582,7 +2750,8 @@ async function api(req, res, url) {
       FROM conversations c
       JOIN conv_members m ON m.conv_id=c.id WHERE m.user_id=?
       ORDER BY COALESCE((SELECT MAX(id) FROM messages WHERE conv_id=c.id),0) DESC, c.id DESC`, user.id, user.id));
-    return send(res,200,{conversations:await Promise.all(rows.map(async c=>({...c,members:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id=?`, c.id))})))});}
+    const memberRows=rows.length?await dbAll(`SELECT m.conv_id,u.id,u.name,u.username, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id IN (${rows.map(()=>'?').join(',')})`,...rows.map(c=>c.id)):[];
+    return send(res,200,{conversations:rows.map(c=>({...c,members:memberRows.filter(m=>m.conv_id===c.id)}))});}
   if(route==='conversations/unread'&&method==='GET'){if(needAuth())return;
     const row=(await dbGet(`SELECT COUNT(*) c FROM messages ms
       JOIN conv_members m ON m.conv_id=ms.conv_id AND m.user_id=?
@@ -2717,7 +2886,10 @@ async function api(req, res, url) {
     (SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id) members FROM rooms r JOIN users u ON u.id=r.owner_id ${AVATAR_JOIN}
     LEFT JOIN books b ON b.id=r.book_id
     WHERE r.mod_status='aprovado' OR r.owner_id=? OR ?=1 ORDER BY r.id DESC`, user?.id||0,user?.is_admin?1:0));
-    return send(res,200,{rooms:await Promise.all(rows.map(async r=>({...r,joined:user?!!(await dbGet('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?', r.id,user.id)):false})))});}
+    const joinedRooms=new Set(user&&rows.length
+      ?(await dbAll(`SELECT room_id FROM room_members WHERE user_id=? AND room_id IN (${rows.map(()=>'?').join(',')})`,
+          user.id,...rows.map(r=>r.id))).map(r=>r.room_id):[]);
+    return send(res,200,{rooms:rows.map(r=>({...r,joined:joinedRooms.has(r.id)}))});}
   if(route==='rooms'&&method==='POST'){if(needAuth())return;const name=esc(body.name).trim();if(!name)return send(res,400,{error:'Dê um nome à sala.'});
     const info=(await dbRun('INSERT INTO rooms(name,description,book_id,owner_id,goal,mod_status) VALUES(?,?,?,?,?,?)', name,esc(body.description),+body.book_id||null,user.id,esc(body.goal),modStatusFor(user,'room')));
     (await dbRun('INSERT INTO room_members VALUES(?,?)', Number(info.lastInsertRowid),user.id));
@@ -2797,8 +2969,7 @@ async function api(req, res, url) {
     /* missões de leitura (v61): progresso anterior aproveitado, os 4
        com 3D desbloqueados desde o início e os demais liberados pelos
        capítulos concluídos — sem tirar nada de quem já tinha Biblos */
-    await ensureMissionBackfill(user.id);
-    await ensureStarterBiblos(user.id);
+    await ensureBibloSetup(user.id);
     const {read,catalog}=await unlockMissions(user.id);
     const mine=(await dbAll(`SELECT c.*,uc.nickname,uc.level,uc.xp,uc.is_active,uc.acquired_at FROM user_companions uc JOIN companions c ON c.id=uc.companion_id WHERE uc.user_id=? ORDER BY c.is_legacy,c.id`, user.id));
     const ownedIds=new Set(mine.map(c=>c.id));
@@ -2806,12 +2977,11 @@ async function api(req, res, url) {
         nickname:c.nickname,level:c.level,xp:c.xp,is_active:c.is_active,acquired_at:c.acquired_at})),
       catalog:catalog.map(c=>missionView(c,read,ownedIds.has(c.id))),
       total:catalog.length,owned:mine.filter(c=>!c.is_legacy).length,
-      missions:await missionsSummary(user.id,catalog,ownedIds)});}
+      missions:await missionsSummary(user.id,catalog,ownedIds,read)});}
   if(route==='companions/claim'&&method==='POST'){if(needAuth())return;
     /* o sorteio antigo virou missão de leitura: esta rota só confere o
        progresso e desbloqueia o que os capítulos já alcançaram */
-    await ensureMissionBackfill(user.id);
-    await ensureStarterBiblos(user.id);
+    await ensureBibloSetup(user.id);
     const {read,newly,catalog}=await unlockMissions(user.id);
     const ownedIds=new Set((await dbAll('SELECT companion_id FROM user_companions WHERE user_id=?', user.id)).map(x=>x.companion_id));
     const missions=await missionsSummary(user.id,catalog,ownedIds);
@@ -2821,8 +2991,7 @@ async function api(req, res, url) {
     return send(res,201,{companion:missionView(newly[0],read,true),
       newly_unlocked:newly.map(c=>missionView(c,read,true)),missions});}
   if(await R(/^companions\/(\d+)\/activate$/,async m=>{if(needAuth())return;
-    await ensureMissionBackfill(user.id);
-    await ensureStarterBiblos(user.id);
+    await ensureBibloSetup(user.id);
     await unlockMissions(user.id);
     const owned=await dbGet('SELECT 1 FROM user_companions WHERE user_id=? AND companion_id=?', user.id,+m[1]);
     if(!owned){const c=await dbGet('SELECT * FROM companions WHERE id=?', +m[1]);
@@ -3047,7 +3216,7 @@ async function api(req, res, url) {
   if(route==='admin/full'&&method==='GET'){if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     const c=async t=>(await dbGet(`SELECT COUNT(*) c FROM ${t}`)).c;
     return send(res,200,{counts:{users:await c('users'),books:await c('books'),posts:await c('posts'),clubs:await c('clubs'),rooms:await c('rooms'),
-      conversations:await c('conversations'),messages:await c('messages'),polls:await c('polls'),moderation_pending:(await pendingModerationItems()).length,
+      conversations:await c('conversations'),messages:await c('messages'),polls:await c('polls'),moderation_pending:(await pendingModerationCount()),
       gallery_pending:(await dbGet("SELECT COUNT(*) c FROM gallery WHERE status='pendente'")).c,
       catalog_pending:(await dbGet("SELECT COUNT(*) c FROM catalog_requests WHERE status='pendente'")).c,
       support_open:(await dbGet("SELECT COUNT(*) c FROM support_tickets WHERE status='aberto'")).c,
@@ -3219,7 +3388,7 @@ async function shareBiblo(req, res, param) {
   // prévia 1200x630 gerada da foto (public/og/<chave>.jpg); sem ela, a foto
   const ogFile = glbFile(path.join('og', c.catalog_key + '.jpg'));
   const image = ogFile ? base + '/og/' + c.catalog_key + '.jpg'
-    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=65';
+    : base + '/api/biblos/photo/' + c.catalog_key + '/0?v=66';
   const description = trunc(
     `${name} é um Biblo ${c.rarity} (${c.species}${c.origin ? ' · ' + c.origin : ''}) `
     + `do Catálogo Oficial do Biblibooks. Leia, registre no diário e conquiste o seu em Meu Amigo Literário.`, 220);
@@ -3333,8 +3502,13 @@ const server = http.createServer(async (req, res) => {
       // aparecerem sem o usuário precisar limpar o cache do navegador.
       // O service worker e o manifest também nunca ficam em cache HTTP:
       // é isso que garante que uma versão nova seja detectada na hora.
+      /* v66: asset com ?v=<versão> nunca muda — cache eterno no
+         aparelho. HTML/sw/manifest seguem no-store para a versão nova
+         ser detectada; o resto revalida. */
       'Cache-Control': (ext === '.html' || url.pathname === '/sw.js'
-        || url.pathname === '/manifest.webmanifest') ? 'no-store' : 'no-cache',
+        || url.pathname === '/manifest.webmanifest') ? 'no-store'
+        : url.searchParams.has('v') ? 'public, max-age=31536000, immutable'
+        : 'no-cache',
       ...(url.pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}) });
     res.end(fs.readFileSync(full));
   } catch (err) {

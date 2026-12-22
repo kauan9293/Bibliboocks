@@ -312,7 +312,30 @@ document.addEventListener('click', e => {
   shareLink({ title: btn.dataset.shareTitle, text: btn.dataset.shareText,
               url: btn.dataset.shareUrl });
 });
+/* Cache curto no aparelho (v66): trocar de tela e voltar não espera o
+   servidor de novo. 45s, só leitura, fora chat/notificações/sessão/admin;
+   qualquer escrita limpa (menos ações pequenas que não mudam listas). */
+const apiCache = new Map(), apiInflight = new Map();
+const API_NO_CACHE = /^\/(notifications|conversations|me|admin|push)\b|after_id|\/messages|\/leitura\//;
+const API_KEEP_CACHE = /\/(like|follow|read|posicao|prefs|react)/;
 async function api(path, opts = {}) {
+  const method = opts.method || 'GET';
+  if (method === 'GET' && !API_NO_CACHE.test(path)) {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < 45000)
+      return JSON.parse(JSON.stringify(hit.data));
+    if (apiInflight.has(path)) return apiInflight.get(path);
+    const promise = apiFetch(path, opts).then(data => {
+      apiCache.set(path, { at: Date.now(), data });
+      return JSON.parse(JSON.stringify(data));
+    }).finally(() => apiInflight.delete(path));
+    apiInflight.set(path, promise);
+    return promise;
+  }
+  if (method !== 'GET' && !API_KEEP_CACHE.test(path)) apiCache.clear();
+  return apiFetch(path, opts);
+}
+async function apiFetch(path, opts = {}) {
   const method = opts.method || 'GET';
   // sem internet, livro baixado responde direto do aparelho
   if (method === 'GET' && !navigator.onLine) {
@@ -351,7 +374,7 @@ async function api(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v65';
+const APP_VERSION = 'v66';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -918,7 +941,7 @@ function avatarHtml(person, size, opts = {}) {
   let img = '', cls = 'avatar';
   if (p.avatar_kind === 'biblo' && p.avatar_biblo_key) {
     cls += ' avatar-biblo avatar-rarity-' + rarityClassOf(p.avatar_biblo_rarity);
-    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=65" alt="" loading="lazy" onerror="this.remove()">`;
+    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=66" alt="" loading="lazy" onerror="this.remove()">`;
   } else if (p.avatar_kind === 'upload' && id) {
     cls += ' avatar-photo';
     img = `<img src="/api/avatar/${id}?v=${p.avatar_version || 1}" alt="" loading="lazy" onerror="this.remove()">`;
@@ -946,7 +969,10 @@ const bibloAvatarPerson = c => ({ name: c.name || c.species, avatar_kind: 'biblo
   avatar_biblo_key: c.catalog_key, avatar_biblo_name: c.name || c.species,
   avatar_biblo_rarity: c.rarity });
 function coverImg(b, cls = 'cover') {
-  if (b.cover_url) return `<img class="${cls}" src="${esc(b.cover_url)}" alt="Capa de ${esc(b.title)}" loading="lazy"
+  /* capa média (-M) nas grades: a grande (-L) pesa várias vezes mais
+     e na tela do celular não se vê diferença */
+  const src = String(b.cover_url || '').replace(/-L\.jpg/, '-M.jpg');
+  if (b.cover_url) return `<img class="${cls}" src="${esc(src)}" alt="Capa de ${esc(b.title)}" loading="lazy"
     onerror="this.outerHTML='<div class=\\'${cls} cover-fallback\\'>${esc(b.title).replace(/'/g, '')}</div>'">`;
   return `<div class="${cls} cover-fallback">${esc(b.title)}</div>`;
 }
@@ -1065,10 +1091,28 @@ function postCard(p) {
       ${me && (me.id === p.user_id || me.is_admin) ? `<button class="btn small danger" data-del-post="${p.id}">Excluir</button>` : ''}
     </div><div id="comments-${p.id}"></div></article>`;
 }
+/* Seguir/deixar de seguir otimista (v66): muda na hora, sem recarregar */
+async function toggleFollow(btn) {
+  const wasFollowing = btn.textContent.trim() === 'Seguindo';
+  const paint = following => { btn.textContent = following ? 'Seguindo' : 'Seguir';
+    btn.classList.toggle('secondary', following); };
+  paint(!wasFollowing);
+  try { const r = await api(`/users/${btn.dataset.follow}/follow`, { method: 'POST' });
+    paint(!!r.following);
+  } catch (e) { paint(wasFollowing); toast(e.message); }
+}
 function bindPosts(root = document) {
   root.querySelectorAll('[data-like]').forEach(btn => btn.onclick = async () => {
     if (!me) return location.hash = '#/entrar';
-    try { await api(`/posts/${btn.dataset.like}/like`, { method: 'POST' }); render(); } catch (e) { toast(e.message); } });
+    /* otimista (v66): responde na hora, sem recarregar a tela */
+    const wasLiked = btn.classList.contains('liked');
+    const count = parseInt(btn.textContent.replace(/\D/g, ''), 10) || 0;
+    const paint = liked => { btn.classList.toggle('liked', liked);
+      btn.innerHTML = `${icon('heart','icon icon-sm')} ${count + (liked === wasLiked ? 0 : liked ? 1 : -1)}`; };
+    paint(!wasLiked);
+    try { const r = await api(`/posts/${btn.dataset.like}/like`, { method: 'POST' });
+      if (r.liked === wasLiked) paint(wasLiked);
+    } catch (e) { paint(wasLiked); toast(e.message); } });
   root.querySelectorAll('[data-comments]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('comments-' + btn.dataset.comments);
     const { comments } = await api(`/posts/${btn.dataset.comments}/comments`);
@@ -2916,8 +2960,7 @@ async function viewCommunity() {
     const body = Object.fromEntries(new FormData(form)); body.book_id = +body.book_id || null;
     try { await api('/posts', { method: 'POST', body }); toast('Publicado!'); render(); }
     catch (err) { toast(err.message); } };
-  app.querySelectorAll('[data-follow]').forEach(btn => btn.onclick = async () => {
-    await api(`/users/${btn.dataset.follow}/follow`, { method: 'POST' }); render(); });
+  app.querySelectorAll('[data-follow]').forEach(btn => btn.onclick = () => toggleFollow(btn));
 }
 async function viewClubs() {
   const [{ clubs }, { books }] = await Promise.all([api('/clubs'), api('/books')]);
@@ -4344,7 +4387,7 @@ async function viewMatch(){if(!me)return viewAuth();const {matches}=await api('/
     : `<button type="button" class="btn small secondary" data-follow-chat="${u.id}">${icon('users','icon icon-sm')} Seguir para conversar</button>`}
   </div></div>`).join('')}</div>`
  :`<div class="empty">Adicione livros à sua biblioteca para encontrarmos seus matches. ${icon('heart','icon icon-sm')}</div>`}`;
- app.querySelectorAll('[data-follow]').forEach(b=>b.onclick=async()=>{await api(`/users/${b.dataset.follow}/follow`,{method:'POST'});render();});
+ app.querySelectorAll('[data-follow]').forEach(b=>b.onclick=()=>toggleFollow(b));
  app.querySelectorAll('[data-follow-chat]').forEach(b=>b.onclick=async()=>{
   await api(`/users/${b.dataset.followChat}/follow`,{method:'POST'});
   toast('Agora você segue essa pessoa. Conversa liberada!');render();});}

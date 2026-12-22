@@ -1,9 +1,11 @@
 'use strict';
-/* Biblibooks — service worker (PWA) · assets v65
-   Estratégia para NUNCA prender o usuário numa versão velha:
-   - HTML, app.js e styles.css: NETWORK-FIRST (busca a versão nova;
-     o cache só entra se a rede falhar). Publicou versão nova, ela
-     chega na próxima abertura, sem limpar cache na mão.
+/* Biblibooks — service worker (PWA) · assets v66
+   Estratégia rápida sem prender o usuário numa versão velha:
+   - Shell e assets versionados (?v=): CACHE-FIRST — abre na hora do
+     aparelho, sem esperar o servidor acordar. Versão nova é detectada
+     pelo sw.js (no-store, update() ao abrir/voltar à aba), o aviso
+     "Nova versão disponível" aparece e, ao atualizar, o SW novo já
+     precacheou o shell novo e apaga os caches antigos na ativação.
    - O próprio sw.js é servido com no-store pelo servidor e a página
      chama registration.update() ao abrir e ao voltar para a aba;
      quando uma versão nova do SW instala, a página mostra o aviso
@@ -13,7 +15,7 @@
    - API: nunca cacheada aqui (dados da conta). Livros baixados para
      ler offline ficam no IndexedDB do aparelho, fora destes caches,
      então atualizar o site nunca apaga um download. */
-const VERSION = 'v65';
+const VERSION = 'v66';
 const SHELL_CACHE = 'bb-shell-' + VERSION;
 const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
 const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];
@@ -96,6 +98,12 @@ self.addEventListener('fetch', event => {
       // nunca vira o shell guardado. Com rede, ela mesma leva à tela certa;
       // sem rede, cai direto na rota do app (livro baixado abre offline).
       const share = url.pathname.match(/^\/(livro|biblo)\/([^/]+)\/?$/);
+      // v66: abertura normal sai do cache na hora (o app não espera o
+      // Render acordar); a checagem de versão nova roda em segundo plano.
+      if (!share && (url.pathname === '/' || url.pathname === '/index.html')) {
+        const cachedShell = await caches.match('/', { ignoreSearch: true });
+        if (cachedShell) return cachedShell;
+      }
       try {
         const fresh = await fetch(request);
         if (!share && fresh && fresh.ok
@@ -133,7 +141,13 @@ self.addEventListener('fetch', event => {
   // O texto dos livros baixados vive no IndexedDB, não aqui.
   if (url.pathname.startsWith('/api/')) return;
 
-  // Código do app: sempre a versão nova quando há rede.
+  // Código do app versionado (?v=): cache-first, a URL já diz a versão.
+  if ((url.pathname === '/app.js' || url.pathname === '/styles.css')
+      && url.searchParams.has('v')) {
+    event.respondWith(staleWhileRevalidate(request, SHELL_CACHE)
+      .catch(() => caches.match('/offline.html')));
+    return;
+  }
   if (url.pathname === '/app.js' || url.pathname === '/styles.css'
       || url.pathname === '/index.html' || url.pathname === '/'
       || url.pathname === '/manifest.webmanifest' || url.pathname === '/sw.js') {
