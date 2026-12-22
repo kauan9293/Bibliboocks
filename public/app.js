@@ -2592,11 +2592,12 @@ async function viewCompanion(){if(!me)return viewAuth();
       o mesmo envelope também levanta a cabeça para o uivo (biblo-uivo-v52):
       focinho para o céu, pescoço esticado, peito aberto e orelhas para
       trás, sustentando no auge e voltando no fade-out. Mochi e
-      Stellaryth ganharam os movimentos de assinatura delas
-      (biblo-assinatura-v53): a lontra rola de costas esfregando as
-      patinhas no focinho enquanto chilra, e a dragão abre e bate as
-      asas com o peito expandindo durante o rugido — soltando fogo
-      pela boca em sincronia com ele (biblo-fogo-v54). */
+      Stellaryth têm os movimentos de assinatura delas, refeitos
+      bem naturais (biblo-natural-v55) depois que a primeira versão
+      ficou estranha: a lontra sentadinha esfrega as patinhas no
+      rostinho balançando suave enquanto chilra, e a dragão bate as
+      asas girando ao redor do ombro de cada asa — soltando fogo
+      pela boca em sincronia com o rugido (biblo-fogo-v54). */
    const BIBLO_VOICES={
      /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
         fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
@@ -2610,7 +2611,7 @@ async function viewCompanion(){if(!me)return viewAuth();
          {start:0.25,dur:0.135,f0:[860,1180,1020,660],gain:0.92},
          {start:0.46,dur:0.12,f0:[900,1220,1050,690],gain:0.85}]},
      'biblo-mochi':{mouth:[0.5,0.672],mouthRadius:[0.052,0.022],mouthFront:0.68,
-       kind:'whistle',signature:'roll',duration:1.88,audio:'/sounds/mochi.mp3?v=51',harmonics:[1,0.055,0.014],
+       kind:'whistle',signature:'rub',duration:1.88,audio:'/sounds/mochi.mp3?v=51',harmonics:[1,0.055,0.014],
        noise:0.025,rough:0.01,roughRate:5,vibrato:0.011,wet:0.10,
        formants:[2150,3400],formantGains:[2,1.2],mouthRate:[20,12],notes:[
          {start:0.03,dur:0.32,f0:[1500,2050,2380,1900],gain:0.95},
@@ -2943,7 +2944,7 @@ async function viewCompanion(){if(!me)return viewAuth();
          uSize:{value:new THREE.Vector3(1,1,1)},uMouth:{value:0},uEye:{value:0},
          uHowl:{value:0},uHasHowl:{value:voice&&voice.howlPose?1:0},
          uSignature:{value:0},uVoiceTime:{value:0},
-         uSignatureKind:{value:voice&&voice.signature==='roll'?1:voice&&voice.signature==='wings'?2:0},
+         uSignatureKind:{value:voice&&voice.signature==='rub'?1:voice&&voice.signature==='wings'?2:0},
          uMouthCenter:{value:new THREE.Vector2(voice?voice.mouth[0]:0.5,voice?voice.mouth[1]:0.5)},
          uMouthRadius:{value:new THREE.Vector2(voice?voice.mouthRadius[0]:0.04,voice?voice.mouthRadius[1]:0.02)},
          uMouthFront:{value:voice?voice.mouthFront:0.68},
@@ -2974,7 +2975,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                transformed.z+=sin(t*2.1+p.x*4.0)*0.020*A*wBack*uSize.z;
                /* asas/laterais abertas (Stellaryth) e flancos: batida suave */
                float wSide=smoothstep(0.30,0.48,abs(p.x-0.5))*smoothstep(0.35,0.70,p.y);
-               transformed.y+=sin(t*2.9+abs(p.x-0.5)*6.0)*0.030*A*wSide*uSize.y;
+               transformed.y+=sin(t*2.9+abs(p.x-0.5)*6.0)*0.018*A*wSide*uSize.y;
                /* orelhas / topo da cabeça: mexidinhas alternadas */
                float wEar=smoothstep(0.74,1.0,p.y);
                float earSide=p.x>0.5?1.0:-1.0;
@@ -3039,118 +3040,135 @@ async function viewCompanion(){if(!me)return viewAuth();
                  transformed.y-=0.016*howl*wHowlEar*uSize.y;
                  transformed.x+=(p.x>0.5?1.0:-1.0)*0.010*howl*wHowlEar*uSize.x;
                }
-               /* Movimentos de assinatura (biblo-assinatura-v53), por
-                  partes do corpo e sincronizados com o áudio:
-                  Mochi rola de costas e esfrega as patinhas no focinho;
-                  Stellaryth abre e bate as asas com o peito expandindo.
+               /* Movimentos de assinatura refeitos (biblo-natural-v55),
+                  depois que o Kauan achou a v53 muito estranha: nada de
+                  rolar a lontra deformando a coluna, nada de asa
+                  esticando. Menos é mais — gesto pequeno, rígido por
+                  partes e sem escalar a malha.
+                  Mochi sentadinha esfrega as patinhas no rostinho com
+                  balanço suave; Stellaryth bate as asas girando ao
+                  redor do ombro de cada asa, com a ponta atrasando
+                  (follow-through), enquanto solta fogo no rugido.
                   uSignature é a força da postura (envelope filtrado no
-                  JS) e uVoiceTime marca o relógio do som para as
-                  esfregadas e batidas acompanharem a vocalização. */
+                  JS) e uVoiceTime marca o relógio do som. */
                if(uSignature>0.001&&uSignatureKind>0.5){
                  float sig=uSignature*uSignature*(3.0-2.0*uSignature);
                  if(uSignatureKind<1.5){
-                   /* --- Mochi: rolar de costas esfregando o focinho --- */
-                   float rub=sin(uVoiceTime*17.0);
-                   float rub2=sin(uVoiceTime*17.0+3.14159);
-                   /* patinhas da frente sobem ao focinho e esfregam,
-                      uma de cada vez, puxando os bracinhos junto */
+                   /* --- Mochi: sentada, esfregando o rostinho --- */
+                   /* balanço suave do tronco ao redor da base: o corpo
+                      inteiro acompanha como um pêndulo curtinho, sem
+                      dobrar a coluna nem tirar os pés do chão */
+                   float sway=sin(uVoiceTime*3.6)*0.038*sig
+                     *smoothstep(0.06,0.55,p.y);
+                   vec2 swayPivot=vec2(uMin.x+uSize.x*0.5,
+                                       uMin.y+uSize.y*0.08);
+                   vec2 swayRel=transformed.xy-swayPivot;
+                   float sc=cos(sway),ss=sin(sway);
+                   transformed.xy=swayPivot+vec2(swayRel.x*sc-swayRel.y*ss,
+                                                 swayRel.x*ss+swayRel.y*sc);
+                   /* ela se ajeita sentadinha: peito um pouquinho para
+                      frente e para cima, como quem se apresenta */
+                   float wSit=smoothstep(0.40,0.85,p.z)
+                     *smoothstep(0.18,0.40,p.y)
+                     *(1.0-smoothstep(0.58,0.76,p.y))*sig;
+                   transformed.z+=0.018*wSit*uSize.z;
+                   transformed.y+=0.010*wSit*uSize.y;
+                   /* patinhas sobem só até a bochecha — os bracinhos
+                      dela são curtos, subir até o focinho esticava a
+                      malha. Esfregada em circulozinho, uma de cada vez,
+                      com o peso concentrado na patinha para o braço
+                      acompanhar sem deformar o rosto. */
                    for(int i=0;i<2;i++){
                      float side=i==0?-1.0:1.0;
-                     vec3 pawC=vec3(0.5+side*0.235,0.375,0.74);
-                     vec3 pd=(p-pawC)/vec3(0.17,0.20,0.30);
-                     float wPawRub=exp(-dot(pd,pd)*1.55)*sig;
-                     float phase=i==0?rub:rub2;
-                     transformed.x+=(-side*0.105+phase*0.018)*wPawRub*uSize.x;
-                     transformed.y+=(0.235+phase*0.020)*wPawRub*uSize.y;
-                     transformed.z+=(0.075+abs(phase)*0.018)*wPawRub*uSize.z;
+                     vec3 pawC=vec3(0.5+side*0.235,0.345,0.72);
+                     vec3 pd=(p-pawC)/vec3(0.115,0.145,0.24);
+                     float wPawRub=exp(-dot(pd,pd)*1.35)*sig;
+                     float rubPhase=uVoiceTime*10.5+(i==0?0.0:3.14159);
+                     transformed.x+=(-side*0.060
+                       +sin(rubPhase)*0.011)*wPawRub*uSize.x;
+                     transformed.y+=(0.178
+                       +cos(rubPhase)*0.012)*wPawRub*uSize.y;
+                     transformed.z+=(0.038
+                       +abs(sin(rubPhase))*0.008)*wPawRub*uSize.z;
                    }
-                   /* pezinho de trás chutando de alegria, alternando */
-                   float wFeet=(1.0-smoothstep(0.12,0.30,p.y))
-                     *smoothstep(0.42,0.78,p.z)*sig;
-                   float kick=p.x>0.5?sin(uVoiceTime*13.0):sin(uVoiceTime*13.0+3.14159);
-                   transformed.y+=max(0.0,kick)*0.055*wFeet*uSize.y;
-                   transformed.z+=max(0.0,-kick)*0.030*wFeet*uSize.z;
-                   /* barriga exposta respirando e balançando de lado */
-                   float wBelly=smoothstep(0.45,0.90,p.z)
-                     *smoothstep(0.16,0.36,p.y)*(1.0-smoothstep(0.54,0.72,p.y))*sig;
-                   transformed.z+=(0.030+0.014*sin(uVoiceTime*9.0))*wBelly*uSize.z;
-                   transformed.x+=sin(uVoiceTime*5.4)*0.020*wBelly*uSize.x;
-                   /* cabeça acompanha, virando um pouquinho para o lado
-                      enquanto as patinhas esfregam o focinho */
-                   float wRollHead=smoothstep(0.56,0.80,p.y)*sig;
-                   float headTurn=sin(uVoiceTime*4.7)*0.10*wRollHead;
-                   vec2 headPivot=vec2(uMin.x+uSize.x*0.5,uMin.y+uSize.y*0.60);
+                   /* cabecinha inclinando de um lado para o outro,
+                      acompanhando a esfregada, ao redor do pescoço */
+                   float wRubHead=smoothstep(0.58,0.82,p.y)*sig;
+                   float headTilt=sin(uVoiceTime*3.6+0.7)*0.055*wRubHead;
+                   vec2 headPivot=vec2(uMin.x+uSize.x*0.5,
+                                       uMin.y+uSize.y*0.62);
                    vec2 headRel=transformed.xy-headPivot;
-                   float hc2=cos(headTurn),hs2=sin(headTurn);
+                   float hc2=cos(headTilt),hs2=sin(headTilt);
                    transformed.xy=headPivot+vec2(headRel.x*hc2-headRel.y*hs2,
                                                  headRel.x*hs2+headRel.y*hc2);
-                   /* o rolar em si: a coluna curva para trás em etapas —
-                      quadril primeiro, tronco depois, cabeça por último —
-                      e o corpo inteiro balança de lado já de costas.
-                      Não é o modelo deslizando: cada faixa do corpo gira
-                      num ângulo próprio ao redor da base. */
-                   float spine=smoothstep(0.04,0.96,p.y);
-                   float rollAngle=-(0.58+0.42*spine)*sig;
-                   vec2 rollPivot=vec2(uMin.y+uSize.y*0.10,uMin.z+uSize.z*0.44);
-                   vec2 rollRel=transformed.yz-rollPivot;
-                   float rc=cos(rollAngle),rs=sin(rollAngle);
-                   transformed.yz=rollPivot+vec2(rollRel.x*rc-rollRel.y*rs,
-                                                 rollRel.x*rs+rollRel.y*rc);
-                   float rock=sin(uVoiceTime*5.4)*0.085*sig
-                     *smoothstep(0.05,0.75,p.y);
-                   vec2 rockPivot=vec2(uMin.x+uSize.x*0.5,uMin.y+uSize.y*0.10);
-                   vec2 rockRel=transformed.xy-rockPivot;
-                   float kc=cos(rock),ks=sin(rock);
-                   transformed.xy=rockPivot+vec2(rockRel.x*kc-rockRel.y*ks,
-                                                 rockRel.x*ks+rockRel.y*kc);
-                   transformed.y+=0.030*sig*uSize.y;
+                   /* pezinhos balançando de leve, alternando — sem chute */
+                   float wFeet=(1.0-smoothstep(0.10,0.26,p.y))
+                     *smoothstep(0.45,0.80,p.z)*sig;
+                   float wiggle=p.x>0.5?sin(uVoiceTime*7.0)
+                                        :sin(uVoiceTime*7.0+3.14159);
+                   transformed.y+=max(0.0,wiggle)*0.016*wFeet*uSize.y;
+                   transformed.z+=max(0.0,-wiggle)*0.010*wFeet*uSize.z;
+                   /* cauda varre atrás acompanhando o balanço */
+                   float wMochiTail=smoothstep(0.42,0.05,p.z)
+                     *(1.0-smoothstep(0.26,0.48,p.y))*sig;
+                   transformed.x+=sin(uVoiceTime*3.6-0.9)*0.028
+                     *wMochiTail*uSize.x;
                  }else{
-                   /* --- Stellaryth: abrir e bater as asas no rugido --- */
+                   /* --- Stellaryth: batida de asa de verdade --- */
                    float side=p.x>0.5?1.0:-1.0;
                    float radial=abs(p.x-0.5);
-                   /* asa = lateral alta do modelo; pernas e cauda ficam
-                      de fora pelo corte de altura */
-                   float wWing=smoothstep(0.20,0.42,radial)
-                     *smoothstep(0.24,0.44,p.y)*sig;
-                   float flapPhase=uVoiceTime*11.5-radial*4.2;
-                   float flap=0.16+0.34*sin(flapPhase);
-                   /* batida ao redor do ombro: ponta sobe e desce,
-                      abrindo para fora no auge de cada batida */
-                   vec2 shoulder=vec2(uMin.x+uSize.x*0.5,uMin.y+uSize.y*0.56);
+                   /* asa = lateral do modelo atrás do corpo; pernas,
+                      peito e cauda ficam de fora. O peso nasce depois
+                      da raiz da asa, onde o deslocamento da rotação
+                      ainda é pequeno — é isso que evita esticar. */
+                   float wWing=smoothstep(0.14,0.26,radial)
+                     *smoothstep(0.22,0.36,p.y)
+                     *(1.0-smoothstep(0.58,0.78,p.z))*sig;
+                   /* batida majestosa, ~1,2 por segundo no rugido; a
+                      fase atrasa conforme afasta do ombro, então a
+                      ponta segue a raiz com follow-through, como
+                      membrana de verdade — sem escalar nada */
+                   float flapPhase=uVoiceTime*7.6-radial*2.4;
+                   float flap=0.05+0.20*sin(flapPhase);
+                   /* rotação rígida ao redor do ombro daquela asa:
+                      cada vértice gira o mesmo ângulo e mantém a
+                      distância ao ombro; o mix só entra na raiz */
+                   vec2 shoulder=vec2(uMin.x+uSize.x*(0.5+side*0.155),
+                                      uMin.y+uSize.y*0.52);
                    vec2 wingRel=transformed.xy-shoulder;
-                   float wingAngle=side*flap*wWing;
+                   float wingAngle=side*flap;
                    float wc=cos(wingAngle),ws=sin(wingAngle);
-                   transformed.xy=shoulder+vec2(wingRel.x*wc-wingRel.y*ws,
-                                                wingRel.x*ws+wingRel.y*wc);
-                   transformed.x+=side*(0.055+0.030*sin(flapPhase))*wWing*uSize.x;
-                   /* membrana ondulando e varrendo para trás na batida */
-                   transformed.z+=(sin(flapPhase-1.1)*0.045-0.028)*wWing*uSize.z;
-                   transformed.y+=max(0.0,sin(flapPhase))*0.020*wWing*uSize.y;
-                   /* peito expandindo para sustentar o rugido */
+                   vec2 flapped=shoulder+vec2(wingRel.x*wc-wingRel.y*ws,
+                                              wingRel.x*ws+wingRel.y*wc);
+                   transformed.xy=mix(transformed.xy,flapped,wWing);
+                   /* a asa também varre um pouco para trás na descida
+                      e volta na subida, como remada no ar */
+                   transformed.z+=sin(flapPhase-1.2)*0.030
+                     *smoothstep(0.20,0.50,radial)*wWing*uSize.z;
+                   /* peito expandindo para sustentar o rugido, sem
+                      alargar o tronco à força */
                    float wDragonChest=smoothstep(0.50,0.92,p.z)
-                     *smoothstep(0.18,0.36,p.y)*(1.0-smoothstep(0.52,0.70,p.y))*sig;
-                   transformed.z+=0.052*wDragonChest*uSize.z;
-                   transformed.x+=(p.x-0.5)*0.075*wDragonChest*uSize.x;
-                   transformed.y+=0.016*wDragonChest*uSize.y;
-                   /* pescoço e cabeça erguem um pouco, chifres e crina
-                      recuam com a força do rugido */
+                     *smoothstep(0.18,0.36,p.y)
+                     *(1.0-smoothstep(0.52,0.70,p.y))*sig;
+                   transformed.z+=0.038*wDragonChest*uSize.z;
+                   transformed.y+=0.012*wDragonChest*uSize.y;
+                   /* pescoço e cabeça erguem um pouco com o rugido */
                    float wDragonHead=smoothstep(0.52,0.74,p.y)*sig;
-                   float headAngle=-0.20*wDragonHead;
-                   vec2 dragonPivot=vec2(uMin.y+uSize.y*0.52,uMin.z+uSize.z*0.46);
+                   float headAngle=-0.13*wDragonHead;
+                   vec2 dragonPivot=vec2(uMin.y+uSize.y*0.52,
+                                         uMin.z+uSize.z*0.46);
                    vec2 dragonRel=transformed.yz-dragonPivot;
                    float dc=cos(headAngle),ds=sin(headAngle);
-                   vec2 raisedHead=dragonPivot+vec2(dragonRel.x*dc-dragonRel.y*ds,
-                                                    dragonRel.x*ds+dragonRel.y*dc);
+                   vec2 raisedHead=dragonPivot
+                     +vec2(dragonRel.x*dc-dragonRel.y*ds,
+                           dragonRel.x*ds+dragonRel.y*dc);
                    transformed.yz=mix(transformed.yz,raisedHead,
                                       smoothstep(0.52,0.74,p.y));
-                   float wMane=smoothstep(0.68,1.0,p.y)*sig;
-                   transformed.z-=0.030*wMane*uSize.z;
                    /* cauda varre de lado acompanhando as batidas */
                    float wDragonTail=smoothstep(0.45,0.05,p.z)
                      *(1.0-smoothstep(0.30,0.52,p.y))*sig;
-                   transformed.x+=sin(uVoiceTime*5.8+p.y*4.0)*0.045*wDragonTail*uSize.x;
-                   transformed.y+=max(0.0,sin(uVoiceTime*11.5))*0.012*sig*uSize.y
-                     *smoothstep(0.30,0.60,p.y);
+                   transformed.x+=sin(uVoiceTime*3.8+p.y*3.0)*0.032
+                     *wDragonTail*uSize.x;
                  }
                }
                /* boca abrindo no ritmo da voz: mandíbula desce, lábio de
@@ -3250,7 +3268,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                   fechados do modelo, para a linha antiga não atravessar
                   a íris aberta */
                totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
-         };m.customProgramCacheKey=()=>'biblo-fogo-v54';});
+         };m.customProgramCacheKey=()=>'biblo-natural-v55';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
@@ -3446,20 +3464,20 @@ async function viewCompanion(){if(!me)return viewAuth();
            if(uniforms.uHowl.value<0.001&&howlTarget===0)uniforms.uHowl.value=0;
          }else uniforms.uHowl.value=0;
          /* Posturas de assinatura da Mochi e da Stellaryth, pelo mesmo
-            envelope do áudio. A Mochi rola no primeiro chilro, fica de
-            costas esfregando o focinho durante o silêncio entre os dois
-            chilros (a linha do tempo segura a postura, o envelope dá o
-            pulso) e desrola no fim. A Stellaryth abre as asas conforme
-            o rugido sobe e fecha no decaimento. */
+            envelope do áudio. A Mochi levanta as patinhas no primeiro
+            chilro, segue esfregando o rostinho durante o silêncio
+            entre os dois chilros (a linha do tempo segura a postura,
+            o envelope dá o pulso) e abaixa no fim. A Stellaryth abre
+            as asas conforme o rugido sobe e fecha no decaimento. */
          uniforms.uVoiceTime.value=Math.max(0,Math.min(voiceT,(voice&&voice.duration)||0));
          if(voice&&voice.signature&&!reduced){
            let sigTarget=0;
-           if(voice.signature==='roll'){
-             const rollIn=Math.min(1,Math.max(0,voiceT/0.42));
-             const rollOut=Math.min(1,Math.max(0,(voice.duration-0.10-voiceT)/0.38));
-             const timeline=Math.min(rollIn*rollIn*(3-2*rollIn),
-                                     rollOut*rollOut*(3-2*rollOut));
-             sigTarget=timeline*(0.70+0.30*mouthTarget);
+           if(voice.signature==='rub'){
+             const rubIn=Math.min(1,Math.max(0,voiceT/0.38));
+             const rubOut=Math.min(1,Math.max(0,(voice.duration-0.06-voiceT)/0.42));
+             const timeline=Math.min(rubIn*rubIn*(3-2*rubIn),
+                                     rubOut*rubOut*(3-2*rubOut));
+             sigTarget=timeline*(0.82+0.18*mouthTarget);
            }else{
              sigTarget=Math.pow(Math.min(1,Math.max(0,(mouthTarget-0.06)/0.80)),0.70);
            }
@@ -3481,16 +3499,14 @@ async function viewCompanion(){if(!me)return viewAuth();
            uniforms.uTime.value=animTime;
            /* no auge do uivo o corpo fica firme: os movimentos de
               repouso amortecem e quem manda é a postura */
-           uniforms.uAmp.value=1-0.55*Math.max(uniforms.uHowl.value,
-             uniforms.uSignature.value*0.72);
+           uniforms.uAmp.value=1-0.62*Math.max(uniforms.uHowl.value,
+             uniforms.uSignature.value*0.85);
            /* sobe-e-desce bem sutil só para não parecer estátua no chão;
-              de costas a Mochi sobe um pouquinho para não afundar na
-              sombra, e a Stellaryth acompanha a batida das asas */
+              a Stellaryth acompanha a batida das asas de leve */
            group.position.y=Math.sin(animTime*1.7)*0.018*(1-uniforms.uHowl.value)
-             +(voice&&voice.signature==='roll'?0.10*uniforms.uSignature.value:0)
              +(voice&&voice.signature==='wings'
-               ?0.030*uniforms.uSignature.value
-                 *(0.5+0.5*Math.sin(uniforms.uVoiceTime.value*11.5)):0);
+               ?0.020*uniforms.uSignature.value
+                 *(0.5+0.5*Math.sin(uniforms.uVoiceTime.value*7.6)):0);
            if(pointers.size===0){
              theta+=velT;velT*=0.94;                 /* inércia do arrastar */
              if(now-lastInteract>3000)theta+=dt*0.21;/* giro lento sozinho */
