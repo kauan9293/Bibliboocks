@@ -2590,25 +2590,25 @@ async function viewCompanion(){if(!me)return viewAuth();
       créditos. A mesma curva de envelope que molda o som abre e fecha a
       boca em sincronia. */
    const BIBLO_VOICES={
-     'biblo-yumi':{mouth:[0.5,0.488],mouthRadius:[0.048,0.023],mouthFront:0.68,eyes:true,
+     'biblo-yumi':{mouth:[0.5,0.512],mouthRadius:[0.040,0.020],mouthFront:0.68,eyes:true,
        kind:'bark',duration:0.74,harmonics:[1,0.72,0.48,0.32,0.20,0.12,0.07],
        noise:0.62,rough:0.48,roughRate:63,vibrato:0.0015,wet:0.045,
        formants:[650,1250,2500],formantGains:[4,5,3],mouthRate:[38,20],notes:[
          {start:0.015,dur:0.155,f0:[980,760,520],gain:1},
          {start:0.235,dur:0.145,f0:[1040,820,560],gain:0.92},
          {start:0.445,dur:0.175,f0:[920,700,470],gain:0.86}]},
-     'biblo-mochi':{mouth:[0.5,0.648],mouthRadius:[0.070,0.028],mouthFront:0.68,
+     'biblo-mochi':{mouth:[0.5,0.672],mouthRadius:[0.052,0.022],mouthFront:0.68,
        kind:'whistle',duration:0.92,harmonics:[1,0.055,0.014],
        noise:0.025,rough:0.01,roughRate:5,vibrato:0.011,wet:0.10,
        formants:[2150,3400],formantGains:[2,1.2],mouthRate:[20,12],notes:[
          {start:0.03,dur:0.32,f0:[1500,2050,2380,1900],gain:0.95},
          {start:0.46,dur:0.36,f0:[1650,2250,2520,2050],gain:1}]},
-     'biblo-onyx':{mouth:[0.5,0.566],mouthRadius:[0.060,0.030],mouthFront:0.66,
+     'biblo-onyx':{mouth:[0.5,0.586],mouthRadius:[0.055,0.026],mouthFront:0.66,
        kind:'howl',duration:1.60,harmonics:[1,0.38,0.16,0.06],
        noise:0.055,rough:0.035,roughRate:11,vibrato:0.014,wet:0.16,
        formants:[450,900,1800],formantGains:[4,3,1.8],mouthRate:[16,9],notes:[
          {start:0.02,dur:1.50,f0:[390,610,665,520,365],gain:1}]},
-     'biblo-stellaryth':{mouth:[0.5,0.692],mouthRadius:[0.052,0.024],mouthFront:0.84,
+     'biblo-stellaryth':{mouth:[0.5,0.712],mouthRadius:[0.042,0.020],mouthFront:0.84,
        kind:'dragon',duration:1.40,harmonics:[1,0.65,0.42,0.28,0.16],
        ratios:[1,2,3,4.02,5.10],sub:0.5,
        noise:0.20,rough:0.42,roughRate:31,vibrato:0.006,trill:7,wet:0.12,
@@ -2869,11 +2869,11 @@ async function viewCompanion(){if(!me)return viewAuth();
                /* boca abrindo no ritmo da voz: mandíbula desce, lábio de
                   cima sobe um pouquinho, só na frente do focinho */
                vec2 md=(p.xy-uMouthCenter)/uMouthRadius;
-               float wMouth=exp(-dot(md,md)*1.35)
+               float wMouth=exp(-dot(md,md)*2.2)
                  *smoothstep(uMouthFront,uMouthFront+0.14,p.z)*uMouth;
-               transformed.y+=(p.y<uMouthCenter.y?-0.022:0.008)*wMouth*uSize.y;
-               transformed.z-=0.010*wMouth*uSize.z;
-               transformed.x+=(p.x-0.5)*0.012*wMouth*uSize.x;
+               transformed.y+=(p.y<uMouthCenter.y?-0.016:0.004)*wMouth*uSize.y;
+               transformed.z-=0.008*wMouth*uSize.z;
+               transformed.x+=(p.x-0.5)*0.008*wMouth*uSize.x;
              }`);
            /* boca por dentro + olhos da Yumi abrindo, pintados na
               superfície do modelo (ele não tem olhos/boca separados) */
@@ -2886,11 +2886,18 @@ async function viewCompanion(){if(!me)return viewAuth();
                vec3 p=vBibloP;
                float front=smoothstep(uMouthFront,uMouthFront+0.14,p.z);
                if(uMouth>0.003&&front>0.0){
+                 /* A abertura nasce da linha da boca que já existe no
+                    focinho e cresce para baixo conforme o som: nada de
+                    uma segunda boca desenhada abaixo da original. */
                  vec2 md=vec2((p.x-uMouthCenter.x)/uMouthRadius.x,
-                              (p.y-(uMouthCenter.y-uMouthRadius.y*0.18))/uMouthRadius.y);
-                 float mm=(1.0-smoothstep(0.55,1.0,dot(md,md)))*front*uMouth;
+                              (p.y-uMouthCenter.y)/uMouthRadius.y);
+                 float openY=md.y/max(0.30,uMouth);
+                 float d=md.x*md.x+openY*openY;
+                 float mm=(1.0-smoothstep(0.45,1.0,d))*front
+                   *clamp(uMouth*1.7,0.0,1.0)
+                   *(1.0-smoothstep(0.02,0.16,md.y));
                  vec3 cavity=mix(vec3(0.070,0.008,0.014),vec3(0.52,0.11,0.15),
-                                 1.0-smoothstep(-0.75,-0.25,md.y));
+                                 1.0-smoothstep(-0.85,-0.45,md.y));
                  diffuseColor.rgb=mix(diffuseColor.rgb,cavity,mm);
                }
                if(uHasEyes>0.5&&uEye>0.003){
@@ -2956,7 +2963,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                   fechados do modelo, para a linha antiga não atravessar
                   a íris aberta */
                totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
-         };m.customProgramCacheKey=()=>'biblo-voz-v48';});
+         };m.customProgramCacheKey=()=>'biblo-boca-v49';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
