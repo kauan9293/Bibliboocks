@@ -2582,40 +2582,60 @@ async function viewCompanion(){if(!me)return viewAuth();
    const isYumi=!!modelUrl;
    /* Voz de cada espécie + onde fica a boca no modelo (coordenadas 0..1
       da caixa do GLB, calibradas olhando cada modelo de frente).
-      O som é sintetizado na hora com WebAudio: voz harmônica com vibrato,
-      respiração (ruído filtrado), formantes e reverberação curta — sem
-      arquivo de terceiros e sem gastar créditos. A mesma curva de
-      envelope que molda o som abre e fecha a boca em sincronia. */
+      Cada espécie tem uma arquitetura de síntese própria, não só outra
+      altura: a Yumi late (pulsos curtos, secos, harmônicos ásperos e
+      ruído de garganta), a Mochi assobia (quase senoide pura, aguda e
+      lisa), o Onyx uiva (arco longo com vibrato) e a Stellaryth faz um
+      rugidinho grave com trinado. Sem arquivo de terceiros e sem gastar
+      créditos. A mesma curva de envelope que molda o som abre e fecha a
+      boca em sincronia. */
    const BIBLO_VOICES={
      'biblo-yumi':{mouth:[0.5,0.488],mouthRadius:[0.048,0.023],mouthFront:0.68,eyes:true,
-       duration:0.95,harmonics:[1,0.48,0.22,0.10],noise:0.10,rough:0.16,vibrato:0.006,
-       formants:[1100,2400,3600],notes:[
-         {start:0.02,dur:0.34,f0:[820,1320,760],gain:1},
-         {start:0.44,dur:0.38,f0:[900,1460,820],gain:0.92}]},
+       kind:'bark',duration:0.74,harmonics:[1,0.72,0.48,0.32,0.20,0.12,0.07],
+       noise:0.62,rough:0.48,roughRate:63,vibrato:0.0015,wet:0.045,
+       formants:[650,1250,2500],formantGains:[4,5,3],mouthRate:[38,20],notes:[
+         {start:0.015,dur:0.155,f0:[980,760,520],gain:1},
+         {start:0.235,dur:0.145,f0:[1040,820,560],gain:0.92},
+         {start:0.445,dur:0.175,f0:[920,700,470],gain:0.86}]},
      'biblo-mochi':{mouth:[0.5,0.648],mouthRadius:[0.070,0.028],mouthFront:0.68,
-       duration:0.90,harmonics:[1,0.30,0.09],noise:0.16,rough:0.05,vibrato:0.010,
-       formants:[1800,3200,4600],notes:[
-         {start:0.02,dur:0.30,f0:[1450,2280,1720],gain:0.95},
-         {start:0.40,dur:0.34,f0:[1560,2420,1800],gain:1}]},
+       kind:'whistle',duration:0.92,harmonics:[1,0.055,0.014],
+       noise:0.025,rough:0.01,roughRate:5,vibrato:0.011,wet:0.10,
+       formants:[2150,3400],formantGains:[2,1.2],mouthRate:[20,12],notes:[
+         {start:0.03,dur:0.32,f0:[1500,2050,2380,1900],gain:0.95},
+         {start:0.46,dur:0.36,f0:[1650,2250,2520,2050],gain:1}]},
      'biblo-onyx':{mouth:[0.5,0.566],mouthRadius:[0.060,0.030],mouthFront:0.66,
-       duration:1.60,harmonics:[1,0.55,0.30,0.16,0.07],noise:0.07,rough:0.04,vibrato:0.013,
-       formants:[520,1050,2400],notes:[
+       kind:'howl',duration:1.60,harmonics:[1,0.38,0.16,0.06],
+       noise:0.055,rough:0.035,roughRate:11,vibrato:0.014,wet:0.16,
+       formants:[450,900,1800],formantGains:[4,3,1.8],mouthRate:[16,9],notes:[
          {start:0.02,dur:1.50,f0:[390,610,665,520,365],gain:1}]},
      'biblo-stellaryth':{mouth:[0.5,0.692],mouthRadius:[0.052,0.024],mouthFront:0.84,
-       duration:1.40,harmonics:[1,0.72,0.40,0.24,0.13],ratios:[1,2,3,4.02,5.10],
-       noise:0.18,rough:0.42,vibrato:0.008,trill:7,
-       formants:[420,900,2100],notes:[
+       kind:'dragon',duration:1.40,harmonics:[1,0.65,0.42,0.28,0.16],
+       ratios:[1,2,3,4.02,5.10],sub:0.5,
+       noise:0.20,rough:0.42,roughRate:31,vibrato:0.006,trill:7,wet:0.12,
+       formants:[300,700,1500],formantGains:[4.5,3.5,2],mouthRate:[18,11],notes:[
          {start:0.02,dur:1.28,f0:[132,178,198,156],gain:1}]},
    };
    const voice=BIBLO_VOICES[c.catalog_key]||null;
    const voiceEnv=(cfg,t)=>{
      let env=0;
      for(const n of cfg.notes){
-       const x=(t-n.start)/n.dur; if(x<0||x>1)continue;
-       const attack=Math.min(1,x/0.16),release=Math.min(1,(1-x)/0.30);
-       let e=Math.pow(Math.min(attack,release),0.75)*n.gain;
-       if(cfg.trill)e*=0.72+0.28*Math.sin(2*Math.PI*cfg.trill*(t-n.start));
-       env=Math.max(env,e);
+       const local=t-n.start,x=local/n.dur; if(x<0||x>1)continue;
+       let e=0;
+       if(cfg.kind==='bark'){
+         /* latido: ataque de poucos milissegundos e queda seca */
+         e=Math.min(1,local/0.006)*Math.exp(-3.1*x);
+       }else if(cfg.kind==='whistle'){
+         /* assobio: entra e sai liso, como ar passando */
+         e=Math.pow(Math.sin(Math.PI*Math.min(1,x)),0.72);
+       }else if(cfg.kind==='howl'){
+         e=Math.min(1,local/0.28)*Math.min(1,(1-x)/0.24);
+         e=Math.pow(Math.max(0,e),0.8);
+       }else{
+         e=Math.min(1,local/0.09)*Math.min(1,(1-x)/0.22);
+         e=Math.pow(Math.max(0,e),0.75);
+         if(cfg.trill)e*=0.72+0.28*Math.sin(2*Math.PI*cfg.trill*local);
+       }
+       env=Math.max(env,e*n.gain);
      }
      return Math.max(0,Math.min(1,env));
    };
@@ -2628,35 +2648,64 @@ async function viewCompanion(){if(!me)return viewAuth();
      }
      return cfg.notes[0].f0[0];
    };
+   /* Renderiza as amostras da voz (puro, sem DOM): o playVoice só toca o
+      buffer. Separado assim dá para medir ataque/ruído/altura de cada
+      espécie e garantir que latido não vire assobio. */
+   const renderVoiceSamples=(cfg,sr)=>{
+     const len=Math.ceil(sr*(cfg.duration+0.25)),out=new Float32Array(len);
+     let phase=0,phaseDetune=0,noiseLp=0,noiseHp=0,seed=22222,peak=0;
+     const rand=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/1073741824-1;};
+     /* latido usa ruído em banda (garganta), assobio quase não tem ruído */
+     const lpAlpha=cfg.kind==='bark'?0.46:cfg.kind==='dragon'?0.24:0.10;
+     const hpAlpha=cfg.kind==='bark'?0.075:0.025;
+     for(let i=0;i<len;i++){
+       const t=i/sr,env=voiceEnv(cfg,t);
+       const vibDepth=cfg.kind==='howl'?cfg.vibrato*Math.min(1,Math.max(0,(t-0.35)/0.5)):cfg.vibrato;
+       const vib=1+vibDepth*Math.sin(2*Math.PI*5.3*t)
+         +0.002*Math.sin(2*Math.PI*1.7*t+1.3);
+       const step=2*Math.PI*voicePitch(cfg,t)*vib/sr;
+       phase+=step;phaseDetune+=step*1.007;
+       const white=rand();
+       noiseLp+=lpAlpha*(white-noiseLp);noiseHp+=hpAlpha*(noiseLp-noiseHp);
+       if(env<=0.0001){out[i]=0;continue;}
+       let v=0,norm=0;
+       cfg.harmonics.forEach((g,h)=>{
+         const ratio=(cfg.ratios&&cfg.ratios[h])||h+1;
+         v+=g*Math.sin(phase*ratio+h*0.7);norm+=g;
+       });
+       v/=norm;
+       if(cfg.kind==='bark'){
+         /* segunda voz levemente desafinada + aspereza rápida de garganta */
+         v=v*0.78+0.30*Math.sin(phaseDetune)+0.16*Math.sin(phaseDetune*2);
+         v*=1-cfg.rough*0.45+cfg.rough*0.45*Math.sin(2*Math.PI*cfg.roughRate*t+Math.sin(phase)*0.8);
+       }else if(cfg.kind==='dragon'){
+         v+=cfg.sub*Math.sin(phase/2);
+         v*=1-cfg.rough*0.35+cfg.rough*0.35*Math.sin(2*Math.PI*cfg.roughRate*t+Math.sin(phase)*0.6);
+       }else if(cfg.rough>0){
+         v*=1-cfg.rough*0.3+cfg.rough*0.3*Math.sin(2*Math.PI*cfg.roughRate*t);
+       }
+       const noise=(noiseLp-noiseHp)*cfg.noise;
+       /* no latido o ruído morre ainda mais rápido que a voz */
+       const noiseEnv=cfg.kind==='bark'?Math.pow(env,1.6):env;
+       out[i]=v*0.84*env+noise*noiseEnv;
+       /* saturação suave só no latido: levanta o corpo do som sem
+          estourar o pico, para ele não soar fraquinho perto do assobio */
+       if(cfg.kind==='bark')out[i]=Math.tanh(out[i]*1.55)*0.76;
+       peak=Math.max(peak,Math.abs(out[i]));
+     }
+     if(peak>0){const g=0.84/peak;for(let i=0;i<len;i++)out[i]*=g;}
+     return out;
+   };
    let audioCtx=null,voiceSource=null;
    const playVoice=()=>{
      if(!voice)return;
      try{
        audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
        if(audioCtx.state==='suspended')audioCtx.resume();
-       const ctx=audioCtx,sr=ctx.sampleRate,len=Math.ceil(sr*(voice.duration+0.25));
-       const buffer=ctx.createBuffer(1,len,sr),out=buffer.getChannelData(0);
-       let phase=0,noiseLp=0,noiseHp=0,seed=22222;
-       const rand=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/1073741824-1;};
-       for(let i=0;i<len;i++){
-         const t=i/sr,env=voiceEnv(voice,t);
-         if(env<=0.0001){out[i]=0;continue;}
-         const vib=1+voice.vibrato*Math.sin(2*Math.PI*5.3*t)
-           +0.003*Math.sin(2*Math.PI*1.7*t+1.3);
-         phase+=2*Math.PI*voicePitch(voice,t)*vib/sr;
-         let v=0,norm=0;
-         voice.harmonics.forEach((g,h)=>{
-           const ratio=(voice.ratios&&voice.ratios[h])||h+1;
-           v+=g*Math.sin(phase*ratio+h*0.7);norm+=g;
-         });
-         v/=norm;
-         /* aspereza natural da garganta, sem virar zumbido eletrônico */
-         v*=1-voice.rough*0.35+voice.rough*0.35*Math.sin(2*Math.PI*27*t+Math.sin(phase)*0.6);
-         const white=rand();
-         noiseLp+=0.16*(white-noiseLp);noiseHp+=0.03*(noiseLp-noiseHp);
-         const breath=(noiseLp-noiseHp)*voice.noise;
-         out[i]=(v*0.82+breath)*env;
-       }
+       const ctx=audioCtx,sr=ctx.sampleRate;
+       const samples=renderVoiceSamples(voice,sr);
+       const buffer=ctx.createBuffer(1,samples.length,sr);
+       buffer.getChannelData(0).set(samples);
        if(voiceSource){try{voiceSource.stop();}catch(e){}}
        const src=ctx.createBufferSource();src.buffer=buffer;voiceSource=src;
        const master=ctx.createGain();master.gain.value=0.55;
@@ -2665,12 +2714,13 @@ async function viewCompanion(){if(!me)return viewAuth();
        src.connect(master);
        voice.formants.forEach((f,i)=>{
          const bp=ctx.createBiquadFilter();bp.type='peaking';bp.frequency.value=f;
-         bp.Q.value=1.1;bp.gain.value=[5,3.5,2][i]||2;
+         bp.Q.value=1.1;bp.gain.value=(voice.formantGains&&voice.formantGains[i])||2;
          const g=ctx.createGain();g.gain.value=0.35;
          src.connect(bp);bp.connect(g);g.connect(master);
        });
-       /* reverberação curta de ambiente, impulso gerado na hora */
-       const wet=ctx.createGain();wet.gain.value=0.12;
+       /* reverberação curta de ambiente, impulso gerado na hora; latido é
+          mais seco, uivo ecoa mais */
+       const wet=ctx.createGain();wet.gain.value=voice.wet??0.12;
        const verb=ctx.createConvolver(),impLen=Math.floor(sr*0.65);
        const imp=ctx.createBuffer(2,impLen,sr);
        for(let ch=0;ch<2;ch++){const d=imp.getChannelData(ch);
@@ -2829,7 +2879,8 @@ async function viewCompanion(){if(!me)return viewAuth();
               superfície do modelo (ele não tem olhos/boca separados) */
            sh.fragmentShader='uniform float uMouth;uniform float uEye;'
              +'uniform vec2 uMouthCenter;uniform vec2 uMouthRadius;uniform float uMouthFront;'
-             +'uniform float uHasEyes;varying vec3 vBibloP;\n'
+             +'uniform float uHasEyes;varying vec3 vBibloP;'
+             +'vec3 bibloEyeColor=vec3(0.0);float bibloEyeMask=0.0;\n'
              +sh.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
              {
                vec3 p=vBibloP;
@@ -2839,34 +2890,73 @@ async function viewCompanion(){if(!me)return viewAuth();
                               (p.y-(uMouthCenter.y-uMouthRadius.y*0.18))/uMouthRadius.y);
                  float mm=(1.0-smoothstep(0.55,1.0,dot(md,md)))*front*uMouth;
                  vec3 cavity=mix(vec3(0.070,0.008,0.014),vec3(0.52,0.11,0.15),
-                                 smoothstep(-0.25,-0.75,md.y));
+                                 1.0-smoothstep(-0.75,-0.25,md.y));
                  diffuseColor.rgb=mix(diffuseColor.rgb,cavity,mm);
                }
                if(uHasEyes>0.5&&uEye>0.003){
-                 float eyeFront=smoothstep(0.68,0.82,p.z);
-                 float lid=0.18+0.82*uEye;
+                 /* Olhos grandes e amendoados da arte da Yumi, alinhados
+                    sobre a linha dos olhos fechados do modelo (não abaixo
+                    dela): a pálpebra de cima sobe abrindo, a íris âmbar
+                    ocupa quase todo o olho e o traço escuro vira o cílio
+                    de cima, com pontinha no canto externo. */
+                 float eyeFront=smoothstep(0.47,0.70,p.z);
+                 float open=uEye*uEye*(3.0-2.0*uEye);
                  for(int i=0;i<2;i++){
-                   float cx=i==0?0.41:0.59;
-                   vec2 ed=vec2((p.x-cx)/0.038,(p.y-0.558)/(0.034*lid));
-                   float er2=dot(ed,ed);
-                   float em=(1.0-smoothstep(0.78,1.0,er2))*eyeFront
-                     *smoothstep(0.0,0.25,uEye);
+                   float side=i==0?-1.0:1.0;
+                   float cx=0.5+side*0.078;
+                   vec2 ed=vec2((p.x-cx)/0.045,(p.y-0.566)/0.039);
+                   float ax=abs(ed.x);
+                   /* formato amendoado: cantos afilados, meio alto */
+                   float halfH=pow(max(0.0,1.0-pow(ax,2.35)),0.52);
+                   float topY=0.82*halfH;
+                   float botY=-0.58*halfH;
+                   /* pálpebra superior subindo conforme abre */
+                   float lidY=mix(-0.55,1.08,open);
+                   float inEye=step(ax,1.0)*step(botY,ed.y)*step(ed.y,min(topY,lidY));
+                   float edge=smoothstep(0.0,0.035,min(min(1.0-ax,ed.y-botY),min(topY,lidY)-ed.y));
+                   float em=inEye*edge*eyeFront*smoothstep(0.0,0.18,uEye);
                    if(em>0.0){
-                     vec3 eyeCol=vec3(0.96,0.93,0.86);
-                     float iris=length(vec2(ed.x*1.25,ed.y*lid));
-                     eyeCol=mix(vec3(0.75,0.29,0.018),eyeCol,smoothstep(0.52,0.66,iris));
-                     eyeCol=mix(vec3(0.88,0.42,0.035),eyeCol,smoothstep(0.34,0.50,iris));
-                     float pupil=length(vec2(ed.x*2.2,ed.y*lid));
-                     eyeCol=mix(vec3(0.012,0.010,0.016),eyeCol,smoothstep(0.26,0.38,pupil));
-                     float spark=length(vec2(ed.x+0.22,(ed.y-0.28)*lid));
-                     eyeCol=mix(vec3(1.0),eyeCol,smoothstep(0.10,0.20,spark));
-                     if(er2>0.78&&ed.y>0.0)eyeCol=vec3(0.016,0.023,0.082);
+                     /* branco só nos cantinhos; o resto é íris */
+                     vec3 eyeCol=vec3(0.80,0.82,0.84);
+                     vec2 ip=vec2(ed.x*1.22,(ed.y-0.01)*0.92);
+                     float iris=length(ip);
+                     vec3 irisCol=mix(vec3(0.62,0.16,0.004),vec3(0.28,0.045,0.001),
+                                      smoothstep(-0.75,0.55,ed.y));
+                     irisCol=mix(vec3(0.10,0.018,0.000),irisCol,
+                                 1.0-smoothstep(0.55,0.92,iris));
+                     eyeCol=mix(irisCol,eyeCol,smoothstep(0.86,0.99,iris));
+                     /* sombra da pálpebra sobre o topo da íris */
+                     eyeCol*=1.0-0.24*smoothstep(0.30,0.80,ed.y)*(1.0-smoothstep(0.75,1.0,iris));
+                     float pupil=length(vec2(ed.x*4.2,(ed.y-0.01)*1.28));
+                     eyeCol=mix(vec3(0.015,0.010,0.018),eyeCol,
+                                smoothstep(0.30,0.46,pupil));
+                     float spark=length(vec2(ed.x+side*0.15,ed.y-0.28));
+                     eyeCol=mix(vec3(1.0),eyeCol,smoothstep(0.055,0.15,spark));
+                     float spark2=length(vec2(ed.x-side*0.18,ed.y+0.24));
+                     eyeCol=mix(vec3(1.0,0.97,0.90),eyeCol,smoothstep(0.03,0.075,spark2));
+                     /* cílio superior acompanhando a curva, mais grosso no
+                        meio e com pontinha levantada no canto externo */
+                     float lashBand=smoothstep(0.015,0.09,topY-ed.y)*(1.0-smoothstep(0.16,0.34,topY-ed.y))
+                       *(0.45+0.55*halfH);
+                     float flick=smoothstep(0.72,1.0,side*ed.x)
+                       *(1.0-smoothstep(0.02,0.22,abs(ed.y-(topY+0.10*(side*ed.x-0.72)))));
+                     float lash=clamp(max(lashBand,flick),0.0,1.0);
+                     eyeCol=mix(eyeCol,vec3(0.012,0.018,0.070),lash*0.96);
+                     /* linhazinha da pálpebra inferior */
+                     float lower=(1.0-smoothstep(0.02,0.13,ed.y-botY))*0.30;
+                     eyeCol=mix(eyeCol,vec3(0.30,0.16,0.08),lower);
                      diffuseColor.rgb=mix(diffuseColor.rgb,eyeCol,em);
+                     bibloEyeColor=eyeCol;bibloEyeMask=max(bibloEyeMask,em);
                    }
                  }
                }
-             }`);
-         };m.customProgramCacheKey=()=>'biblo-voz-v47';});
+             }`)
+             .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+               /* um toque de emissivo achata a sombra do sulco dos olhos
+                  fechados do modelo, para a linha antiga não atravessar
+                  a íris aberta */
+               totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
+         };m.customProgramCacheKey=()=>'biblo-voz-v48';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
@@ -2921,13 +3011,20 @@ async function viewCompanion(){if(!me)return viewAuth();
          if(!document.body.contains(overlay)){removeEventListener('resize',resize);
            renderer.dispose();return;}
          const dt=Math.min(0.05,(now-last)/1000);last=now;
-         /* boca no ritmo da voz; olhos da Yumi abertos enquanto ela canta */
+         /* boca no ritmo da voz; olhos da Yumi abrem logo no toque,
+            ficam abertos durante o latido e fecham suaves depois.
+            A abertura usa o relógio do toque (não o passo do quadro),
+            então abre inteira mesmo se o aparelho der uma engasgada. */
          const voiceT=(now-voiceStart)/1000;
          const mouthTarget=voice?voiceEnv(voice,voiceT):0;
-         const mouthRate=mouthTarget>uniforms.uMouth.value?22:13;
+         const rates=(voice&&voice.mouthRate)||[22,13];
+         const mouthRate=mouthTarget>uniforms.uMouth.value?rates[0]:rates[1];
          uniforms.uMouth.value+=(mouthTarget-uniforms.uMouth.value)*Math.min(1,dt*mouthRate);
-         const eyeTarget=voice&&voice.eyes&&voiceT<voice.duration+0.25?1:0;
-         uniforms.uEye.value+=(eyeTarget-uniforms.uEye.value)*Math.min(1,dt*(eyeTarget?7:3.2));
+         if(voice&&voice.eyes){
+           const openIn=Math.min(1,Math.max(0,voiceT/0.16));
+           const closeOut=Math.min(1,Math.max(0,(voice.duration+0.42-voiceT)/0.30));
+           uniforms.uEye.value=Math.min(openIn,closeOut);
+         }else uniforms.uEye.value=0;
          if(!reduced){
            animTime+=dt;
            uniforms.uTime.value=animTime;
