@@ -1610,7 +1610,7 @@ async function api(req, res, url) {
 /* ---------- servidor estático + API ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary' };
+  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg' };
 /* Modelo 3D real da Yumi (otimizado, ~2,1 MB). No repositório ele viaja em
    base64 (public/yumi.glb.b64, arquivo de texto) porque o push pelo GitHub
    aqui só aceita texto; localmente o binário public/yumi.glb tem prioridade.
@@ -1637,6 +1637,17 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': MIME['.glb'], 'Content-Length': glb.length,
         'Cache-Control': 'public, max-age=31536000, immutable' });
       return res.end(req.method === 'HEAD' ? undefined : glb);
+    }
+    /* Sons dos mascotes (áudios que o Kauan mandou, recortados e
+       normalizados): mesmo esquema dos GLBs — no repositório viajam em
+       base64 (public/sounds/<nome>.mp3.b64), a rota entrega o mp3. */
+    const soundMatch = url.pathname.match(/^\/sounds\/([a-z0-9-]+)\.mp3$/);
+    if (soundMatch) {
+      const mp3 = glbFile(path.join('sounds', soundMatch[1] + '.mp3'));
+      if (!mp3) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Som não encontrado.'); }
+      res.writeHead(200, { 'Content-Type': MIME['.mp3'], 'Content-Length': mp3.length,
+        'Cache-Control': 'public, max-age=31536000, immutable' });
+      return res.end(req.method === 'HEAD' ? undefined : mp3);
     }
     let file = url.pathname === '/' ? '/index.html' : url.pathname;
     const full = path.normalize(path.join(PUBLIC_DIR, file));

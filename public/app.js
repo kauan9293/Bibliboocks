@@ -2584,11 +2584,11 @@ async function viewCompanion(){if(!me)return viewAuth();
       da caixa do GLB, calibradas olhando cada modelo de frente).
       Cada espécie tem uma arquitetura de síntese própria, não só outra
       altura: a Yumi late (pulsos curtos, secos, harmônicos ásperos e
-      ruído de garganta), a Mochi assobia (quase senoide pura, aguda e
-      lisa), o Onyx uiva (arco longo com vibrato) e a Stellaryth faz um
-      rugidinho grave com trinado. Sem arquivo de terceiros e sem gastar
-      créditos. A mesma curva de envelope que molda o som abre e fecha a
-      boca em sincronia. */
+      ruído de garganta). Mochi, Onyx e Stellaryth tocam os áudios que
+      o Kauan mandou (lontra, lobo e dragão, nessa ordem), recortados
+      no trecho mais limpo de cada um e normalizados (biblo-voz-v51);
+      a síntese antiga fica só de reserva se o arquivo não carregar.
+      A boca abre e fecha pelo envelope real do áudio tocando. */
    const BIBLO_VOICES={
      /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
         fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
@@ -2602,18 +2602,18 @@ async function viewCompanion(){if(!me)return viewAuth();
          {start:0.25,dur:0.135,f0:[860,1180,1020,660],gain:0.92},
          {start:0.46,dur:0.12,f0:[900,1220,1050,690],gain:0.85}]},
      'biblo-mochi':{mouth:[0.5,0.672],mouthRadius:[0.052,0.022],mouthFront:0.68,
-       kind:'whistle',duration:0.92,harmonics:[1,0.055,0.014],
+       kind:'whistle',duration:1.88,audio:'/sounds/mochi.mp3?v=51',harmonics:[1,0.055,0.014],
        noise:0.025,rough:0.01,roughRate:5,vibrato:0.011,wet:0.10,
        formants:[2150,3400],formantGains:[2,1.2],mouthRate:[20,12],notes:[
          {start:0.03,dur:0.32,f0:[1500,2050,2380,1900],gain:0.95},
          {start:0.46,dur:0.36,f0:[1650,2250,2520,2050],gain:1}]},
      'biblo-onyx':{mouth:[0.5,0.586],mouthRadius:[0.055,0.026],mouthFront:0.66,
-       kind:'howl',duration:1.60,harmonics:[1,0.38,0.16,0.06],
+       kind:'howl',duration:2.58,audio:'/sounds/onyx.mp3?v=51',harmonics:[1,0.38,0.16,0.06],
        noise:0.055,rough:0.035,roughRate:11,vibrato:0.014,wet:0.16,
        formants:[450,900,1800],formantGains:[4,3,1.8],mouthRate:[16,9],notes:[
          {start:0.02,dur:1.50,f0:[390,610,665,520,365],gain:1}]},
      'biblo-stellaryth':{mouth:[0.5,0.712],mouthRadius:[0.042,0.020],mouthFront:0.84,
-       kind:'dragon',duration:1.40,harmonics:[1,0.65,0.42,0.28,0.16],
+       kind:'dragon',duration:2.62,audio:'/sounds/stellaryth.mp3?v=51',harmonics:[1,0.65,0.42,0.28,0.16],
        ratios:[1,2,3,4.02,5.10],sub:0.5,
        noise:0.20,rough:0.42,roughRate:31,vibrato:0.006,trill:7,wet:0.12,
        formants:[300,700,1500],formantGains:[4.5,3.5,2],mouthRate:[18,11],notes:[
@@ -2621,6 +2621,12 @@ async function viewCompanion(){if(!me)return viewAuth();
    };
    const voice=BIBLO_VOICES[c.catalog_key]||null;
    const voiceEnv=(cfg,t)=>{
+     if(cfg.envData){ /* envelope real do áudio do Kauan, 1 valor a cada 10ms */
+       const i=Math.floor(t/0.01);
+       if(i<0||i>=cfg.envData.length)return 0;
+       const a=cfg.envData[i],b=cfg.envData[Math.min(cfg.envData.length-1,i+1)];
+       return a+(b-a)*((t/0.01)-i);
+     }
      let env=0;
      for(const n of cfg.notes){
        const local=t-n.start,x=local/n.dur; if(x<0||x>1)continue;
@@ -2756,39 +2762,91 @@ async function viewCompanion(){if(!me)return viewAuth();
      if(peak>0){const g=0.84/peak;for(let i=0;i<len;i++)out[i]*=g;}
      return out;
    };
-   let audioCtx=null,voiceSource=null;
-   const playVoice=()=>{
+   let audioCtx=null,voiceSource=null,voiceBufferPromise=null;
+   const ensureAudio=()=>{
+     audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+     if(audioCtx.state==='suspended')audioCtx.resume();
+     return audioCtx;
+   };
+   /* Áudio que o Kauan mandou: baixa e decodifica uma vez (já ao abrir o
+      mascote, para o toque responder na hora) e calcula o envelope real
+      dele (RMS a cada 10ms) para a boca mexer em sincronia. */
+   const loadVoiceBuffer=()=>{
+     if(!voice||!voice.audio)return Promise.resolve(null);
+     if(voiceBufferPromise)return voiceBufferPromise;
+     voiceBufferPromise=(async()=>{
+       const ctx=ensureAudio();
+       const res=await fetch(voice.audio);
+       if(!res.ok)throw new Error('som '+res.status);
+       const buffer=await ctx.decodeAudioData(await res.arrayBuffer());
+       const data=buffer.getChannelData(0),sr=buffer.sampleRate;
+       const hop=Math.round(sr*0.01),env=[];
+       let peak=0;
+       for(let i=0;i<data.length;i+=hop){
+         let sum=0;const end=Math.min(data.length,i+hop);
+         for(let j=i;j<end;j++)sum+=data[j]*data[j];
+         const rms=Math.sqrt(sum/Math.max(1,end-i));
+         env.push(rms);if(rms>peak)peak=rms;
+       }
+       /* normaliza e acentua: sustentação vira boca aberta com variação,
+          silêncio entre chilros fecha a boca */
+       voice.envData=env.map(v=>Math.pow(Math.min(1,Math.max(0,(v/(peak||1)-0.06)/0.94)),0.75));
+       voice.duration=buffer.duration;
+       return buffer;
+     })().catch(()=>{voiceBufferPromise=null;return null;});
+     return voiceBufferPromise;
+   };
+   if(voice&&voice.audio)loadVoiceBuffer(); /* pré-carrega ao abrir */
+   const playVoice=(onStart)=>{
      if(!voice)return;
-     try{
-       audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
-       if(audioCtx.state==='suspended')audioCtx.resume();
-       const ctx=audioCtx,sr=ctx.sampleRate;
-       const samples=renderVoiceSamples(voice,sr);
-       const buffer=ctx.createBuffer(1,samples.length,sr);
-       buffer.getChannelData(0).set(samples);
-       if(voiceSource){try{voiceSource.stop();}catch(e){}}
-       const src=ctx.createBufferSource();src.buffer=buffer;voiceSource=src;
-       const master=ctx.createGain();master.gain.value=0.55;
-       const comp=ctx.createDynamicsCompressor();
-       comp.threshold.value=-18;comp.ratio.value=4;comp.attack.value=0.01;comp.release.value=0.22;
-       src.connect(master);
-       voice.formants.forEach((f,i)=>{
-         const bp=ctx.createBiquadFilter();bp.type='peaking';bp.frequency.value=f;
-         bp.Q.value=1.1;bp.gain.value=(voice.formantGains&&voice.formantGains[i])||2;
-         const g=ctx.createGain();g.gain.value=0.35;
-         src.connect(bp);bp.connect(g);g.connect(master);
+     const startBuffer=(buffer,synth)=>{
+       try{
+         const ctx=ensureAudio();
+         if(voiceSource){try{voiceSource.stop();}catch(e){}}
+         const src=ctx.createBufferSource();src.buffer=buffer;voiceSource=src;
+         const master=ctx.createGain();master.gain.value=synth?0.55:0.9;
+         const comp=ctx.createDynamicsCompressor();
+         comp.threshold.value=-18;comp.ratio.value=4;comp.attack.value=0.01;comp.release.value=0.22;
+         src.connect(master);
+         if(synth){
+           voice.formants.forEach((f,i)=>{
+             const bp=ctx.createBiquadFilter();bp.type='peaking';bp.frequency.value=f;
+             bp.Q.value=1.1;bp.gain.value=(voice.formantGains&&voice.formantGains[i])||2;
+             const g=ctx.createGain();g.gain.value=0.35;
+             src.connect(bp);bp.connect(g);g.connect(master);
+           });
+           /* reverberação curta de ambiente, impulso gerado na hora */
+           const wet=ctx.createGain();wet.gain.value=voice.wet??0.12;
+           const verb=ctx.createConvolver(),impLen=Math.floor(ctx.sampleRate*0.65);
+           const imp=ctx.createBuffer(2,impLen,ctx.sampleRate);
+           for(let ch=0;ch<2;ch++){const d=imp.getChannelData(ch);
+             for(let i=0;i<impLen;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/impLen,2.6);}
+           verb.buffer=imp;master.connect(verb);verb.connect(wet);wet.connect(comp);
+         }
+         master.connect(comp);comp.connect(ctx.destination);
+         if(onStart)onStart();
+         src.start();
+       }catch(e){if(onStart)onStart();/* sem áudio, a boca e os olhos ainda se mexem */}
+     };
+     if(voice.audio){
+       loadVoiceBuffer().then(buffer=>{
+         if(buffer)startBuffer(buffer,false);
+         else{ /* arquivo não carregou: reserva sintetizada, boca pelo envelope dela */
+           voice.envData=null;
+           try{const ctx=ensureAudio(),samples=renderVoiceSamples(voice,ctx.sampleRate);
+             const buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
+             buffer.getChannelData(0).set(samples);startBuffer(buffer,true);
+           }catch(e){if(onStart)onStart();}
+         }
        });
-       /* reverberação curta de ambiente, impulso gerado na hora; latido é
-          mais seco, uivo ecoa mais */
-       const wet=ctx.createGain();wet.gain.value=voice.wet??0.12;
-       const verb=ctx.createConvolver(),impLen=Math.floor(sr*0.65);
-       const imp=ctx.createBuffer(2,impLen,sr);
-       for(let ch=0;ch<2;ch++){const d=imp.getChannelData(ch);
-         for(let i=0;i<impLen;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/impLen,2.6);}
-       verb.buffer=imp;master.connect(verb);verb.connect(wet);wet.connect(comp);
-       master.connect(comp);comp.connect(ctx.destination);
-       src.start();
-     }catch(e){/* sem áudio, a boca e os olhos ainda se mexem */}
+       return;
+     }
+     try{
+       const ctx=ensureAudio(),samples=renderVoiceSamples(voice,ctx.sampleRate);
+       const buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
+       buffer.getChannelData(0).set(samples);
+       startBuffer(buffer,true);
+     }catch(e){if(onStart)onStart();}
    };
    document.body.insertAdjacentHTML('beforeend',`<div class="biblo3d-overlay" id="biblo3dOverlay" role="dialog" aria-modal="true" aria-label="${esc(name)} em 360 graus">
      <button type="button" class="biblo3d-close" id="biblo3dClose" aria-label="Voltar ao catálogo">✕</button>
@@ -3065,7 +3123,7 @@ async function viewCompanion(){if(!me)return viewAuth();
        const endPointer=e=>{pointers.delete(e.pointerId);lastInteract=performance.now();
          if(tap&&e.type==='pointerup'){
            const moved=Math.hypot(e.clientX-tap.x,e.clientY-tap.y),dt=performance.now()-tap.t;
-           if(moved<12&&dt<400){voiceStart=performance.now();playVoice();} /* toque = som da espécie */
+           if(moved<12&&dt<400){playVoice(()=>{voiceStart=performance.now();});} /* toque = som da espécie */
          }
          if(pointers.size<2)pinchDist=0;tap=null;};
        el.addEventListener('pointerup',endPointer);el.addEventListener('pointercancel',endPointer);
