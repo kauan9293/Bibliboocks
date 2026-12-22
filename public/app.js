@@ -2592,12 +2592,13 @@ async function viewCompanion(){if(!me)return viewAuth();
       o mesmo envelope também levanta a cabeça para o uivo (biblo-uivo-v52):
       focinho para o céu, pescoço esticado, peito aberto e orelhas para
       trás, sustentando no auge e voltando no fade-out. Mochi e
-      Stellaryth têm os movimentos de assinatura delas, refeitos
-      bem naturais (biblo-natural-v55) depois que a primeira versão
-      ficou estranha: a lontra sentadinha esfrega as patinhas no
-      rostinho balançando suave enquanto chilra, e a dragão bate as
-      asas girando ao redor do ombro de cada asa — soltando fogo
-      pela boca em sincronia com o rugido (biblo-fogo-v54). */
+      Stellaryth têm os movimentos de assinatura delas: a lontra
+      sentadinha junta as patinhas na frente da barriguinha girando
+      cada bracinho ao redor do ombro, como articulação de verdade,
+      e esfrega uma na outra enquanto chilra (biblo-mochi-patas-v56,
+      depois que transladar a patinha esticava a malha); a dragão
+      bate as asas girando ao redor do ombro de cada asa — soltando
+      fogo pela boca em sincronia com o rugido (biblo-fogo-v54). */
    const BIBLO_VOICES={
      /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
         fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
@@ -2993,11 +2994,16 @@ async function viewCompanion(){if(!me)return viewAuth();
                float breath=sin(t*2.0)*0.5+0.5;
                transformed.z+=breath*0.022*A*wChest*uSize.z;
                transformed.x+=(p.x-0.5)*breath*0.030*A*wChest*uSize.x;
-               /* patinhas da frente alternando, como quem quer brincar */
+               /* patinhas da frente alternando, como quem quer brincar.
+                  Na Mochi durante o chilro quem manda é a articulação
+                  do ombro (abaixo), então esse sobe-e-desce genérico
+                  quase some para não brigar com ela nem esticar a pata */
                float wPaw=(1.0-smoothstep(0.10,0.30,p.y))*smoothstep(0.45,0.85,p.z);
+               float pawIdle=(uSignatureKind>0.5&&uSignatureKind<1.5)
+                 ?1.0-0.88*uSignature:1.0;
                float pawPhase=p.x>0.5?0.0:3.14159;
-               transformed.y+=max(0.0,sin(t*2.8+pawPhase))*0.035*A*wPaw*uSize.y;
-               transformed.z+=max(0.0,cos(t*2.8+pawPhase))*0.018*A*wPaw*uSize.z;
+               transformed.y+=max(0.0,sin(t*2.8+pawPhase))*0.035*A*wPaw*pawIdle*uSize.y;
+               transformed.z+=max(0.0,cos(t*2.8+pawPhase))*0.018*A*wPaw*pawIdle*uSize.z;
                /* Uivo do Onyx: postura de lobo de verdade, por partes.
                   A cabeça gira para trás ao redor da base do pescoço —
                   focinho sobe e aponta para o céu, topo da cabeça e
@@ -3040,21 +3046,22 @@ async function viewCompanion(){if(!me)return viewAuth();
                  transformed.y-=0.016*howl*wHowlEar*uSize.y;
                  transformed.x+=(p.x>0.5?1.0:-1.0)*0.010*howl*wHowlEar*uSize.x;
                }
-               /* Movimentos de assinatura refeitos (biblo-natural-v55),
-                  depois que o Kauan achou a v53 muito estranha: nada de
-                  rolar a lontra deformando a coluna, nada de asa
-                  esticando. Menos é mais — gesto pequeno, rígido por
-                  partes e sem escalar a malha.
-                  Mochi sentadinha esfrega as patinhas no rostinho com
-                  balanço suave; Stellaryth bate as asas girando ao
-                  redor do ombro de cada asa, com a ponta atrasando
-                  (follow-through), enquanto solta fogo no rugido.
+               /* Movimentos de assinatura: nada de rolar a lontra
+                  deformando a coluna, nada de asa esticando e nada de
+                  transladar patinha (biblo-mochi-patas-v56 — era isso
+                  que esticava a moldura do 3D). Menos é mais: gesto
+                  pequeno, girando ao redor da articulação, sem escalar
+                  a malha. A Mochi junta as patinhas na frente da
+                  barriguinha girando cada bracinho no ombro dela e
+                  esfrega uma na outra; a Stellaryth bate as asas
+                  girando ao redor do ombro de cada asa, com a ponta
+                  atrasando (follow-through), enquanto solta fogo.
                   uSignature é a força da postura (envelope filtrado no
                   JS) e uVoiceTime marca o relógio do som. */
                if(uSignature>0.001&&uSignatureKind>0.5){
                  float sig=uSignature*uSignature*(3.0-2.0*uSignature);
                  if(uSignatureKind<1.5){
-                   /* --- Mochi: sentada, esfregando o rostinho --- */
+                   /* --- Mochi: sentada, patinhas juntas esfregando --- */
                    /* balanço suave do tronco ao redor da base: o corpo
                       inteiro acompanha como um pêndulo curtinho, sem
                       dobrar a coluna nem tirar os pés do chão */
@@ -3073,23 +3080,47 @@ async function viewCompanion(){if(!me)return viewAuth();
                      *(1.0-smoothstep(0.58,0.76,p.y))*sig;
                    transformed.z+=0.018*wSit*uSize.z;
                    transformed.y+=0.010*wSit*uSize.y;
-                   /* patinhas sobem só até a bochecha — os bracinhos
-                      dela são curtos, subir até o focinho esticava a
-                      malha. Esfregada em circulozinho, uma de cada vez,
-                      com o peso concentrado na patinha para o braço
-                      acompanhar sem deformar o rosto. */
+                   /* Patinhas como articulação de verdade: cada
+                      bracinho GIRA ao redor do ombro dele — para dentro
+                      (eixo z) e um pouquinho para frente (eixo x) —
+                      juntando as patinhas na frente da barriguinha e
+                      esfregando uma na outra, alternando. Nada de
+                      transladar a patinha para cima: era isso que
+                      esticava a moldura do 3D. O peso é de osso: nasce
+                      pequeno no ombro, cresce ao longo do bracinho e
+                      chega cheio na patinha, com transição bem larga
+                      para o tronco acompanhar sem repuxar. Girar
+                      preserva a distância de cada vértice ao ombro,
+                      então o bracinho se move ligado ao corpo. Os
+                      bracinhos dela são curtos, por isso o gesto é no
+                      peito/barriguinha, não na bochecha. */
                    for(int i=0;i<2;i++){
                      float side=i==0?-1.0:1.0;
-                     vec3 pawC=vec3(0.5+side*0.235,0.345,0.72);
-                     vec3 pd=(p-pawC)/vec3(0.115,0.145,0.24);
-                     float wPawRub=exp(-dot(pd,pd)*1.35)*sig;
-                     float rubPhase=uVoiceTime*10.5+(i==0?0.0:3.14159);
-                     transformed.x+=(-side*0.060
-                       +sin(rubPhase)*0.011)*wPawRub*uSize.x;
-                     transformed.y+=(0.178
-                       +cos(rubPhase)*0.012)*wPawRub*uSize.y;
-                     transformed.z+=(0.038
-                       +abs(sin(rubPhase))*0.008)*wPawRub*uSize.z;
+                     float outward=side*(p.x-0.5);
+                     float wPawBone=smoothstep(0.10,0.24,outward)
+                       *(1.0-smoothstep(0.34,0.46,outward))
+                       *smoothstep(0.38,0.68,p.z)
+                       *(1.0-smoothstep(0.88,1.0,p.z))
+                       *smoothstep(0.14,0.24,p.y)
+                       *(1.0-smoothstep(0.48,0.58,p.y));
+                     wPawBone*=0.22+0.78*(1.0-smoothstep(0.33,0.475,p.y));
+                     float rubPhase=uVoiceTime*11.5+(i==0?0.0:3.14159);
+                     float pawAngleZ=-side*(0.34+0.065*sin(rubPhase))*sig;
+                     float pawAngleX=(-0.19-0.045*cos(rubPhase))*sig;
+                     vec3 shoulder=vec3(uMin.x+uSize.x*(0.5+side*0.255),
+                                        uMin.y+uSize.y*0.475,
+                                        uMin.z+uSize.z*0.63);
+                     vec3 pawRel=transformed-shoulder;
+                     float az=pawAngleZ*wPawBone;
+                     float cz=cos(az),sz=sin(az);
+                     pawRel=vec3(pawRel.x*cz-pawRel.y*sz,
+                                 pawRel.x*sz+pawRel.y*cz,pawRel.z);
+                     float ax=pawAngleX*wPawBone;
+                     float cx=cos(ax),sx=sin(ax);
+                     pawRel=vec3(pawRel.x,
+                                 pawRel.y*cx-pawRel.z*sx,
+                                 pawRel.y*sx+pawRel.z*cx);
+                     transformed=shoulder+pawRel;
                    }
                    /* cabecinha inclinando de um lado para o outro,
                       acompanhando a esfregada, ao redor do pescoço */
@@ -3268,7 +3299,7 @@ async function viewCompanion(){if(!me)return viewAuth();
                   fechados do modelo, para a linha antiga não atravessar
                   a íris aberta */
                totalEmissiveRadiance+=bibloEyeColor*bibloEyeMask*0.34;`);
-         };m.customProgramCacheKey=()=>'biblo-natural-v55';});
+         };m.customProgramCacheKey=()=>'biblo-mochi-patas-v56';});
        });
        /* enquadra: centraliza e escala para altura ~2 */
        const box=new THREE.Box3().setFromObject(model);
@@ -3465,7 +3496,7 @@ async function viewCompanion(){if(!me)return viewAuth();
          }else uniforms.uHowl.value=0;
          /* Posturas de assinatura da Mochi e da Stellaryth, pelo mesmo
             envelope do áudio. A Mochi levanta as patinhas no primeiro
-            chilro, segue esfregando o rostinho durante o silêncio
+            chilro, segue esfregando as patinhas durante o silêncio
             entre os dois chilros (a linha do tempo segura a postura,
             o envelope dá o pulso) e abaixa no fim. A Stellaryth abre
             as asas conforme o rugido sobe e fecha no decaimento. */
