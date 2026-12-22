@@ -2590,13 +2590,17 @@ async function viewCompanion(){if(!me)return viewAuth();
       créditos. A mesma curva de envelope que molda o som abre e fecha a
       boca em sincronia. */
    const BIBLO_VOICES={
+     /* Yumi: latido triplo de raposa ("wow-wow-wow") por síntese
+        fonte-filtro (biblo-voz-v50): fonte glotal áspera com jitter,
+        shimmer e períodos irregulares passando por formantes que se
+        movem como a boca abrindo e fechando. Senoides puras soavam
+        eletrônicas; é a rouquidão + formante móvel que faz soar bicho. */
      'biblo-yumi':{mouth:[0.5,0.512],mouthRadius:[0.040,0.020],mouthFront:0.68,eyes:true,
-       kind:'bark',duration:0.74,harmonics:[1,0.72,0.48,0.32,0.20,0.12,0.07],
-       noise:0.62,rough:0.48,roughRate:63,vibrato:0.0015,wet:0.045,
-       formants:[650,1250,2500],formantGains:[4,5,3],mouthRate:[38,20],notes:[
-         {start:0.015,dur:0.155,f0:[980,760,520],gain:1},
-         {start:0.235,dur:0.145,f0:[1040,820,560],gain:0.92},
-         {start:0.445,dur:0.175,f0:[920,700,470],gain:0.86}]},
+       kind:'foxbark',duration:0.64,wet:0.03,
+       formants:[],formantGains:[],mouthRate:[42,24],notes:[
+         {start:0.02,dur:0.15,f0:[820,1120,980,640],gain:1},
+         {start:0.25,dur:0.135,f0:[860,1180,1020,660],gain:0.92},
+         {start:0.46,dur:0.12,f0:[900,1220,1050,690],gain:0.85}]},
      'biblo-mochi':{mouth:[0.5,0.672],mouthRadius:[0.052,0.022],mouthFront:0.68,
        kind:'whistle',duration:0.92,harmonics:[1,0.055,0.014],
        noise:0.025,rough:0.01,roughRate:5,vibrato:0.011,wet:0.10,
@@ -2621,8 +2625,12 @@ async function viewCompanion(){if(!me)return viewAuth();
      for(const n of cfg.notes){
        const local=t-n.start,x=local/n.dur; if(x<0||x>1)continue;
        let e=0;
-       if(cfg.kind==='bark'){
-         /* latido: ataque de poucos milissegundos e queda seca */
+       if(cfg.kind==='foxbark'){
+         /* latido de raposa: pico cedo, queda seca, flutter de articulação */
+         e=Math.min(1,local/0.006)*(0.22+0.78*Math.exp(-3.4*x));
+         e*=Math.pow(Math.min(1,(1-x)/0.18),0.6);
+         e*=1-0.16*Math.sin(2*Math.PI*58*local+1)*Math.sin(Math.PI*x);
+       }else if(cfg.kind==='bark'){
          e=Math.min(1,local/0.006)*Math.exp(-3.1*x);
        }else if(cfg.kind==='whistle'){
          /* assobio: entra e sai liso, como ar passando */
@@ -2651,7 +2659,59 @@ async function viewCompanion(){if(!me)return viewAuth();
    /* Renderiza as amostras da voz (puro, sem DOM): o playVoice só toca o
       buffer. Separado assim dá para medir ataque/ruído/altura de cada
       espécie e garantir que latido não vire assobio. */
+   /* Latido de raposa por fonte-filtro: pulso glotal assimétrico
+      (fechamento brusco das pregas) com jitter/shimmer por período e
+      períodos ocasionalmente fracos (rouquidão/caos do latido real),
+      aspiração ruidosa modulada pelo ciclo e três formantes que sobem
+      quando a boca abre e descem quando fecha — o "wow" da raposa.
+      Parâmetros das referências de Vulpes vulpes: f0 ~0,7-1,0 kHz,
+      notas curtas (<0,25s) em série de três, espectro até ~3,6 kHz. */
+   const renderFoxBark=(cfg,sr)=>{
+     const len=Math.ceil(sr*(cfg.duration+0.18)),out=new Float32Array(len);
+     let seed=987654321;
+     const rand=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/1073741824-1;};
+     const gauss=()=>(rand()+rand()+rand())/1.732;
+     const res=[[0,0],[0,0],[0,0]]; /* [y1,y2] de cada formante */
+     let phase=0,jitter=1,shimmer=1,pgain=1,chaos=0,lp=0,nlp=0,dcX=0,dcY=0,peak=0;
+     for(let i=0;i<len;i++){
+       const t=i/sr,env=voiceEnv(cfg,t);
+       let xn=0;
+       for(const n of cfg.notes){const l=t-n.start;
+         if(l>=0&&l<n.dur)xn=l/n.dur;}
+       let exc=0;
+       if(env>0.0001){
+         phase+=voicePitch(cfg,t)*jitter/sr;
+         if(phase>=1){phase-=1;jitter=1+gauss()*0.02;shimmer=1+gauss()*0.16;
+           pgain=rand()>0.56?0.65:1;chaos=gauss()*0.5;}
+         const p=((phase+0.012*chaos*Math.sin(Math.PI*xn))%1+1)%1;
+         let src=p<0.60?Math.pow(Math.sin(Math.PI*p/0.60),1.1)
+                       :-0.9*Math.exp(-(p-0.60)/0.05);
+         src*=shimmer*pgain;
+         const white=rand();nlp+=0.30*(white-nlp);
+         const noise=(white-nlp)*0.55*(0.35+0.65*Math.sin(Math.PI*Math.min(p/0.60,1)));
+         exc=src+noise;
+       }
+       const openAmt=Math.pow(Math.sin(Math.PI*Math.min(1,xn*1.2)),0.8);
+       const F=[540+460*openAmt,1120+560*openAmt,2300+600*openAmt];
+       const BW=[260,420,680],G=[1,0.75,0.45];
+       let v=0;
+       for(let k=0;k<3;k++){
+         const r=Math.exp(-Math.PI*BW[k]/sr),c=2*r*Math.cos(2*Math.PI*F[k]/sr);
+         const y=(1-r)*exc+c*res[k][0]-r*r*res[k][1];
+         res[k][1]=res[k][0];res[k][0]=y;v+=G[k]*y;
+       }
+       lp+=0.16*(exc-lp);
+       v=(v*1.35+lp*0.30)*env;
+       /* bloqueia DC do pulso assimétrico sem tirar o corpo */
+       const hp=v-dcX+0.995*dcY;dcX=v;dcY=hp;
+       out[i]=Math.tanh(hp*0.9);
+       peak=Math.max(peak,Math.abs(out[i]));
+     }
+     if(peak>0){const g=0.85/peak;for(let i=0;i<len;i++)out[i]*=g;}
+     return out;
+   };
    const renderVoiceSamples=(cfg,sr)=>{
+     if(cfg.kind==='foxbark')return renderFoxBark(cfg,sr);
      const len=Math.ceil(sr*(cfg.duration+0.25)),out=new Float32Array(len);
      let phase=0,phaseDetune=0,noiseLp=0,noiseHp=0,seed=22222,peak=0;
      const rand=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/1073741824-1;};
