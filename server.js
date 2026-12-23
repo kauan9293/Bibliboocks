@@ -27,7 +27,7 @@ const ID_TABLES = new Set(['users','books','shelves','diary','posts','comments',
   'notifications','reports','releases','author_workspace','conversations','messages','rooms','room_posts',
   'polls','poll_options','companions','map_pins','encyclopedia','catalog_requests','catalog_history',
   'editions','highlights','purchase_links','gallery','moods','support_tickets','announcements',
-  'opportunities','extra_materials','verification_requests','activity_log','password_resets']);
+  'opportunities','extra_materials','verification_requests','activity_log','password_resets','catalog_terms']);
 const NOW_PG = "to_char(now() AT TIME ZONE 'utc','YYYY-MM-DD HH24:MI:SS')";
 function pgSql(sql) {
   let s = String(sql);
@@ -1069,8 +1069,12 @@ async function migrateNewClassics() {
     } else {
       /* Só os dados do catálogo oficial; nunca apaga nem altera dados
          de usuários ligados ao livro (biblioteca, diário, posição). */
+      /* classificação e avisos editados pelo admin não voltam ao
+         padrão do catálogo a cada boot (v75) */
       await dbRun(`UPDATE books SET title=?,author=?,synopsis=?,genre=?,pages=?,year=?,
-        cover_url=?,publisher=?,age_rating=?,triggers=? WHERE id=?`,
+        cover_url=?,publisher=?,
+        age_rating=CASE WHEN age_rating IS NULL OR age_rating='' THEN ? ELSE age_rating END,
+        triggers=CASE WHEN triggers IS NULL THEN ? ELSE triggers END WHERE id=?`,
         c.title, c.author, c.synopsis, c.genre, c.pages, c.year,
         seedCover(c.isbn), c.publisher, c.age_rating, c.triggers, existing.id);
       book = await dbGet('SELECT * FROM books WHERE id=?', existing.id);
@@ -1379,6 +1383,327 @@ async function fetchAmazonBook(asin) {
     return { title, author, synopsis };
   } catch { return null; }
 }
+
+/* ---------- tropes + gatilhos (v75) ----------
+   Catálogo padronizado único (catalog_terms: kind 'trope' ou
+   'gatilho'), com descrição em português e página própria.
+   - Livro tem várias tropes e vários gatilhos (book_tropes /
+     book_triggers); só termo APROVADO pode ser vinculado.
+   - Autor/editora (e admin) sugerem termo novo: entra 'pendente',
+     invisível para leitores e não vinculável, até o admin aprovar
+     na fila de moderação (MOD_KINDS trope_suggestion /
+     gatilho_suggestion). Sugestão do próprio admin já nasce aprovada.
+   - O campo livre antigo books.triggers é migrado sem perder dado:
+     cada item separado por vírgula que casa com o catálogo (mapa de
+     apelidos abaixo) vira vínculo e sai do texto; o que não casa
+     continua no texto e segue exibido como "outros avisos (texto
+     livre antigo)" na página do livro. Rodar de novo não duplica.
+   - Preferência de ocultação (user_hidden_triggers) é privada:
+     filtra busca/Explorar/recomendações no servidor para aquela
+     pessoa e nunca aparece em resposta pública nem para terceiros.
+   - Trope favoritada (user_favorite_tropes) gera notificação
+     interna quando um livro aprovado entra na trope.
+   - books.nationality: nacionalidade do autor(a), editável no
+     cadastro/edição; os clássicos do catálogo inicial ganham o
+     dado factual conhecido por ISBN (só onde estava vazio). */
+const TROPE_SEED = [
+  ['Enemies to Lovers', 'Personagens que começam como rivais ou inimigos e, ao longo da história, se apaixonam.'],
+  ['Fake Dating', 'Um namoro de mentira, combinado por conveniência, que aos poucos vira sentimento de verdade.'],
+  ['Friends to Lovers', 'Amigos (muitas vezes melhores amigos) que percebem que o carinho virou amor.'],
+  ['Forbidden Love', 'Um amor proibido pelas regras, pela família, pela sociedade ou pelas circunstâncias.'],
+  ['Slow Burn', 'A tensão romântica cresce devagar, capítulo a capítulo, até finalmente acontecer.'],
+  ['Age Gap', 'Romance entre pessoas com uma diferença de idade significativa.'],
+  ['Found Family', 'Personagens que encontram, em amigos e aliados, a família que escolheram.'],
+  ['Grumpy x Sunshine', 'Uma pessoa mal-humorada e fechada encontra alguém ensolarado e otimista — e os opostos se atraem.'],
+  ['Segunda Chance', 'Um amor do passado ganha uma nova oportunidade de dar certo.'],
+  ['Casamento de Conveniência', 'Um casamento arranjado ou por contrato, sem amor no início, que muda com a convivência.'],
+  ['Amor à Primeira Vista', 'A paixão acontece logo no primeiro encontro.'],
+  ['Triângulo Amoroso', 'Uma pessoa dividida entre dois interesses amorosos.'],
+  ['Proximidade Forçada', 'As circunstâncias obrigam os personagens a conviver de perto — mesma casa, viagem, trabalho ou até uma cama só.'],
+  ['Ele se Apaixona Primeiro', 'Ele percebe (e muitas vezes demonstra) que está apaixonado bem antes dela.'],
+  ['Toque nela e morra', 'O protagonista protetor e possessivo deixa claro: ninguém mexe com ela.'],
+  ['Dark Romance', 'Romance sombrio, com temas pesados e relacionamentos intensos ou moralmente cinzentos.'],
+  ['Máfia', 'Romance ambientado no mundo do crime organizado, com suas regras e perigos.'],
+  ['Romance de Época', 'História de amor ambientada em outra época, com os costumes e limites daquele tempo.'],
+  ['Namoro Secreto', 'O relacionamento precisa ficar escondido de todo mundo.'],
+  ['Chefe e Funcionária', 'Romance no ambiente de trabalho, entre chefia e equipe.'],
+];
+const TRIGGER_SEED = [
+  ['Violência doméstica', 'Agressões ou controle dentro de casa ou de um relacionamento.'],
+  ['Abuso psicológico', 'Manipulação, humilhação, chantagem emocional ou controle mental sobre outra pessoa.'],
+  ['Violência sexual', 'Abuso ou agressão de natureza sexual, sem consentimento.'],
+  ['Luto', 'Morte de alguém querido e o processo de lidar com a perda.'],
+  ['Automutilação', 'Personagem que se machuca de propósito.'],
+  ['Suicídio', 'Pensamentos, tentativas ou morte por suicídio.'],
+  ['Gravidez', 'Gravidez presente na história, planejada ou não.'],
+  ['Drogas', 'Uso, tráfico ou dependência de drogas e outras substâncias.'],
+  ['Transtornos alimentares', 'Anorexia, bulimia ou relação adoecida com comida e corpo.'],
+  ['Violência física', 'Agressões, brigas, batalhas ou cenas de violência corporal.'],
+  ['Abuso infantil', 'Violência ou abuso contra crianças.'],
+  ['Morte de animal', 'Um animal querido morre ao longo da história.'],
+  ['Doença terminal', 'Doença grave sem cura, com a proximidade da morte presente na narrativa.'],
+];
+const slugifyTerm = name => String(name || '').trim().toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+const normText = s => String(s || '').toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/* Apelidos do campo livre antigo -> slug do catálogo. Só mapeia o
+   que casa de verdade; o resto fica preservado no texto livre. */
+const LEGACY_TRIGGER_ALIASES = {
+  'violencia': 'violencia-fisica',
+  'violencia fisica': 'violencia-fisica',
+  'violencia (batalhas)': 'violencia-fisica',
+  'batalhas': 'violencia-fisica',
+  'violencia domestica': 'violencia-domestica',
+  'violencia sexual': 'violencia-sexual',
+  'abuso psicologico': 'abuso-psicologico',
+  'abuso emocional': 'abuso-psicologico',
+  'luto': 'luto',
+  'automutilacao': 'automutilacao',
+  'suicidio': 'suicidio',
+  'gravidez': 'gravidez',
+  'drogas': 'drogas',
+  'transtornos alimentares': 'transtornos-alimentares',
+  'transtorno alimentar': 'transtornos-alimentares',
+  'abuso infantil': 'abuso-infantil',
+  'morte de animal': 'morte-de-animal',
+  'doenca terminal': 'doenca-terminal',
+};
+/* Nacionalidade factual dos autores do catálogo inicial (por ISBN
+   da edição brasileira cadastrada); só preenche onde está vazio. */
+const SEED_NATIONALITIES = {
+  '9788572322648':'brasileira','9788572322556':'brasileira','9788520924429':'brasileira',
+  '9788535914064':'brasileira','9788503009494':'brasileira','9788572322624':'brasileira',
+  '9788535914842':'britânica','9788572328824':'britânica','9788532511010':'britânica',
+  '9788595084742':'britânica','9788595084759':'britânica','9788598078359':'estadunidense',
+  '9788579800248':'estadunidense','9788580572264':'estadunidense','9788522005231':'francesa',
+  '9788576653721':'brasileira','9788501010836':'colombiana','9788573265368':'russa',
+  '9788594541475':'irlandesa','9788525056101':'britânica','9788572328381':'britânica',
+  '9788575421133':'estadunidense','9788580573469':'australiana','9788580573018':'estadunidense',
+  '9788501112516':'estadunidense','9786580309313':'brasileira','9786558380543':'britânica',
+  '9788572328411':'britânica','9788525406682':'brasileira','9788534234764':'brasileira',
+  '9788563560148':'brasileira','9788525406750':'brasileira','9788508154210':'brasileira',
+  '9788582850343':'brasileira','9788574806686':'brasileira','9788502067196':'brasileira',
+};
+async function migrateTermsV75() {
+  try { await dbRun("ALTER TABLE books ADD COLUMN nationality TEXT DEFAULT ''"); } catch {}
+  await dbExec(`CREATE TABLE IF NOT EXISTS catalog_terms(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, slug TEXT NOT NULL,
+      name TEXT NOT NULL, description TEXT DEFAULT '', status TEXT DEFAULT 'pendente',
+      suggested_by INTEGER, decided_by INTEGER, decision_note TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now')), decided_at TEXT DEFAULT '',
+      UNIQUE(kind, slug));
+    CREATE TABLE IF NOT EXISTS book_tropes(
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      trope_id INTEGER NOT NULL REFERENCES catalog_terms(id) ON DELETE CASCADE,
+      PRIMARY KEY(book_id, trope_id));
+    CREATE TABLE IF NOT EXISTS book_triggers(
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      trigger_id INTEGER NOT NULL REFERENCES catalog_terms(id) ON DELETE CASCADE,
+      PRIMARY KEY(book_id, trigger_id));
+    CREATE TABLE IF NOT EXISTS user_hidden_triggers(
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      trigger_id INTEGER NOT NULL REFERENCES catalog_terms(id) ON DELETE CASCADE,
+      PRIMARY KEY(user_id, trigger_id));
+    CREATE TABLE IF NOT EXISTS user_favorite_tropes(
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      trope_id INTEGER NOT NULL REFERENCES catalog_terms(id) ON DELETE CASCADE,
+      created_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(user_id, trope_id));
+    CREATE INDEX IF NOT EXISTS idx_book_tropes_trope ON book_tropes(trope_id);
+    CREATE INDEX IF NOT EXISTS idx_book_triggers_trigger ON book_triggers(trigger_id);
+    CREATE INDEX IF NOT EXISTS idx_catalog_terms_kind_status ON catalog_terms(kind, status);
+    CREATE INDEX IF NOT EXISTS idx_fav_tropes_trope ON user_favorite_tropes(trope_id);`);
+  /* seed idempotente: um upsert só com os dois catálogos */
+  const seedRows = [
+    ...TROPE_SEED.map(([name, description]) => ['trope', slugifyTerm(name), name, description]),
+    ...TRIGGER_SEED.map(([name, description]) => ['gatilho', slugifyTerm(name), name, description]),
+  ];
+  const values = seedRows.map(() => "(?,?,?,?,'aprovada')").join(',');
+  await dbRun(`INSERT INTO catalog_terms(kind,slug,name,description,status) VALUES ${values}
+    ON CONFLICT(kind,slug) DO UPDATE SET name=excluded.name,
+      description=excluded.description, status='aprovada'`,
+    ...seedRows.flat());
+  /* nacionalidade conhecida do catálogo inicial (só onde vazio) */
+  const natEntries = Object.entries(SEED_NATIONALITIES);
+  const natCases = natEntries.map(() => 'WHEN ? THEN ?').join(' ');
+  await dbRun(`UPDATE books SET nationality=CASE isbn ${natCases} ELSE nationality END
+    WHERE (nationality IS NULL OR nationality='') AND isbn IN (${natEntries.map(() => '?').join(',')})`,
+    ...natEntries.flatMap(([i, n]) => [i, n]), ...natEntries.map(([i]) => i));
+  /* campo livre antigo -> vínculos do catálogo, sem perder o resto */
+  const legacyBooks = await dbAll(
+    "SELECT id, triggers FROM books WHERE triggers IS NOT NULL AND triggers<>''");
+  if (legacyBooks.length) {
+    const approved = await dbAll(
+      "SELECT id, slug FROM catalog_terms WHERE kind='gatilho' AND status='aprovada'");
+    const bySlug = new Map(approved.map(t => [t.slug, t.id]));
+    for (const b of legacyBooks) {
+      const tokens = String(b.triggers).split(/[,;]/).map(t => t.trim()).filter(Boolean);
+      const kept = [];
+      for (const token of tokens) {
+        const slug = LEGACY_TRIGGER_ALIASES[normText(token)] || slugifyTerm(token);
+        const termId = bySlug.get(slug);
+        if (termId) await dbRun(
+          'INSERT OR IGNORE INTO book_triggers(book_id,trigger_id) VALUES(?,?)', b.id, termId);
+        else kept.push(token);
+      }
+      const rest = kept.join(', ');
+      if (rest !== b.triggers)
+        await dbRun('UPDATE books SET triggers=? WHERE id=?', rest, b.id);
+    }
+  }
+}
+/* Filtro de ocultação pessoal: fragmento SQL com o id inteiro do
+   usuário (nunca texto vindo do cliente). Sem login, sem filtro. */
+function hiddenTriggerFilter(user, alias = '') {
+  if (!user) return '';
+  return ` AND NOT EXISTS (SELECT 1 FROM book_triggers bt_h
+    JOIN user_hidden_triggers uht ON uht.trigger_id=bt_h.trigger_id
+    WHERE bt_h.book_id=${alias}id AND uht.user_id=${Number(user.id) || 0})`;
+}
+const AGE_RATINGS = ['Livre', '10', '12', '14', '16', '18'];
+function normAgeRating(v) {
+  const raw = String(v ?? '').trim();
+  if (!raw) return 'Livre';
+  const low = normText(raw);
+  if (low === 'livre' || low === 'l') return 'Livre';
+  const m = low.match(/^(10|12|14|16|18)(\s*anos?|\+)?$/);
+  if (m) return m[1];
+  if (low === 'adulto') return '18';
+  /* texto curto validado (ex.: "12+", "juvenil") */
+  if (raw.length <= 20 && /^[\p{L}\p{N} +.\-]+$/u.test(raw)) return raw;
+  return null;
+}
+/* Valida ids de termos: só aprovados e do tipo certo podem vincular.
+   Sugestão pendente/recusada ou id inventado = erro, nada é gravado. */
+async function validateTermIds(ids, kind) {
+  if (ids === undefined || ids === null) return { ids: null };
+  if (!Array.isArray(ids)) return { error: 'Lista de tropes/gatilhos inválida.' };
+  const clean = [...new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  if (clean.length !== ids.length && ids.some(x => !Number.isInteger(Number(x)) || Number(x) <= 0))
+    return { error: 'Lista de tropes/gatilhos inválida.' };
+  if (clean.length > 30) return { error: 'Muitos itens selecionados (máximo 30).' };
+  if (!clean.length) return { ids: [] };
+  const rows = await dbAll(`SELECT id FROM catalog_terms
+    WHERE kind=? AND status='aprovada' AND id IN (${clean.map(() => '?').join(',')})`,
+    kind, ...clean);
+  if (rows.length !== clean.length)
+    return { error: kind === 'trope'
+      ? 'Uma das tropes selecionadas não está no catálogo aprovado.'
+      : 'Um dos gatilhos selecionados não está no catálogo aprovado.' };
+  return { ids: clean };
+}
+async function setBookTerms(bookId, tropeIds, triggerIds) {
+  const addedTropes = [];
+  if (tropeIds) {
+    const before = new Set((await dbAll(
+      'SELECT trope_id FROM book_tropes WHERE book_id=?', bookId)).map(r => r.trope_id));
+    await dbRun('DELETE FROM book_tropes WHERE book_id=?', bookId);
+    for (const id of tropeIds) {
+      await dbRun('INSERT OR IGNORE INTO book_tropes(book_id,trope_id) VALUES(?,?)', bookId, id);
+      if (!before.has(id)) addedTropes.push(id);
+    }
+  }
+  if (triggerIds) {
+    await dbRun('DELETE FROM book_triggers WHERE book_id=?', bookId);
+    for (const id of triggerIds)
+      await dbRun('INSERT OR IGNORE INTO book_triggers(book_id,trigger_id) VALUES(?,?)', bookId, id);
+  }
+  return addedTropes;
+}
+/* Avisa quem favoritou as tropes quando um livro APROVADO entra
+   nelas. Quem ocultou algum gatilho do livro não recebe o aviso. */
+async function notifyTropeFollowers(book, tropeIds, actorId) {
+  if (!book || !tropeIds?.length || book.mod_status !== 'aprovado') return;
+  const rows = await dbAll(`SELECT uft.user_id, t.name AS trope_name
+    FROM user_favorite_tropes uft JOIN catalog_terms t ON t.id=uft.trope_id
+    WHERE uft.trope_id IN (${tropeIds.map(() => '?').join(',')})
+      AND NOT EXISTS (SELECT 1 FROM book_triggers bt
+        JOIN user_hidden_triggers uht ON uht.trigger_id=bt.trigger_id
+        WHERE bt.book_id=? AND uht.user_id=uft.user_id)`, ...tropeIds, book.id);
+  const byUser = new Map();
+  for (const r of rows) {
+    if (r.user_id === actorId || r.user_id === book.created_by) continue;
+    if (!byUser.has(r.user_id)) byUser.set(r.user_id, []);
+    byUser.get(r.user_id).push(r.trope_name);
+  }
+  for (const [userId, names] of byUser)
+    await notify(userId,
+      `Novo livro numa trope que você acompanha (${names.join(', ')}): “${book.title}”, de ${book.author}.`,
+      '#/livro/' + book.id, 'tropes',
+      { actor_id: actorId || null, push_title: 'Nova leitura na sua trope',
+        push_body: `${book.title} · ${names.join(', ')}` });
+}
+/* Sugestão automática por palavras-chave locais (PT/EN) sobre a
+   sinopse — regras honestas, sem IA externa. Só sugere; nada é
+   vinculado sem a pessoa confirmar na revisão. */
+const TERM_KEYWORD_RULES = {
+  'enemies-to-lovers': ['enemies to lovers', 'de inimigos a amantes', 'inimigos que se apaixonam', 'rivais que se apaixonam', 'odio e amor', 'se odeiam'],
+  'fake-dating': ['fake dating', 'namoro de mentira', 'namoro falso', 'fingem namorar', 'fingir um namoro', 'relacionamento de fachada', 'namoro de fachada'],
+  'friends-to-lovers': ['friends to lovers', 'de amigos a amantes', 'melhores amigos que se apaixonam', 'amigos de infancia que se apaixonam'],
+  'forbidden-love': ['forbidden love', 'amor proibido', 'relacionamento proibido', 'paixao proibida'],
+  'slow-burn': ['slow burn', 'queima lenta', 'aos poucos se apaixonam', 'lentamente se apaixona', 'se apaixonam aos poucos'],
+  'age-gap': ['age gap', 'diferenca de idade', 'anos mais velho', 'muito mais velho que ela', 'muito mais velha que ele'],
+  'found-family': ['found family', 'familia encontrada', 'familia que escolheu', 'familia escolhida', 'familia que eles escolheram'],
+  'grumpy-x-sunshine': ['grumpy', 'mal-humorado e ensolarada', 'mal-humorado e otimista', 'sunshine'],
+  'segunda-chance': ['segunda chance', 'second chance', 'ex-namorado', 'ex-namorada', 'ex-marido', 'ex-esposa', 'anos depois se reencontram'],
+  'casamento-de-conveniencia': ['casamento de conveniencia', 'casamento arranjado', 'casamento por contrato', 'marriage of convenience', 'arranged marriage', 'casam por conveniencia'],
+  'amor-a-primeira-vista': ['amor a primeira vista', 'love at first sight', 'a primeira vista'],
+  'triangulo-amoroso': ['triangulo amoroso', 'love triangle', 'dividida entre dois', 'entre dois amores'],
+  'proximidade-forcada': ['proximidade forcada', 'forced proximity', 'presos juntos', 'dividir o mesmo teto', 'so ha uma cama', 'only one bed', 'mesma casa'],
+  'ele-se-apaixona-primeiro': ['ele se apaixona primeiro', 'he falls first', 'apaixonado por ela desde', 'ele ja estava apaixonado'],
+  'toque-nela-e-morra': ['touch her and die', 'toque nela', 'ninguem toca nela', 'protetor possessivo'],
+  'dark-romance': ['dark romance', 'romance sombrio'],
+  'mafia': ['mafia', 'crime organizado', 'chefao da mafia'],
+  'romance-de-epoca': ['romance de epoca', 'seculo xix', 'era vitoriana', 'regencia inglesa'],
+  'namoro-secreto': ['namoro secreto', 'relacionamento secreto', 'secret relationship', 'escondem o namoro'],
+  'chefe-e-funcionaria': ['chefe e funcionaria', 'seu chefe', 'nova chefe', 'workplace romance'],
+  'violencia-domestica': ['violencia domestica', 'domestic violence', 'relacionamento abusivo', 'marido abusivo', 'agressoes do marido', 'abusive husband', 'abusive relationship'],
+  'abuso-psicologico': ['abuso psicologico', 'abuso emocional', 'manipulacao emocional', 'gaslighting', 'psychological abuse', 'emotional abuse'],
+  'violencia-sexual': ['violencia sexual', 'abuso sexual', 'estupro', 'sexual assault', 'sexual abuse'],
+  'luto': ['luto', 'grief', 'mourning', 'viuva', 'viuvo', 'morte da mae', 'morte do pai', 'perdeu o marido', 'perdeu a esposa'],
+  'automutilacao': ['automutilacao', 'self-harm', 'self harm', 'se corta', 'se machuca de proposito'],
+  'suicidio': ['suicidio', 'suicide', 'tirou a propria vida', 'tentativa de suicidio'],
+  'gravidez': ['gravidez', 'gravida', 'pregnancy', 'pregnant', 'esperando um bebe'],
+  'drogas': ['drogas', 'dependencia quimica', 'vicio em drogas', 'drug addiction', 'trafico de drogas'],
+  'transtornos-alimentares': ['anorexia', 'bulimia', 'transtorno alimentar', 'eating disorder'],
+  'violencia-fisica': ['violencia', 'agressao', 'espancamento', 'violence', 'batalhas sangrentas'],
+  'abuso-infantil': ['abuso infantil', 'child abuse', 'abusada na infancia', 'abusado na infancia'],
+  'morte-de-animal': ['morte do cachorro', 'cachorro morre', 'morte de animal', 'dog dies', 'morte da cachorra'],
+  'doenca-terminal': ['doenca terminal', 'cancer terminal', 'terminal illness', 'doenca incuravel', 'poucos meses de vida'],
+};
+async function suggestTermsFromSynopsis(book) {
+  const synopsis = String(book?.synopsis || '').trim();
+  if (!synopsis) return null;
+  const text = ' ' + normText(synopsis).replace(/[^a-z0-9]+/g, ' ') + ' ';
+  const terms = await dbAll(
+    "SELECT id,kind,slug,name FROM catalog_terms WHERE status='aprovada'");
+  const linked = new Set((await dbAll(
+    `SELECT trope_id AS id FROM book_tropes WHERE book_id=?
+     UNION ALL SELECT trigger_id AS id FROM book_triggers WHERE book_id=?`,
+    book.id, book.id)).map(r => r.id));
+  const tropes = [], gatilhos = [];
+  for (const t of terms) {
+    if (linked.has(t.id)) continue;
+    const rules = TERM_KEYWORD_RULES[t.slug] || [];
+    const matched = rules.find(kw => text.includes(' ' + normText(kw).replace(/[^a-z0-9]+/g, ' ').trim() + ' ')
+      || text.includes(normText(kw)));
+    if (matched) (t.kind === 'trope' ? tropes : gatilhos)
+      .push({ id: t.id, slug: t.slug, name: t.name, matched });
+  }
+  if (!tropes.length && !gatilhos.length) return null;
+  return { tropes, gatilhos,
+    label: 'Sugestão automática por palavras-chave da sinopse — confirme antes de valer. Nada é vinculado sem a sua confirmação.' };
+}
+const canEditBook = (book, user) => !!user && (user.is_admin || book.created_by === user.id);
+async function withTermSuggestions(payload, book, user) {
+  if (book && canEditBook(book, user)) {
+    const suggestions = await suggestTermsFromSynopsis(book);
+    if (suggestions) payload.term_suggestions = suggestions;
+  }
+  return payload;
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -1402,6 +1727,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
  await dbRun('INSERT INTO encyclopedia(title,kind,body) VALUES(?,?,?)','Domínio público','conceito','Obras cujos direitos autorais expiraram e podem ser lidas e compartilhadas livremente. No Brasil, em regra 70 anos após a morte do autor.');}
   await seed();
   await migrateNewClassics();
+  await migrateTermsV75();
 }
 
 /* ---------- utilidades ---------- */
@@ -1571,6 +1897,8 @@ const MOD_KINDS = {
   gallery:       { table: 'gallery',          author: 'user_id',    status: 'status',        pending: 'pendente', approved: 'aprovada',  rejected: 'recusada', label: 'Ilustração da galeria', link: '#/galeria' },
   catalog:       { table: 'catalog_requests', author: 'user_id',    status: 'status',        pending: 'pendente', approved: 'aprovada',  rejected: 'recusada', label: 'Solicitação de catálogo', link: '#/enciclopedia' },
   shelf:         { table: 'shelves',          author: 'user_id',    status: 'mod_status',    pending: 'pendente', approved: 'aprovado',  rejected: 'recusado', label: 'Estante pública',       link: '#/biblioteca' },
+  trope_suggestion:   { table: 'catalog_terms', author: 'suggested_by', status: 'status', pending: 'pendente', approved: 'aprovada', rejected: 'recusada', label: 'Sugestão de trope',   link: '#/tropes',   where: "t.kind='trope'",   termKind: 'trope' },
+  gatilho_suggestion: { table: 'catalog_terms', author: 'suggested_by', status: 'status', pending: 'pendente', approved: 'aprovada', rejected: 'recusada', label: 'Sugestão de gatilho', link: '#/tropes',   where: "t.kind='gatilho'", termKind: 'gatilho' },
 };
 const modStatusFor = (user, kind) => user && user.is_admin ? MOD_KINDS[kind].approved : MOD_KINDS[kind].pending;
 const PENDING_NOTE = 'Enviado para aprovação do administrador. Só você vê por enquanto; você será avisado quando for aprovado.';
@@ -1605,7 +1933,7 @@ async function submitForApproval(user, kind, id, preview) {
    site inteiro para ele. */
 async function pendingModerationCount() {
   const parts = Object.values(MOD_KINDS)
-    .map(cfg => `(SELECT COUNT(*) FROM ${cfg.table} WHERE ${cfg.status}='${cfg.pending}')`);
+    .map(cfg => `(SELECT COUNT(*) FROM ${cfg.table} t WHERE t.${cfg.status}='${cfg.pending}'${cfg.where ? ' AND ' + cfg.where : ''})`);
   const row = await dbGet(`SELECT (${parts.join(' + ')}) c`);
   return row.c;
 }
@@ -1615,7 +1943,7 @@ async function pendingModerationItems(onlyAuthorId = null) {
     const rows = await dbAll(`SELECT t.*, u.name AS author_name, u.username AS author_username,
         ${AVATAR_COLS.replaceAll('ua.', 'ua.')}
       FROM ${cfg.table} t LEFT JOIN users u ON u.id=t.${cfg.author} ${AVATAR_JOIN}
-      WHERE t.${cfg.status}=? ${onlyAuthorId ? `AND t.${cfg.author}=?` : ''}
+      WHERE t.${cfg.status}=? ${cfg.where ? 'AND ' + cfg.where : ''} ${onlyAuthorId ? `AND t.${cfg.author}=?` : ''}
       ORDER BY t.id DESC LIMIT 100`,
       ...(onlyAuthorId ? [cfg.pending, onlyAuthorId] : [cfg.pending]));
     return [kind, cfg, rows];
@@ -1637,7 +1965,7 @@ async function decideModeration(kind, id, decision, admin, opts = {}) {
   const cfg = MOD_KINDS[kind];
   if (!cfg) return { error: 'Tipo de conteúdo desconhecido.' };
   const row = await dbGet(`SELECT * FROM ${cfg.table} WHERE id=?`, id);
-  if (!row) return { error: 'Item não encontrado.' };
+  if (!row || (cfg.termKind && row.kind !== cfg.termKind)) return { error: 'Item não encontrado.' };
   const target = decision === 'aprovado' ? cfg.approved : cfg.rejected;
   if (row[cfg.status] === target) return { ok: true, already: true };
   if (row[cfg.status] !== cfg.pending) return { error: 'Este item já foi decidido.' };
@@ -1659,6 +1987,12 @@ async function decideModeration(kind, id, decision, admin, opts = {}) {
       cfg.link, 'moderacao', { actor_id: admin.id,
         push_title: decision === 'aprovado' ? 'Conteúdo aprovado' : 'Conteúdo não aprovado',
         push_body: `${cfg.label}${title ? ': ' + title : ''}` });
+  if (kind === 'book' && decision === 'aprovado') {
+    const book = await dbGet('SELECT * FROM books WHERE id=?', id);
+    const tropeIds = (await dbAll('SELECT trope_id FROM book_tropes WHERE book_id=?', id))
+      .map(r => r.trope_id);
+    await notifyTropeFollowers(book, tropeIds, admin.id);
+  }
   if (kind === 'comment' && decision === 'aprovado') {
     const post = await dbGet('SELECT user_id FROM posts WHERE id=?', row.post_id);
     if (post && post.user_id !== authorId && post.user_id !== admin.id) {
@@ -1794,19 +2128,35 @@ async function mapBooks(rows, userId) {
   if (!rows.length) return [];
   const ids = rows.map(b => b.id);
   const ph = ids.map(() => '?').join(',');
-  const [aggs, mine] = await Promise.all([
+  const [aggs, mine, termRows] = await Promise.all([
     dbAll(`SELECT book_id, AVG(rating) avg, COUNT(*) c FROM diary
       WHERE book_id IN (${ph}) AND rating>0 AND review_status='aprovado' GROUP BY book_id`, ...ids),
     userId ? dbAll(`SELECT book_id,status,favorite FROM library WHERE user_id=? AND book_id IN (${ph})`,
       userId, ...ids) : Promise.resolve([]),
+    dbAll(`SELECT bt.book_id, t.id, t.kind, t.slug, t.name, t.description
+        FROM book_tropes bt JOIN catalog_terms t ON t.id=bt.trope_id AND t.status='aprovada'
+        WHERE bt.book_id IN (${ph})
+      UNION ALL
+      SELECT bg.book_id, t.id, t.kind, t.slug, t.name, t.description
+        FROM book_triggers bg JOIN catalog_terms t ON t.id=bg.trigger_id AND t.status='aprovada'
+        WHERE bg.book_id IN (${ph})
+      ORDER BY name`, ...ids, ...ids),
   ]);
+  const termsByBook = new Map();
+  for (const r of termRows) {
+    if (!termsByBook.has(r.book_id)) termsByBook.set(r.book_id, { tropes: [], gatilhos: [] });
+    termsByBook.get(r.book_id)[r.kind === 'trope' ? 'tropes' : 'gatilhos']
+      .push({ id: r.id, kind: r.kind, slug: r.slug, name: r.name, description: r.description });
+  }
   const aggBy = new Map(aggs.map(a => [a.book_id, a]));
   const mineBy = new Map(mine.map(m => [m.book_id, m]));
   return rows.map(b => {
     const agg = aggBy.get(b.id); const my = mineBy.get(b.id); const pd = pdConfig(b);
+    const terms = termsByBook.get(b.id) || { tropes: [], gatilhos: [] };
     return { ...b, avg_rating: agg?.avg ? Math.round(agg.avg * 10) / 10 : 0,
       ratings_count: agg?.c || 0, my_status: my?.status || b.my_status || null,
       my_favorite: my?.favorite || 0, public_domain: !!pd,
+      tropes: terms.tropes, gatilhos: terms.gatilhos,
       text_lang: pd ? pd.lang : '', text_lang_label: pd ? pd.lang_label : '' };
   });
 }
@@ -2116,7 +2466,7 @@ async function api(req, res, url) {
     const args = [q, q, user?.id || 0, user?.is_admin ? 1 : 0];
     if (genre) args.push(genre);
     if (format && url.searchParams.get('format')) args.push(format);
-    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
+    let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}${hiddenTriggerFilter(user)}
       AND (mod_status='aprovado' OR created_by=? OR ?=1) ${genre ? 'AND genre=?' : ''} ${format && url.searchParams.get('format') ? 'AND format=?' : ''}
       ORDER BY title LIMIT 200`, ...args));
     return send(res, 200, { books: await mapBooks(rows, user?.id) });
@@ -2141,7 +2491,7 @@ async function api(req, res, url) {
         (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
       FROM books b JOIN book_chapters bc ON bc.book_id=b.id
       JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0
-      WHERE bc.chars >= 900 AND b.mod_status='aprovado'`);
+      WHERE bc.chars >= 900 AND b.mod_status='aprovado'${hiddenTriggerFilter(user, 'b.')}`);
     /* Diário/biblioteca reais de quem está logado: gênero bem avaliado
        ganha um empurrão; livro já lido sai da frente (sem inventar). */
     const likedGenres = new Set(); const finished = new Set();
@@ -2201,7 +2551,7 @@ async function api(req, res, url) {
         (SELECT COALESCE(SUM(chars),0) FROM book_chapters t WHERE t.book_id=b.id) AS total_chars,
         (SELECT COUNT(*) FROM book_chapters t WHERE t.book_id=b.id) AS total_chapters
       FROM books b JOIN book_texts bt ON bt.book_id=b.id AND bt.chapter_count > 0
-      WHERE b.mod_status='aprovado'`);
+      WHERE b.mod_status='aprovado'${hiddenTriggerFilter(user, 'b.')}`);
     for (const r of wholeRows) {
       const cfg = pdConfig(r);
       if (!cfg || wholeSeen.has(r.id)) continue;
@@ -2239,19 +2589,30 @@ async function api(req, res, url) {
       if (dup) return send(res, 200, { already: true, pending: true,
         note: 'Esse e-book já foi enviado e aguarda aprovação do administrador.' });
     }
+    const ageRating = normAgeRating(body.age_rating);
+    if (ageRating === null) return send(res, 400, { error: 'Classificação indicativa inválida: use Livre, 10, 12, 14, 16, 18 ou um texto curto.' });
+    const tropeSel = await validateTermIds(body.trope_ids, 'trope');
+    if (tropeSel.error) return send(res, 400, { error: tropeSel.error });
+    const triggerSel = await validateTermIds(body.trigger_ids, 'gatilho');
+    if (triggerSel.error) return send(res, 400, { error: triggerSel.error });
     const coverUrl = esc(body.cover_url).trim() || (asin ? await fetchAsinCover(asin) : '')
       || (isbn ? cover(isbn) : '');
     /* Sinopse vazia + código: busca na fonte (Amazon/Open Library). */
     let synopsis = cleanSynopsis(body.synopsis);
     if (!synopsis && asin) synopsis = (await fetchAmazonBook(asin))?.synopsis || '';
     if (!synopsis && isbn.length >= 10) synopsis = await fetchOpenLibrarySynopsis(isbn);
-    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status,format,asin)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, synopsis, esc(body.genre), +body.pages || 0,
-      +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id,
-      modStatusFor(user, 'book'), format, asin));
-    const pending = await submitForApproval(user, 'book', Number(info.lastInsertRowid), `${title} — ${author}`);
-    return send(res, 201, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid))), user.id),
-      pending, note: pending ? PENDING_NOTE : '' });
+    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status,format,asin,nationality)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, synopsis, esc(body.genre), +body.pages || 0,
+      +body.year || 0, isbn, coverUrl, esc(body.publisher), ageRating, esc(body.triggers), user.id,
+      modStatusFor(user, 'book'), format, asin, esc(body.nationality).trim().slice(0, 40)));
+    const newBookId = Number(info.lastInsertRowid);
+    const addedTropes = await setBookTerms(newBookId, tropeSel.ids || [], triggerSel.ids || []);
+    const pending = await submitForApproval(user, 'book', newBookId, `${title} — ${author}`);
+    const created = await dbGet('SELECT * FROM books WHERE id=?', newBookId);
+    if (!pending) await notifyTropeFollowers(created, addedTropes, user.id);
+    return send(res, 201, await withTermSuggestions(
+      { book: await bookWithStats(created, user.id),
+        pending, note: pending ? PENDING_NOTE : '' }, created, user));
   }
   const folhearMatch = route.match(/^books\/(\d+)\/folhear$/);
   if (folhearMatch && method === 'GET') {
@@ -2367,20 +2728,36 @@ async function api(req, res, url) {
     const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM diary d
       JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>''
       AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 50`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
-    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
+    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)}${hiddenTriggerFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
     return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar });
   }
-  if (bookMatch && method === 'PUT') { // trocar capa (quem cadastrou ou admin)
+  if (bookMatch && method === 'PUT') { // editar livro (quem cadastrou ou admin; servidor impõe)
     if (needAuth()) return;
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
-    if (!b || (b.created_by !== user.id && !user.is_admin)) return send(res, 403, { error: 'Sem permissão.' });
+    if (!b || (b.created_by !== user.id && !user.is_admin)) return send(res, 403, { error: 'Sem permissão para editar este livro.' });
     const newCover = body.cover_url !== undefined ? esc(body.cover_url).trim() : b.cover_url;
     const backToPending = !user.is_admin && b.mod_status === 'aprovado' && newCover !== b.cover_url;
     const newSynopsis = body.synopsis !== undefined ? cleanSynopsis(body.synopsis) : b.synopsis;
-    (await dbRun('UPDATE books SET cover_url=?, synopsis=?, mod_status=? WHERE id=?', newCover, newSynopsis,
-      backToPending ? 'pendente' : b.mod_status, b.id));
+    let newAge = b.age_rating;
+    if (body.age_rating !== undefined) {
+      newAge = normAgeRating(body.age_rating);
+      if (newAge === null) return send(res, 400, { error: 'Classificação indicativa inválida: use Livre, 10, 12, 14, 16, 18 ou um texto curto.' });
+    }
+    const tropeSel = await validateTermIds(body.trope_ids, 'trope');
+    if (tropeSel.error) return send(res, 400, { error: tropeSel.error });
+    const triggerSel = await validateTermIds(body.trigger_ids, 'gatilho');
+    if (triggerSel.error) return send(res, 400, { error: triggerSel.error });
+    const newNationality = body.nationality !== undefined
+      ? esc(body.nationality).trim().slice(0, 40) : (b.nationality || '');
+    const newGenre = body.genre !== undefined ? esc(body.genre).trim().slice(0, 60) : b.genre;
+    (await dbRun(`UPDATE books SET cover_url=?, synopsis=?, mod_status=?, age_rating=?,
+        nationality=?, genre=? WHERE id=?`, newCover, newSynopsis,
+      backToPending ? 'pendente' : b.mod_status, newAge, newNationality, newGenre, b.id));
+    const addedTropes = await setBookTerms(b.id, tropeSel.ids, triggerSel.ids);
     if (backToPending) await submitForApproval(user, 'book', b.id, `Nova capa de “${b.title}”`);
-    return send(res, 200, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', b.id)), user.id),
+    const updated = await dbGet('SELECT * FROM books WHERE id=?', b.id);
+    if (!backToPending) await notifyTropeFollowers(updated, addedTropes, user.id);
+    return send(res, 200, { book: await bookWithStats(updated, user.id),
       pending: backToPending, note: backToPending ? PENDING_NOTE : '' });
   }
 
@@ -2401,6 +2778,8 @@ async function api(req, res, url) {
     if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
     const editionIds = (await dbAll('SELECT id FROM editions WHERE book_id=?', b.id)).map(e => e.id);
     for (const sql of [
+      'DELETE FROM book_tropes WHERE book_id=?',
+      'DELETE FROM book_triggers WHERE book_id=?',
       'DELETE FROM editions WHERE book_id=?',
       'DELETE FROM purchase_links WHERE book_id=?',
       'DELETE FROM library WHERE book_id=?',
@@ -2435,6 +2814,220 @@ async function api(req, res, url) {
       `excluiu o livro “${b.title}” (${b.author})`);
     return send(res, 200, { ok: true, deleted: { id: b.id, title: b.title },
       note: `Livro “${b.title}” excluído do catálogo.` });
+  }
+
+
+  /* ---------- tropes + gatilhos (v75) ---------- */
+  if (route === 'terms' && method === 'GET') {
+    const kind = url.searchParams.get('kind') === 'gatilho' ? 'gatilho' : 'trope';
+    const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
+    const linkTable = kind === 'trope' ? 'book_tropes' : 'book_triggers';
+    const linkCol = kind === 'trope' ? 'trope_id' : 'trigger_id';
+    const rows = await dbAll(`SELECT t.id,t.kind,t.slug,t.name,t.description,
+        (SELECT COUNT(*) FROM ${linkTable} lk JOIN books bk ON bk.id=lk.book_id
+          AND bk.mod_status='aprovado'${adultBookFilter(user, 'bk.')}
+          WHERE lk.${linkCol}=t.id) AS book_count
+      FROM catalog_terms t
+      WHERE t.kind=? AND t.status='aprovada' AND (t.name LIKE ? OR t.description LIKE ?)
+      ORDER BY book_count DESC, t.name`, kind, q, q);
+    let favIds = new Set(), hiddenIds = new Set();
+    if (user) {
+      const [favs, hids] = await Promise.all([
+        dbAll('SELECT trope_id FROM user_favorite_tropes WHERE user_id=?', user.id),
+        dbAll('SELECT trigger_id FROM user_hidden_triggers WHERE user_id=?', user.id),
+      ]);
+      favIds = new Set(favs.map(r => r.trope_id));
+      hiddenIds = new Set(hids.map(r => r.trigger_id));
+    }
+    return send(res, 200, { kind, terms: rows.map(t => ({ ...t,
+      is_favorite: favIds.has(t.id), is_hidden: hiddenIds.has(t.id) })) });
+  }
+  const termPageMatch = route.match(/^terms\/(trope|gatilho)\/([a-z0-9-]+)$/);
+  if (termPageMatch && method === 'GET') {
+    const [, kind, slug] = termPageMatch;
+    const term = await dbGet(
+      "SELECT id,kind,slug,name,description FROM catalog_terms WHERE kind=? AND slug=? AND status='aprovada'",
+      kind, slug);
+    if (!term) return send(res, 404, { error: kind === 'trope' ? 'Trope não encontrada.' : 'Gatilho não encontrado.' });
+    const linkTable = kind === 'trope' ? 'book_tropes' : 'book_triggers';
+    const linkCol = kind === 'trope' ? 'trope_id' : 'trigger_id';
+    /* Na página do próprio gatilho a visita é explícita (como abrir
+       o livro direto): a ocultação pessoal não esconde a lista aqui.
+       Na página de trope, a ocultação vale como em Explorar. */
+    const visibility = `b.mod_status='aprovado'${adultBookFilter(user, 'b.')}`
+      + (kind === 'trope' ? hiddenTriggerFilter(user, 'b.') : '');
+    const baseFrom = `FROM books b JOIN ${linkTable} lk ON lk.book_id=b.id AND lk.${linkCol}=?
+      WHERE ${visibility}`;
+    const genre = esc(url.searchParams.get('genre') || '').trim();
+    const pagesBand = url.searchParams.get('pages') || '';
+    const minRating = Math.min(5, Math.max(0, parseFloat(url.searchParams.get('rating')) || 0));
+    const filterSql = [], filterArgs = [];
+    if (genre) { filterSql.push('b.genre=?'); filterArgs.push(genre); }
+    if (pagesBand === 'curtos') filterSql.push('b.pages>0 AND b.pages<=200');
+    else if (pagesBand === 'medios') filterSql.push('b.pages>200 AND b.pages<=400');
+    else if (pagesBand === 'longos') filterSql.push('b.pages>400');
+    if (minRating) {
+      filterSql.push(`EXISTS (SELECT 1 FROM diary d WHERE d.book_id=b.id AND d.rating>0
+        AND d.review_status='aprovado' GROUP BY d.book_id HAVING AVG(d.rating)>=?)`);
+      filterArgs.push(minRating);
+    }
+    const [countRow, genreRows, popularRows, recentRows, nationalRows, filteredRows, myFlags] =
+      await Promise.all([
+        dbGet(`SELECT COUNT(*) c ${baseFrom}`, term.id),
+        dbAll(`SELECT b.genre, COUNT(*) c ${baseFrom} AND b.genre<>''
+          GROUP BY b.genre ORDER BY c DESC, b.genre`, term.id),
+        dbAll(`SELECT b.*, COUNT(DISTINCT l.user_id) AS readers
+          FROM books b JOIN ${linkTable} lk ON lk.book_id=b.id AND lk.${linkCol}=?
+          LEFT JOIN library l ON l.book_id=b.id
+          WHERE ${visibility}
+          GROUP BY b.id ORDER BY readers DESC, b.title LIMIT 8`, term.id),
+        dbAll(`SELECT b.* ${baseFrom} ORDER BY b.year DESC, b.created_at DESC, b.id DESC LIMIT 8`, term.id),
+        dbAll(`SELECT b.* ${baseFrom} AND b.nationality LIKE 'brasil%'
+          ORDER BY b.year DESC, b.title LIMIT 8`, term.id),
+        dbAll(`SELECT b.* ${baseFrom} ${filterSql.length ? 'AND ' + filterSql.join(' AND ') : ''}
+          ORDER BY b.title LIMIT 60`, term.id, ...filterArgs),
+        user ? Promise.all([
+          dbGet('SELECT 1 FROM user_favorite_tropes WHERE user_id=? AND trope_id=?', user.id, term.id),
+          dbGet('SELECT 1 FROM user_hidden_triggers WHERE user_id=? AND trigger_id=?', user.id, term.id),
+        ]) : Promise.resolve([null, null]),
+      ]);
+    const [popular, recent, nacionais, books] = await Promise.all([
+      mapBooks(popularRows, user?.id), mapBooks(recentRows, user?.id),
+      mapBooks(nationalRows, user?.id), mapBooks(filteredRows, user?.id),
+    ]);
+    return send(res, 200, { term: { ...term, book_count: countRow.c,
+        is_favorite: !!myFlags[0], is_hidden: !!myFlags[1] },
+      genres: genreRows, popular, recent, nacionais, books,
+      filters: { genre, pages: pagesBand, rating: minRating || '' } });
+  }
+  const termFavMatch = route.match(/^terms\/(\d+)\/favorite$/);
+  if (termFavMatch && method === 'POST') {
+    if (needAuth()) return;
+    const term = await dbGet(
+      "SELECT * FROM catalog_terms WHERE id=? AND kind='trope' AND status='aprovada'", +termFavMatch[1]);
+    if (!term) return send(res, 404, { error: 'Trope não encontrada.' });
+    const has = await dbGet(
+      'SELECT 1 FROM user_favorite_tropes WHERE user_id=? AND trope_id=?', user.id, term.id);
+    if (has) await dbRun(
+      'DELETE FROM user_favorite_tropes WHERE user_id=? AND trope_id=?', user.id, term.id);
+    else await dbRun(
+      'INSERT OR IGNORE INTO user_favorite_tropes(user_id,trope_id) VALUES(?,?)', user.id, term.id);
+    return send(res, 200, { favorite: !has,
+      note: has ? `Você deixou de acompanhar ${term.name}.`
+        : `Você está acompanhando ${term.name}: avisamos quando um livro novo entrar nessa trope.` });
+  }
+  if (route === 'terms/suggest' && method === 'POST') {
+    if (needAuth()) return;
+    if (!['autor', 'editora'].includes(user.role) && !user.is_admin)
+      return send(res, 403, { error: 'Sugestões de novas tropes e gatilhos são para autores, editoras e administradores.' });
+    const kind = body.kind === 'gatilho' ? 'gatilho' : body.kind === 'trope' ? 'trope' : null;
+    const name = esc(body.name).trim().slice(0, 60);
+    const description = esc(body.description).trim().slice(0, 500);
+    if (!kind || name.length < 2 || description.length < 10)
+      return send(res, 400, { error: 'Informe o tipo, o nome e uma descrição curta (mín. 10 caracteres) para a equipe avaliar.' });
+    const slug = slugifyTerm(name);
+    if (!slug) return send(res, 400, { error: 'Nome inválido para o catálogo.' });
+    const existing = await dbGet(
+      'SELECT * FROM catalog_terms WHERE kind=? AND slug=?', kind, slug);
+    if (existing && existing.status === 'aprovada')
+      return send(res, 409, { error: `“${existing.name}” já está no catálogo.`, term: { id: existing.id, slug: existing.slug, name: existing.name } });
+    if (existing && existing.status === 'pendente')
+      return send(res, 409, { error: 'Essa sugestão já está aguardando aprovação da equipe.' });
+    if (user.is_admin) {
+      if (existing) await dbRun(
+        "UPDATE catalog_terms SET name=?,description=?,status='aprovada',suggested_by=? WHERE id=?",
+        name, description, user.id, existing.id);
+      else await dbRun(
+        "INSERT INTO catalog_terms(kind,slug,name,description,status,suggested_by) VALUES(?,?,?,?,'aprovada',?)",
+        kind, slug, name, description, user.id);
+      const term = await dbGet('SELECT id,kind,slug,name FROM catalog_terms WHERE kind=? AND slug=?', kind, slug);
+      return send(res, 201, { ok: true, pending: false, term,
+        note: `${kind === 'trope' ? 'Trope' : 'Gatilho'} “${name}” entrou no catálogo.` });
+    }
+    let termId;
+    if (existing) {
+      await dbRun(`UPDATE catalog_terms SET name=?,description=?,status='pendente',
+        suggested_by=?,decided_by=NULL,created_at=datetime('now') WHERE id=?`,
+        name, description, user.id, existing.id);
+      termId = existing.id;
+    } else {
+      const info = await dbRun(
+        "INSERT INTO catalog_terms(kind,slug,name,description,status,suggested_by) VALUES(?,?,?,?,'pendente',?)",
+        kind, slug, name, description, user.id);
+      termId = Number(info.lastInsertRowid);
+    }
+    await submitForApproval(user, kind === 'trope' ? 'trope_suggestion' : 'gatilho_suggestion',
+      termId, name);
+    return send(res, 201, { ok: true, pending: true,
+      note: 'Sugestão enviada para aprovação. Ela só entra no catálogo (e só pode ser vinculada a livros) depois que a equipe aprovar; você será avisado.' });
+  }
+  /* preferências de conteúdo: privadas, só da própria pessoa */
+  if (route === 'me/content-prefs' && method === 'GET') {
+    if (needAuth()) return;
+    const hidden = await dbAll(`SELECT t.id,t.slug,t.name FROM user_hidden_triggers uht
+      JOIN catalog_terms t ON t.id=uht.trigger_id AND t.status='aprovada'
+      WHERE uht.user_id=? ORDER BY t.name`, user.id);
+    return send(res, 200, { hidden, count: hidden.length });
+  }
+  if (route === 'me/content-prefs' && method === 'PUT') {
+    if (needAuth()) return;
+    const sel = await validateTermIds(body.trigger_ids, 'gatilho');
+    if (sel.error || !sel.ids) return send(res, 400, { error: sel.error || 'Informe os gatilhos.' });
+    await dbRun('DELETE FROM user_hidden_triggers WHERE user_id=?', user.id);
+    for (const id of sel.ids)
+      await dbRun('INSERT OR IGNORE INTO user_hidden_triggers(user_id,trigger_id) VALUES(?,?)',
+        user.id, id);
+    return send(res, 200, { ok: true, count: sel.ids.length,
+      note: sel.ids.length
+        ? `${sel.ids.length} ${sel.ids.length === 1 ? 'conteúdo selecionado' : 'conteúdos selecionados'} para ocultação.`
+        : 'Nenhum conteúdo oculto: você vê o catálogo inteiro.' });
+  }
+  /* pesquisa combinada: "Encontre sua próxima leitura" */
+  if (route === 'discover/meta' && method === 'GET') {
+    const [genres, nationalities] = await Promise.all([
+      dbAll(`SELECT genre, COUNT(*) c FROM books WHERE mod_status='aprovado' AND genre<>''
+        GROUP BY genre ORDER BY c DESC, genre`),
+      dbAll(`SELECT nationality, COUNT(*) c FROM books WHERE mod_status='aprovado'
+        AND nationality IS NOT NULL AND nationality<>''
+        GROUP BY nationality ORDER BY c DESC, nationality`),
+    ]);
+    return send(res, 200, { genres, nationalities });
+  }
+  if (route === 'discover' && method === 'GET') {
+    const parseIds = raw => [...new Set(String(raw || '').split(',')
+      .map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 30);
+    const tropeIds = parseIds(url.searchParams.get('tropes'));
+    const avoidIds = parseIds(url.searchParams.get('avoid'));
+    const tropeCheck = await validateTermIds(tropeIds, 'trope');
+    if (tropeCheck.error) return send(res, 400, { error: tropeCheck.error });
+    const avoidCheck = await validateTermIds(avoidIds, 'gatilho');
+    if (avoidCheck.error) return send(res, 400, { error: avoidCheck.error });
+    const genre = esc(url.searchParams.get('genre') || '').trim();
+    const nationality = esc(url.searchParams.get('nationality') || '').trim();
+    const author = esc(url.searchParams.get('author') || '').trim();
+    const pagesMin = Math.max(0, parseInt(url.searchParams.get('pages_min')) || 0);
+    const pagesMax = Math.max(0, parseInt(url.searchParams.get('pages_max')) || 0);
+    const where = [`b.mod_status='aprovado'${adultBookFilter(user, 'b.')}${hiddenTriggerFilter(user, 'b.')}`];
+    const args = [];
+    if (tropeIds.length) {
+      /* o livro precisa ter TODAS as tropes pedidas */
+      where.push(`(SELECT COUNT(DISTINCT bt.trope_id) FROM book_tropes bt
+        WHERE bt.book_id=b.id AND bt.trope_id IN (${tropeIds.map(() => '?').join(',')})) = ?`);
+      args.push(...tropeIds, tropeIds.length);
+    }
+    if (avoidIds.length) {
+      where.push(`NOT EXISTS (SELECT 1 FROM book_triggers bg
+        WHERE bg.book_id=b.id AND bg.trigger_id IN (${avoidIds.map(() => '?').join(',')}))`);
+      args.push(...avoidIds);
+    }
+    if (genre) { where.push('b.genre=?'); args.push(genre); }
+    if (nationality) { where.push('b.nationality=?'); args.push(nationality); }
+    if (author) { where.push('b.author LIKE ?'); args.push(`%${author}%`); }
+    if (pagesMin) { where.push('b.pages>=?'); args.push(pagesMin); }
+    if (pagesMax) { where.push('b.pages>0 AND b.pages<=?'); args.push(pagesMax); }
+    const rows = await dbAll(`SELECT b.* FROM books b WHERE ${where.join(' AND ')}
+      ORDER BY b.title LIMIT 60`, ...args);
+    return send(res, 200, { books: await mapBooks(rows, user?.id), count: rows.length });
   }
 
   /* biblioteca e estantes */
@@ -2798,9 +3391,26 @@ async function api(req, res, url) {
     return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
   }
   if (route === 'search' && method === 'GET') {
-    const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
+    const rawQ = esc(url.searchParams.get('q') || '').trim();
+    const q = `%${rawQ}%`;
+    /* contagem de livros por termo, com a mesma visibilidade da lista */
+    const termCount = linkTable => `(SELECT COUNT(*) FROM ${linkTable} lk
+      JOIN books bk ON bk.id=lk.book_id AND bk.mod_status='aprovado'${adultBookFilter(user, 'bk.')}
+      WHERE lk.${linkTable === 'book_tropes' ? 'trope_id' : 'trigger_id'}=t.id)`;
+    const [tropesFound, gatilhosFound, authorsFound] = rawQ ? await Promise.all([
+      dbAll(`SELECT t.id,t.kind,t.slug,t.name,t.description, ${termCount('book_tropes')} AS book_count
+        FROM catalog_terms t WHERE t.kind='trope' AND t.status='aprovada'
+          AND (t.name LIKE ? OR t.description LIKE ?) ORDER BY book_count DESC, t.name LIMIT 12`, q, q),
+      dbAll(`SELECT t.id,t.kind,t.slug,t.name,t.description, ${termCount('book_triggers')} AS book_count
+        FROM catalog_terms t WHERE t.kind='gatilho' AND t.status='aprovada'
+          AND (t.name LIKE ? OR t.description LIKE ?) ORDER BY book_count DESC, t.name LIMIT 12`, q, q),
+      dbAll(`SELECT author AS name, COUNT(*) AS book_count FROM books
+        WHERE author LIKE ? AND mod_status='aprovado'${adultBookFilter(user)}${hiddenTriggerFilter(user)}
+        GROUP BY author ORDER BY book_count DESC, author LIMIT 12`, q),
+    ]) : [[], [], []];
     return send(res, 200, {
-      books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
+      tropes: tropesFound, gatilhos: gatilhosFound, authors: authorsFound,
+      books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}${hiddenTriggerFilter(user)}
         AND (mod_status='aprovado' OR created_by=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)), user?.id),
       users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
       clubs: (await dbAll(`SELECT * FROM clubs WHERE (name LIKE ? OR description LIKE ?)
@@ -3020,9 +3630,9 @@ async function api(req, res, url) {
   if (route === 'home' && method === 'GET') {
     /* v66: tudo em paralelo (antes era uma consulta atrás da outra) */
     const [featuredRow, trendingRows, continuingRows, activityRows, unreadRow] = await Promise.all([
-      dbGet(`SELECT * FROM books WHERE mod_status='aprovado'${adultBookFilter(user)} ORDER BY RANDOM() LIMIT 1`),
+      dbGet(`SELECT * FROM books WHERE mod_status='aprovado'${adultBookFilter(user)}${hiddenTriggerFilter(user)} ORDER BY RANDOM() LIMIT 1`),
       dbAll(`SELECT b.*, COUNT(l.book_id) AS n FROM books b LEFT JOIN library l ON l.book_id=b.id
-        WHERE b.mod_status='aprovado'${adultBookFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`),
+        WHERE b.mod_status='aprovado'${adultBookFilter(user, 'b.')}${hiddenTriggerFilter(user, 'b.')} GROUP BY b.id ORDER BY n DESC, b.id LIMIT 10`),
       user ? dbAll(`SELECT b.*, l.status,
           rp.chapter_idx AS pos_chapter, rp.page_idx AS pos_page, rp.updated_at AS pos_updated_at,
           (SELECT COALESCE(SUM(page_count),0) FROM book_chapters bc WHERE bc.book_id=b.id) AS text_total_pages,
@@ -3414,8 +4024,9 @@ async function api(req, res, url) {
       const bid2=Number(info2.lastInsertRowid);
       await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',bid2,user.id,'importação por ASIN',asin);
       const pending2=await submitForApproval(user,'book',bid2,`${amz.title} — ${amz.author}`);
-      return send(res,201,{book:await bookWithStats(await dbGet('SELECT * FROM books WHERE id=?',bid2),user.id),
-        pending:pending2,note:pending2?PENDING_NOTE:('E-book importado pelo ASIN'+(amzCover?', com a capa original':'')+(amz.synopsis?', com a sinopse da Amazon.':'. A Amazon não devolveu a sinopse; dá para escrever depois na página do livro.'))});
+      const importedAsin=await dbGet('SELECT * FROM books WHERE id=?',bid2);
+      return send(res,201,await withTermSuggestions({book:await bookWithStats(importedAsin,user.id),
+        pending:pending2,note:pending2?PENDING_NOTE:('E-book importado pelo ASIN'+(amzCover?', com a capa original':'')+(amz.synopsis?', com a sinopse da Amazon.':'. A Amazon não devolveu a sinopse; dá para escrever depois na página do livro.'))},importedAsin,user));
     }
     /* ISBN já no catálogo: resolve sem depender da Open Library
        (ISBN brasileiro muitas vezes não está lá). Outro formato
@@ -3481,8 +4092,9 @@ async function api(req, res, url) {
     const bid=Number(info.lastInsertRowid);
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'importação por ISBN',isbn));
     const pending=await submitForApproval(user,'book',bid,`${esc(data.title)||'Sem título'} — ${author}`);
-    return send(res,201,{book:await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', bid)),user.id),
-      pending,note:pending?PENDING_NOTE:(importSynopsis?'Livro importado com a sinopse da fonte.':'Livro importado; a fonte não tinha sinopse — dá para escrever depois na página do livro.')});}
+    const importedIsbn=await dbGet('SELECT * FROM books WHERE id=?', bid);
+      return send(res,201,await withTermSuggestions({book:await bookWithStats(importedIsbn,user.id),
+      pending,note:pending?PENDING_NOTE:(importSynopsis?'Livro importado com a sinopse da fonte.':'Livro importado; a fonte não tinha sinopse — dá para escrever depois na página do livro.')},importedIsbn,user));}
   if(await R(/^books\/(\d+)\/history$/,async m=>{return send(res,200,{history:(await dbAll(`SELECT h.*,u.username FROM catalog_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.book_id=? ORDER BY h.id DESC`, +m[1]))});}))return;
   if(await R(/^books\/(\d+)\/editions$/,async m=>{const bid=+m[1];
     if(method==='GET')return send(res,200,{editions:(await dbAll(`SELECT e.*,u.name creator_name,u.username creator_username, ${AVATAR_COLS}

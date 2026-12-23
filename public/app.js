@@ -1307,7 +1307,9 @@ function openCodeScanner() {
       if (r.pending && !r.book) { toast(r.note || 'Livro enviado para aprovação.'); render(); }
       else {
         toast(r.note || (r.already ? 'Esse livro já está no catálogo.' : 'Livro importado!'));
-        if (r.book) location.hash = '#/livro/' + r.book.id; else render();
+        maybeShowTermReview(r, () => {
+          if (r.book) location.hash = '#/livro/' + r.book.id; else render();
+        });
       }
     } catch (err) {
       busy = false;
@@ -1402,6 +1404,7 @@ function bookCard(b) {
     <div class="muted small">${esc(b.author)}</div>
     ${isEbook(b) ? `<div>${ebookBadge(b)}</div>` : ''}
     ${pdBadge(b)}
+    ${bookTropeChipsHtml(b)}
     <div class="small">${b.avg_rating ? `${icon('star','icon icon-sm star-ic')} ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
     ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ` <span class="fav-ic">${icon('heart','icon icon-sm')}</span>` : ''}</div></article>`;
 }
@@ -1817,6 +1820,368 @@ async function viewHome() {
   bindMoodPicker(app);
   setBadges(d.unread, undefined);
 }
+
+/* ---------- tropes + gatilhos (v75) ----------
+   Catálogo padronizado com página própria, seletor com busca e
+   chips (sem texto livre duplicando), favoritar trope, ocultação
+   pessoal de gatilhos, pesquisa combinada e revisão das sugestões
+   automáticas pós-importação (palavras-chave locais, sem IA). */
+const normSearch = s => String(s || '').toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const canSuggestTerms = () => !!me && (['autor', 'editora'].includes(me.role) || me.is_admin);
+const termHref = t => `#/${t.kind === 'trope' ? 'trope' : 'gatilho'}/${t.slug}`;
+function bookTropeChipsHtml(b, max = 3) {
+  const tropes = (b.tropes || []).slice(0, max);
+  if (!tropes.length) return '';
+  return `<div class="term-chip-row">${tropes.map(t =>
+    `<a class="term-chip term-chip-link" href="${termHref(t)}">${esc(t.name)}</a>`).join('')}</div>`;
+}
+const AGE_RATING_OPTIONS = ['Livre', '10', '12', '14', '16', '18'];
+function ageRatingSelectHtml(current) {
+  const cur = String(current || 'Livre');
+  const opts = AGE_RATING_OPTIONS.includes(cur) ? AGE_RATING_OPTIONS : [...AGE_RATING_OPTIONS, cur];
+  return `<select name="age_rating" aria-label="Classificação indicativa">${opts.map(o =>
+    `<option value="${esc(o)}" ${o === cur ? 'selected' : ''}>${o === 'Livre' ? 'Livre' : o + (['10','12','14','16','18'].includes(o) ? ' anos' : '')}</option>`).join('')}</select>`;
+}
+function termPickerHtml(id, kind, label, hint) {
+  return `<div class="field term-picker-field"><label>${label}</label>
+    <div class="term-picker" id="${id}" data-kind="${kind}"></div>
+    ${hint ? `<span class="muted small">${hint}</span>` : ''}</div>`;
+}
+const termCatalogCache = {};
+function loadTermCatalog(kind) {
+  if (!termCatalogCache[kind])
+    termCatalogCache[kind] = api('/terms?kind=' + kind).then(d => d.terms)
+      .catch(() => { delete termCatalogCache[kind]; return []; });
+  return termCatalogCache[kind];
+}
+const pickerValue = id => document.getElementById(id)?._getSelected?.() || [];
+async function bindTermPicker(el, selectedIds = [], onChange) {
+  if (!el) return () => [];
+  const kind = el.dataset.kind;
+  const kindLabel = kind === 'trope' ? 'trope' : 'gatilho';
+  const selected = new Set((selectedIds || []).map(Number));
+  el._getSelected = () => [...selected];
+  el.innerHTML = `<div class="term-selected" aria-live="polite"></div>
+    <input type="search" class="term-search" placeholder="Buscar ${kindLabel} no catálogo…"
+      aria-label="Buscar ${kindLabel} no catálogo">
+    <div class="term-options" role="group" aria-label="Catálogo de ${kindLabel}s">
+      <p class="muted small">Carregando catálogo…</p></div>
+    ${canSuggestTerms() ? `<div class="term-suggest">
+      <button type="button" class="btn small secondary" data-suggest-toggle>
+        ${icon('plus','icon icon-sm')} Sugerir nova ${kindLabel}</button>
+      <div class="term-suggest-form" data-suggest-form hidden>
+        <div class="field"><label>Nome da nova ${kindLabel}</label>
+          <input data-suggest-name maxlength="60" placeholder="Ex.: ${kind === 'trope' ? 'Amor de verão' : 'Perda de memória'}"></div>
+        <div class="field"><label>Descrição curta (para a equipe avaliar)</label>
+          <textarea data-suggest-desc rows="2" maxlength="500"></textarea></div>
+        <button type="button" class="btn small" data-suggest-send>Enviar sugestão</button>
+        <p class="muted small">Só entra no catálogo depois da aprovação da equipe.</p>
+      </div></div>` : ''}`;
+  const terms = await loadTermCatalog(kind);
+  const byId = new Map(terms.map(t => [t.id, t]));
+  const selBox = el.querySelector('.term-selected');
+  const optBox = el.querySelector('.term-options');
+  const search = el.querySelector('.term-search');
+  const paintSelected = () => {
+    selBox.innerHTML = selected.size
+      ? [...selected].map(id => { const t = byId.get(id); return t
+          ? `<span class="term-chip">${esc(t.name)}<button type="button" data-remove-term="${id}"
+              aria-label="Remover ${esc(t.name)}">${icon('x','icon icon-sm')}</button></span>` : ''; }).join('')
+      : '<span class="muted small">Nenhum selecionado.</span>';
+    selBox.querySelectorAll('[data-remove-term]').forEach(b => b.onclick = () => {
+      selected.delete(+b.dataset.removeTerm); paint(); onChange?.([...selected]);
+    });
+  };
+  const paintOptions = () => {
+    const q = normSearch(search.value.trim());
+    const list = terms.filter(t => !q || normSearch(t.name + ' ' + t.description).includes(q));
+    optBox.innerHTML = list.length ? list.map(t =>
+      `<label class="term-option"><input type="checkbox" value="${t.id}" ${selected.has(t.id) ? 'checked' : ''}>
+        <span class="term-option-main"><strong>${esc(t.name)}</strong><small>${esc(t.description)}</small></span>
+        <span class="badge" title="Livros no catálogo">${t.book_count}</span></label>`).join('')
+      : '<p class="muted small">Nada no catálogo com esse nome.</p>';
+    optBox.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.onchange = () => {
+      if (cb.checked) selected.add(+cb.value); else selected.delete(+cb.value);
+      paintSelected(); onChange?.([...selected]);
+    });
+  };
+  const paint = () => { paintSelected(); paintOptions(); };
+  search.oninput = paintOptions;
+  paint();
+  const toggle = el.querySelector('[data-suggest-toggle]');
+  if (toggle) {
+    const form = el.querySelector('[data-suggest-form]');
+    toggle.onclick = () => { form.hidden = !form.hidden;
+      if (!form.hidden) form.querySelector('[data-suggest-name]').focus(); };
+    const sendBtn = el.querySelector('[data-suggest-send]');
+    sendBtn.onclick = async () => {
+      if (sendBtn.disabled) return;
+      const name = el.querySelector('[data-suggest-name]').value.trim();
+      const description = el.querySelector('[data-suggest-desc]').value.trim();
+      sendBtn.disabled = true; const old = sendBtn.textContent;
+      sendBtn.textContent = 'Enviando…';
+      try {
+        const r = await api('/terms/suggest', { method: 'POST', body: { kind, name, description } });
+        toast(r.note || 'Sugestão enviada!');
+        form.hidden = true;
+        el.querySelector('[data-suggest-name]').value = '';
+        el.querySelector('[data-suggest-desc]').value = '';
+        if (!r.pending && r.term) { // admin: já entrou no catálogo
+          delete termCatalogCache[kind];
+          await bindTermPicker(el, [...selected, r.term.id], onChange);
+          onChange?.(el._getSelected());
+        }
+      } catch (err) { toast(err.message); }
+      finally { sendBtn.disabled = false; sendBtn.textContent = old; }
+    };
+  }
+  return el._getSelected;
+}
+/* Revisão pós-importação/cadastro: sugestões automáticas por
+   palavras-chave da sinopse, rotuladas com honestidade. Confirmar
+   vincula; ignorar não vincula nada e não trava o fluxo. */
+function maybeShowTermReview(result, onDone) {
+  const sug = result?.term_suggestions, book = result?.book;
+  const has = sug && book && ((sug.tropes || []).length || (sug.gatilhos || []).length);
+  if (!has) { onDone?.(); return; }
+  document.getElementById('termReviewOverlay')?.remove();
+  const sugGroup = (title, items, kind) => items?.length ? `
+    <h3>${title}</h3>
+    ${items.map(t => `<label class="term-option">
+      <input type="checkbox" data-sug-kind="${kind}" value="${t.id}" checked>
+      <span class="term-option-main"><strong>${esc(t.name)}</strong>
+      <small>palavra-chave na sinopse: “${esc(t.matched)}”</small></span></label>`).join('')}` : '';
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="scan-overlay" id="termReviewOverlay" role="dialog" aria-modal="true"
+      aria-labelledby="termReviewTitle">
+    <div class="card scan-card term-review-card">
+      <div class="scan-head"><h2 id="termReviewTitle">${icon('sparkle','icon icon-sm')} Revisar tropes e gatilhos</h2>
+        <button type="button" class="btn small secondary scan-close" data-review-skip>Agora não</button></div>
+      <p class="small"><strong>${esc(book.title)}</strong>, de ${esc(book.author)}</p>
+      <p class="muted small">${esc(sug.label)}</p>
+      ${sugGroup('Tropes sugeridas', sug.tropes, 'trope')}
+      ${sugGroup('Gatilhos sugeridos', sug.gatilhos, 'gatilho')}
+      <details class="term-review-add"><summary>Adicionar outras do catálogo</summary>
+        ${termPickerHtml('reviewTropes', 'trope', 'Tropes')}
+        ${termPickerHtml('reviewGatilhos', 'gatilho', 'Gatilhos')}
+      </details>
+      <div class="scan-confirm-actions" style="margin-top:1rem">
+        <button type="button" class="btn" data-review-confirm>${icon('check','icon icon-sm')} Confirmar selecionados</button>
+        <button type="button" class="btn secondary" data-review-skip>Ignorar sugestões</button>
+      </div>
+    </div>
+  </div>`);
+  const overlay = document.getElementById('termReviewOverlay');
+  bindTermPicker(document.getElementById('reviewTropes'), []);
+  bindTermPicker(document.getElementById('reviewGatilhos'), []);
+  const close = () => { overlay.remove(); onDone?.(); };
+  overlay.querySelectorAll('[data-review-skip]').forEach(b => b.onclick = close);
+  overlay.addEventListener('pointerdown', e => { if (e.target === overlay) close(); });
+  const confirmBtn = overlay.querySelector('[data-review-confirm]');
+  confirmBtn.onclick = async () => {
+    if (confirmBtn.disabled) return;
+    confirmBtn.disabled = true; const old = confirmBtn.innerHTML;
+    confirmBtn.textContent = 'Salvando…';
+    const checked = kind => [...overlay.querySelectorAll(`[data-sug-kind="${kind}"]:checked`)]
+      .map(cb => +cb.value);
+    const tropeIds = [...new Set([...(book.tropes || []).map(t => t.id),
+      ...checked('trope'), ...pickerValue('reviewTropes')])];
+    const triggerIds = [...new Set([...(book.gatilhos || []).map(t => t.id),
+      ...checked('gatilho'), ...pickerValue('reviewGatilhos')])];
+    try {
+      await api('/books/' + book.id, { method: 'PUT',
+        body: { trope_ids: tropeIds, trigger_ids: triggerIds } });
+      toast('Tropes e gatilhos salvos no livro!');
+      close();
+    } catch (err) {
+      toast(err.message);
+      confirmBtn.disabled = false; confirmBtn.innerHTML = old;
+    }
+  };
+  confirmBtn.focus();
+}
+/* Índice de tropes e gatilhos */
+async function viewTermsIndex() {
+  const [tropesD, gatilhosD] = await Promise.all([
+    api('/terms?kind=trope'), api('/terms?kind=gatilho')]);
+  const termCard = t => `<article class="card term-card">
+    <h3><a href="${termHref(t)}">${esc(t.name)}</a>
+      ${t.is_favorite ? `<span class="fav-ic" title="Você acompanha esta trope">${icon('heart','icon icon-sm')}</span>` : ''}
+      ${t.is_hidden ? `<span class="badge gold" title="Oculto nas suas preferências">${icon('ban','icon icon-sm')} oculto p/ você</span>` : ''}</h3>
+    <p class="muted small">${esc(t.description)}</p>
+    <p class="small"><strong>${t.book_count}</strong> ${t.book_count === 1 ? 'livro' : 'livros'} no catálogo</p>
+  </article>`;
+  app.innerHTML = `<h1 class="page-title">${icon('heart','icon title-ic')} Tropes e gatilhos</h1>
+    <p class="muted">Descubra livros pelas tropes que você ama — e proteja sua leitura
+      escolhendo quais gatilhos ocultar em <a href="#/configuracoes">Configurações</a>.</p>
+    <div class="actions"><a class="btn" href="#/descobrir">${icon('search','icon icon-sm')} Encontre sua próxima leitura</a></div>
+    <h2 class="section">${icon('heart','icon icon-sm')} Tropes</h2>
+    <div class="grid term-grid">${tropesD.terms.map(termCard).join('')}</div>
+    <h2 class="section">${icon('warning','icon icon-sm')} Gatilhos e avisos de conteúdo</h2>
+    <div class="grid term-grid">${gatilhosD.terms.map(termCard).join('')}</div>`;
+}
+/* Página de uma trope ou de um gatilho */
+async function viewTermPage(kind, slug, params) {
+  const qs = new URLSearchParams();
+  for (const k of ['genre', 'pages', 'rating']) if (params.get(k)) qs.set(k, params.get(k));
+  const d = await api(`/terms/${kind}/${encodeURIComponent(slug)}` + (qs.toString() ? '?' + qs : ''));
+  const t = d.term;
+  const isTrope = kind === 'trope';
+  const base = `#/${isTrope ? 'trope' : 'gatilho'}/${slug}`;
+  const filterHash = patch => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) { if (v) next.set(k, v); else next.delete(k); }
+    return base + (next.toString() ? '?' + next : '');
+  };
+  const section = (title, books) => books?.length
+    ? `<h2 class="section">${title}</h2><div class="grid">${books.map(bookCard).join('')}</div>` : '';
+  const hasFilters = !!(d.filters.genre || d.filters.pages || d.filters.rating);
+  app.innerHTML = `<p><a class="btn small secondary" href="#/tropes">${icon('back','icon icon-sm')} Tropes e gatilhos</a></p>
+    <h1 class="page-title">${icon(isTrope ? 'heart' : 'warning','icon title-ic')} ${esc(t.name)}</h1>
+    <p>${esc(t.description)}</p>
+    <p class="muted"><strong>${t.book_count}</strong> ${t.book_count === 1 ? 'livro' : 'livros'} no catálogo
+      ${isTrope ? 'com esta trope' : 'com este aviso de conteúdo'}.</p>
+    <div class="actions">
+      ${isTrope && me ? `<button type="button" class="btn ${t.is_favorite ? 'liked' : ''}" id="favTropeBtn"
+          aria-pressed="${!!t.is_favorite}">${icon('heart','icon icon-sm')}
+          ${t.is_favorite ? 'Acompanhando — toque para parar' : 'Favoritar e acompanhar novos livros'}</button>` : ''}
+      ${isTrope && !me ? `<a class="btn secondary" href="#/entrar">Entre para acompanhar esta trope</a>` : ''}
+      ${!isTrope && me ? `<button type="button" class="btn ${t.is_hidden ? 'liked' : 'secondary'}" id="hideTriggerBtn"
+          aria-pressed="${!!t.is_hidden}">${icon('ban','icon icon-sm')}
+          ${t.is_hidden ? 'Oculto para você — toque para mostrar' : 'Ocultar livros com este gatilho para mim'}</button>` : ''}
+      <a class="btn secondary" href="#/descobrir">${icon('search','icon icon-sm')} Encontre sua próxima leitura</a>
+    </div>
+    <div class="card term-filters"><h2 style="margin-top:0">${icon('search','icon icon-sm')} Filtrar livros</h2>
+      <div class="row">
+        <div class="field"><label>Gênero</label><select id="termGenreFilter">
+          <option value="">Todos os gêneros</option>
+          ${d.genres.map(g => `<option value="${esc(g.genre)}" ${d.filters.genre === g.genre ? 'selected' : ''}>${esc(g.genre)} (${g.c})</option>`).join('')}
+        </select></div>
+        <div class="field"><label>Páginas</label><select id="termPagesFilter">
+          <option value="" ${!d.filters.pages ? 'selected' : ''}>Qualquer tamanho</option>
+          <option value="curtos" ${d.filters.pages === 'curtos' ? 'selected' : ''}>Curtos (até 200)</option>
+          <option value="medios" ${d.filters.pages === 'medios' ? 'selected' : ''}>Médios (201–400)</option>
+          <option value="longos" ${d.filters.pages === 'longos' ? 'selected' : ''}>Longos (mais de 400)</option>
+        </select></div>
+        <div class="field"><label>Avaliação mínima</label><select id="termRatingFilter">
+          <option value="" ${!d.filters.rating ? 'selected' : ''}>Qualquer avaliação</option>
+          ${[3, 4, 4.5].map(r => `<option value="${r}" ${+d.filters.rating === r ? 'selected' : ''}>${String(r).replace('.', ',')} ou mais</option>`).join('')}
+        </select></div>
+      </div>
+      ${hasFilters ? `<p class="small"><a href="${base}">Limpar filtros</a></p>` : ''}
+    </div>
+    ${hasFilters ? '' : section(`${icon('flame','icon icon-sm')} Mais populares`, d.popular)
+      + section(`${icon('sparkle','icon icon-sm')} Lançamentos recentes`, d.recent)
+      + section(`${icon('pin','icon icon-sm')} Nacionais`, d.nacionais)}
+    <h2 class="section">${icon('shelf','icon icon-sm')} ${hasFilters ? 'Livros com esses filtros' : 'Todos os livros'} (${d.books.length})</h2>
+    ${d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>`
+      : `<div class="empty">Nenhum livro ${hasFilters ? 'com esses filtros' : 'aqui ainda'}. ${hasFilters ? `<a href="${base}">Limpar filtros</a>` : 'Quando um livro entrar, ele aparece nesta página.'}</div>`}`;
+  const bindFilter = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.onchange = () => { location.hash = filterHash({ [key]: el.value }); };
+  };
+  bindFilter('termGenreFilter', 'genre');
+  bindFilter('termPagesFilter', 'pages');
+  bindFilter('termRatingFilter', 'rating');
+  const favBtn = document.getElementById('favTropeBtn');
+  if (favBtn) favBtn.onclick = async () => {
+    if (favBtn.disabled) return;
+    favBtn.disabled = true;
+    try {
+      const r = await api(`/terms/${t.id}/favorite`, { method: 'POST', body: {} });
+      toast(r.note);
+      render();
+    } catch (err) { toast(err.message); favBtn.disabled = false; }
+  };
+  const hideBtn = document.getElementById('hideTriggerBtn');
+  if (hideBtn) hideBtn.onclick = async () => {
+    if (hideBtn.disabled) return;
+    hideBtn.disabled = true;
+    try {
+      const prefs = await api('/me/content-prefs');
+      const ids = new Set(prefs.hidden.map(h => h.id));
+      if (ids.has(t.id)) ids.delete(t.id); else ids.add(t.id);
+      const r = await api('/me/content-prefs', { method: 'PUT', body: { trigger_ids: [...ids] } });
+      toast(r.note);
+      render();
+    } catch (err) { toast(err.message); hideBtn.disabled = false; }
+  };
+}
+/* Pesquisa combinada */
+async function viewDiscover(params) {
+  const meta = await api('/discover/meta').catch(() => ({ genres: [], nationalities: [] }));
+  const presetAuthor = params.get('autor') || '';
+  app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Encontre sua próxima leitura</h1>
+    <p class="muted">Combine as tropes que você quer (o livro precisa ter <strong>todas</strong>),
+      os gatilhos que prefere evitar, gênero, nacionalidade e tamanho.
+      Suas preferências de ocultação também valem aqui.</p>
+    <div class="card">
+      ${termPickerHtml('discoverTropes', 'trope', 'Tropes desejadas', 'O livro precisa ter todas as tropes selecionadas.')}
+      ${termPickerHtml('discoverAvoid', 'gatilho', 'Gatilhos a evitar', 'Livros com qualquer um destes ficam fora do resultado.')}
+      <div class="row">
+        <div class="field"><label>Gênero</label><select id="discoverGenre">
+          <option value="">Todos os gêneros</option>
+          ${meta.genres.map(g => `<option value="${esc(g.genre)}">${esc(g.genre)} (${g.c})</option>`).join('')}
+        </select></div>
+        <div class="field"><label>Nacionalidade do autor(a)</label><select id="discoverNationality">
+          <option value="">Todas</option>
+          ${meta.nationalities.map(n => `<option value="${esc(n.nationality)}">${esc(n.nationality)} (${n.c})</option>`).join('')}
+        </select></div>
+        <div class="field"><label>Autor(a)</label>
+          <input id="discoverAuthor" value="${esc(presetAuthor)}" placeholder="Nome do autor ou autora"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Páginas — mínimo</label>
+          <input id="discoverPagesMin" type="number" min="0" placeholder="Ex.: 150"></div>
+        <div class="field"><label>Páginas — máximo</label>
+          <input id="discoverPagesMax" type="number" min="0" placeholder="Ex.: 400"></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="discoverBtn">${icon('search','icon icon-sm')} Buscar livros</button>
+        <a class="btn secondary" href="#/tropes">Ver todas as tropes e gatilhos</a>
+      </div>
+    </div>
+    <div id="discoverResults" aria-live="polite"></div>`;
+  await Promise.all([
+    bindTermPicker(document.getElementById('discoverTropes'), []),
+    bindTermPicker(document.getElementById('discoverAvoid'), []),
+  ]);
+  const btn = document.getElementById('discoverBtn');
+  const results = document.getElementById('discoverResults');
+  const run = async () => {
+    if (btn.disabled) return;
+    btn.disabled = true; const old = btn.innerHTML;
+    btn.textContent = 'Buscando…';
+    const qs = new URLSearchParams();
+    const tropes = pickerValue('discoverTropes');
+    const avoid = pickerValue('discoverAvoid');
+    if (tropes.length) qs.set('tropes', tropes.join(','));
+    if (avoid.length) qs.set('avoid', avoid.join(','));
+    const genre = document.getElementById('discoverGenre').value;
+    const nationality = document.getElementById('discoverNationality').value;
+    const author = document.getElementById('discoverAuthor').value.trim();
+    const pMin = document.getElementById('discoverPagesMin').value;
+    const pMax = document.getElementById('discoverPagesMax').value;
+    if (genre) qs.set('genre', genre);
+    if (nationality) qs.set('nationality', nationality);
+    if (author) qs.set('author', author);
+    if (pMin) qs.set('pages_min', pMin);
+    if (pMax) qs.set('pages_max', pMax);
+    try {
+      const d = await api('/discover' + (qs.toString() ? '?' + qs : ''));
+      results.innerHTML = `<h2 class="section">${icon('shelf','icon icon-sm')} ${d.count} ${d.count === 1 ? 'livro encontrado' : 'livros encontrados'}</h2>`
+        + (d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>`
+          : '<div class="empty">Nenhum livro com essa combinação ainda. Tente tirar uma trope ou um filtro.</div>');
+      results.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) {
+      results.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    } finally { btn.disabled = false; btn.innerHTML = old; }
+  };
+  btn.onclick = run;
+  if (presetAuthor) run();
+}
+
 async function viewExplore(params) {
   const genre = params.get('genre') || '';
   const onlyPd = params.get('ler') === '1';
@@ -1835,6 +2200,10 @@ async function viewExplore(params) {
     return '#/explorar' + (next.toString() ? '?' + next : '');
   };
   app.innerHTML = `<h1 class="page-title">${icon('compass','icon title-ic')} Explorar livros</h1>
+    <div class="actions explore-actions">
+      <a class="btn" href="#/descobrir">${icon('search','icon icon-sm')} Encontre sua próxima leitura</a>
+      <a class="btn secondary" href="#/tropes">${icon('heart','icon icon-sm')} Tropes e gatilhos</a>
+    </div>
     <div class="chips" role="group" aria-label="Formato">
     <button class="chip ${!format ? 'active' : ''}" data-format="">Todos</button>
     <button class="chip ${format === 'físico' ? 'active' : ''}" data-format="físico">${icon('book','icon icon-sm')} Físicos</button>
@@ -1854,10 +2223,13 @@ async function viewExplore(params) {
       <div class="field"><label>ISBN (busca a capa oficial)</label><input name="isbn" placeholder="978…"></div>
       <div class="field"><label>ASIN (Kindle, busca a capa)</label><input name="asin" placeholder="B0… ou link da Amazon"></div></div>
       <div class="row"><div class="field"><label>Páginas</label><input name="pages" type="number" min="0"></div>
-      <div class="field"><label>Ano</label><input name="year" type="number"></div></div>
+      <div class="field"><label>Ano</label><input name="year" type="number"></div>
+      <div class="field"><label>Classificação indicativa</label>${ageRatingSelectHtml('Livre')}</div>
+      <div class="field"><label>Nacionalidade do autor(a)</label><input name="nationality" placeholder="ex.: brasileira"></div></div>
       <div class="field"><label>Sinopse</label><textarea name="synopsis"></textarea></div>
-      <div class="row"><div class="field"><label>URL da capa (opcional)</label><input name="cover_url"></div>
-      <div class="field"><label>Avisos de gatilhos</label><input name="triggers" placeholder="ex.: violência, luto"></div></div>
+      <div class="field"><label>URL da capa (opcional)</label><input name="cover_url"></div>
+      ${termPickerHtml('newBookTropes', 'trope', 'Tropes do livro', 'Escolha do catálogo padronizado; pode marcar várias.')}
+      ${termPickerHtml('newBookGatilhos', 'gatilho', 'Avisos de gatilhos', 'Escolha do catálogo padronizado; ajuda quem prefere evitar certos conteúdos.')}
       <button class="btn">Cadastrar livro</button></form></div>` : ''}`;
   app.querySelectorAll('[data-format]').forEach(c => c.onclick = () =>
     location.hash = exploreHash({ formato: c.dataset.format }));
@@ -1867,19 +2239,33 @@ async function viewExplore(params) {
     location.hash = exploreHash({ ler: onlyPd ? '' : '1', genre: '' }));
   bindMoodPicker(app);
   const form = document.getElementById('newBook');
-  if (form) form.onsubmit = async e => { e.preventDefault();
-    const body = Object.fromEntries(new FormData(form));
-    try { const r = await api('/books', { method: 'POST', body });
-      toast(r.note || 'Livro cadastrado!');
-      if (r.book) location.hash = '#/livro/' + r.book.id; else render();
-    } catch (err) { toast(err.message); } };
+  if (form) {
+    bindTermPicker(document.getElementById('newBookTropes'), []);
+    bindTermPicker(document.getElementById('newBookGatilhos'), []);
+    form.onsubmit = async e => { e.preventDefault();
+      const submitBtn = form.querySelector('button[type="submit"], button.btn');
+      if (submitBtn?.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      body.trope_ids = pickerValue('newBookTropes');
+      body.trigger_ids = pickerValue('newBookGatilhos');
+      try { const r = await api('/books', { method: 'POST', body });
+        toast(r.note || 'Livro cadastrado!');
+        maybeShowTermReview(r, () => {
+          if (r.book) location.hash = '#/livro/' + r.book.id; else render();
+        });
+      } catch (err) { toast(err.message); if (submitBtn) submitBtn.disabled = false; } };
+  }
 }
 async function viewBook(id) {
   const { book: b, reviews, similar } = await api('/books/' + id);
-  const [{links:buyLinks},{editions},{history}] = await Promise.all([
+  const [{links:buyLinks},{editions},{history},contentPrefs] = await Promise.all([
     api(`/books/${id}/purchase-links`).catch(()=>({links:[]})),
     api(`/books/${id}/editions`).catch(()=>({editions:[]})),
-    api(`/books/${id}/history`).catch(()=>({history:[]}))]);
+    api(`/books/${id}/history`).catch(()=>({history:[]})),
+    me ? api('/me/content-prefs').catch(()=>({hidden:[]})) : Promise.resolve({hidden:[]})]);
+  const hiddenIds = new Set((contentPrefs.hidden || []).map(h => h.id));
+  const bookHiddenTriggers = (b.gatilhos || []).filter(t => hiddenIds.has(t.id));
   app.innerHTML = `<div class="detail"><div>${coverImg(b)}
     ${me ? `<div class="card" style="margin-top:1rem"><label>Minha estante</label>
       <select id="statusSel"><option value="">— não está na minha biblioteca —</option>
@@ -1892,13 +2278,35 @@ async function viewBook(id) {
     ${b.genre ? ' · ' + esc(b.genre) : ''} · Classificação: ${esc(b.age_rating || 'Livre')}</p>
     ${isEbook(b) ? `<p>${ebookBadge(b)}</p>` : ''}
     <p>${b.avg_rating ? `${icon('star','icon icon-sm')} <strong>${b.avg_rating}</strong> (${b.ratings_count} avaliações)` : 'Ainda sem avaliações — seja a primeira pessoa a avaliar!'}</p>
-    ${b.triggers ? `<p><span class="badge gold">${icon('warning','icon icon-sm')} Avisos de conteúdo:</span> ${esc(b.triggers)}</p>` : ''}
+    ${(b.tropes || []).length ? `<div class="book-terms"><strong>${icon('heart','icon icon-sm')} Tropes:</strong>
+      <span class="term-chip-row">${b.tropes.map(t =>
+        `<a class="term-chip term-chip-link" href="${termHref(t)}">${esc(t.name)}</a>`).join('')}</span></div>` : ''}
+    ${((b.gatilhos || []).length || b.triggers) ? `<details class="content-warnings">
+      <summary>${icon('warning','icon icon-sm')} Avisos de conteúdo (${(b.gatilhos || []).length + (b.triggers ? 1 : 0)}) — ver detalhes</summary>
+      ${bookHiddenTriggers.length ? `<p class="small"><span class="badge gold">${icon('ban','icon icon-sm')}
+        Este livro tem ${bookHiddenTriggers.length === 1 ? 'um conteúdo' : 'conteúdos'} que você escolheu ocultar
+        nas suas <a href="#/configuracoes">preferências</a>. Os detalhes estão logo abaixo, só porque você pediu para ver.</span></p>` : ''}
+      ${(b.gatilhos || []).map(t => `<p class="small"><a class="term-chip term-chip-link term-chip-warning"
+          href="${termHref(t)}">${icon('warning','icon icon-sm')} ${esc(t.name)}</a>
+          <span class="muted">${esc(t.description)}</span></p>`).join('')}
+      ${b.triggers ? `<p class="small"><span class="badge gold">Outros avisos (texto livre antigo):</span> ${esc(b.triggers)}</p>` : ''}
+    </details>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
     ${me && (me.is_admin || me.id === b.created_by) ? `<details class="synopsis-edit">
-      <summary>${icon('edit','icon icon-sm')} Editar sinopse</summary>
-      <form id="synopsisForm"><textarea name="synopsis" rows="5"
-        placeholder="Sinopse do livro…">${esc(b.synopsis || '')}</textarea>
-      <div class="actions"><button class="btn small">Salvar sinopse</button></div></form></details>` : ''}
+      <summary>${icon('pen','icon icon-sm')} Editar livro (sinopse, classificação, tropes e gatilhos)</summary>
+      <form id="bookEditForm">
+        <div class="field"><label>Sinopse</label><textarea name="synopsis" rows="5"
+          placeholder="Sinopse do livro…">${esc(b.synopsis || '')}</textarea></div>
+        <div class="row">
+          <div class="field"><label>Classificação indicativa</label>${ageRatingSelectHtml(b.age_rating)}</div>
+          <div class="field"><label>Gênero</label><input name="genre" value="${esc(b.genre || '')}"></div>
+          <div class="field"><label>Nacionalidade do autor(a)</label>
+            <input name="nationality" value="${esc(b.nationality || '')}" placeholder="ex.: brasileira"></div>
+        </div>
+        ${termPickerHtml('editBookTropes', 'trope', 'Tropes do livro')}
+        ${termPickerHtml('editBookGatilhos', 'gatilho', 'Avisos de gatilhos')}
+        <div class="actions"><button class="btn small">Salvar alterações</button></div>
+      </form></details>` : ''}
     ${me && me.is_admin ? `<div class="card danger-zone">
       <strong>${icon('shield','icon icon-sm')} Administração</strong>
       <p class="muted small">Excluir remove o livro do catálogo, das bibliotecas e estantes,
@@ -1959,12 +2367,21 @@ async function viewBook(id) {
   const ef2=document.getElementById('edForm');if(ef2)ef2.onsubmit=async e=>{e.preventDefault();
     try{const r=await api(`/books/${b.id}/editions`,{method:'POST',body:Object.fromEntries(new FormData(ef2))});
      toast(r.note||'Edição cadastrada!');render();}catch(err){toast(err.message);}};
-  const synForm = document.getElementById('synopsisForm');
-  if (synForm) synForm.onsubmit = async e => { e.preventDefault();
-    try { await api('/books/' + b.id, { method: 'PUT',
-      body: { synopsis: synForm.synopsis.value } });
-      toast('Sinopse salva!'); render();
-    } catch (err) { toast(err.message); } };
+  const editForm = document.getElementById('bookEditForm');
+  if (editForm) {
+    bindTermPicker(document.getElementById('editBookTropes'), (b.tropes || []).map(t => t.id));
+    bindTermPicker(document.getElementById('editBookGatilhos'), (b.gatilhos || []).map(t => t.id));
+    editForm.onsubmit = async e => { e.preventDefault();
+      const submitBtn = editForm.querySelector('button.btn');
+      if (submitBtn?.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
+      const body = Object.fromEntries(new FormData(editForm));
+      body.trope_ids = pickerValue('editBookTropes');
+      body.trigger_ids = pickerValue('editBookGatilhos');
+      try { const r = await api('/books/' + b.id, { method: 'PUT', body });
+        toast(r.note || 'Livro atualizado!'); render();
+      } catch (err) { toast(err.message); if (submitBtn) submitBtn.disabled = false; } };
+  }
   const delBook = document.getElementById('deleteBookBtn');
   if (delBook) delBook.onclick = async () => {
     if (!confirm(`Excluir o livro “${b.title}”, de ${b.author}?\n\nEle sai do catálogo, das bibliotecas e estantes dos leitores, das edições e do texto de leitura. Isso é irreversível.`)) return;
@@ -4000,7 +4417,7 @@ async function viewSettings(params) {
     return;
   }
   const prefs = myPrefs();
-  const notif = { curtidas:true, comentarios:true, seguidores:true, mensagens:true, sistema:true, ...(prefs.notifications || {}) };
+  const notif = { curtidas:true, comentarios:true, seguidores:true, mensagens:true, sistema:true, tropes:true, ...(prefs.notifications || {}) };
   const messagesFrom = prefs.messages_from || (prefs.allow_messages === false ? 'ninguem' : 'todos');
   const seg = (group, options, current) => `<div class="seg" role="group">${options.map(([v, ic, t]) =>
     `<button type="button" data-seg="${group}" data-value="${v}" class="${current === v ? 'active' : ''}">${ic ? icon(ic,'icon icon-sm') : ''} ${t}</button>`).join('')}</div>`;
@@ -4062,12 +4479,22 @@ async function viewSettings(params) {
       <p class="muted small">Menores de 18 anos têm feed e recomendações adaptados à faixa etária e não usam mensagens privadas.</p>
     </section>
 
+    <section class="card settings-card"><h2>${icon('warning','icon icon-sm')} Preferências de conteúdo</h2>
+      <p class="muted small">Escolha os gatilhos que você prefere não ver. Livros com esses avisos
+        somem da busca, do Explorar e das recomendações <strong>para você</strong> — sua escolha é
+        privada e ninguém mais vê. A página do livro continua acessível, com os avisos recolhidos.</p>
+      <p><strong id="hiddenCount">Carregando suas preferências…</strong></p>
+      ${termPickerHtml('settingsHiddenTriggers', 'gatilho', 'Gatilhos para ocultar')}
+      <p class="muted small" id="hiddenSaveState" aria-live="polite"></p>
+    </section>
+
     <section class="card settings-card"><h2>${icon('bell','icon icon-sm')} Notificações</h2>
       ${switchRow('notif_curtidas','Curtidas','Quando alguém curtir sua publicação.', notif.curtidas)}
       ${switchRow('notif_comentarios','Comentários','Quando comentarem nas suas publicações.', notif.comentarios)}
       ${switchRow('notif_seguidores','Novos seguidores','Quando alguém começar a seguir você.', notif.seguidores)}
       ${switchRow('notif_mensagens','Mensagens','Quando receber uma mensagem nova.', notif.mensagens)}
       ${switchRow('notif_sistema','Avisos do Biblibooks','Moderação, convites e novidades da plataforma.', notif.sistema)}
+      ${switchRow('notif_tropes','Tropes acompanhadas','Quando um livro novo entrar numa trope que você favoritou.', notif.tropes)}
       <h3 style="margin:1.1rem 0 .4rem">${icon('phone','icon icon-sm')} Na barra do PC ou celular</h3>
       <div id="settingsPushBox"></div>
     </section>
@@ -4147,6 +4574,40 @@ async function viewSettings(params) {
   bindSettingsAppCard();
   bindSettingsAvatarCard();
   paintPushBox(document.getElementById('settingsPushBox'));
+  /* preferências de conteúdo: salva sozinho ao marcar/desmarcar */
+  (async () => {
+    const countEl = document.getElementById('hiddenCount');
+    const stateEl = document.getElementById('hiddenSaveState');
+    const pickerEl = document.getElementById('settingsHiddenTriggers');
+    if (!countEl || !pickerEl) return;
+    const paintCount = n => { countEl.textContent = n
+      ? `${n} ${n === 1 ? 'conteúdo selecionado' : 'conteúdos selecionados'} para ocultação`
+      : 'Nenhum conteúdo selecionado para ocultação'; };
+    try {
+      const prefsNow = await api('/me/content-prefs');
+      paintCount(prefsNow.count);
+      let saveTimer = 0, saving = false;
+      await bindTermPicker(pickerEl, prefsNow.hidden.map(h => h.id), ids => {
+        paintCount(ids.length);
+        stateEl.textContent = 'Salvando…';
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(async () => {
+          if (saving) return;
+          saving = true;
+          try {
+            const r = await api('/me/content-prefs', { method: 'PUT',
+              body: { trigger_ids: pickerValue('settingsHiddenTriggers') } });
+            paintCount(r.count);
+            stateEl.textContent = 'Preferências salvas. Valem só para você.';
+          } catch (err) { stateEl.textContent = err.message; }
+          finally { saving = false; }
+        }, 450);
+      });
+    } catch (err) {
+      countEl.textContent = 'Não foi possível carregar suas preferências agora.';
+      stateEl.textContent = err.message || '';
+    }
+  })();
   if (params && params.get('foto') === '1')
     setTimeout(() => document.getElementById('avatarCard')
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
@@ -4446,8 +4907,21 @@ async function viewAdmin() {
 }
 async function viewSearch(q) {
   const d = await api('/search?q=' + encodeURIComponent(q));
+  const termRows = (items, kind) => (items || []).length ? items.map(t =>
+    `<div class="reader-row"><p><a href="${termHref({ ...t, kind })}"><strong>${esc(t.name)}</strong></a>
+      <span class="badge">${t.book_count} ${t.book_count === 1 ? 'livro' : 'livros'}</span>
+      <br><span class="muted small">${esc(t.description)}</span></p></div>`).join('')
+    : '<p class="muted">Nada encontrado.</p>';
   app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Busca por “${esc(q)}”</h1>
+    <div class="actions"><a class="btn secondary" href="#/descobrir">${icon('search','icon icon-sm')} Encontre sua próxima leitura (pesquisa combinada)</a>
+    <a class="btn secondary" href="#/tropes">${icon('heart','icon icon-sm')} Tropes e gatilhos</a></div>
     <h2 class="section">${icon('shelf','icon icon-sm')} Livros</h2>${d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>` : '<p class="muted">Nada encontrado.</p>'}
+    <h2 class="section">${icon('heart','icon icon-sm')} Tropes</h2>${termRows(d.tropes, 'trope')}
+    <h2 class="section">${icon('warning','icon icon-sm')} Gatilhos</h2>${termRows(d.gatilhos, 'gatilho')}
+    <h2 class="section">${icon('pen','icon icon-sm')} Autores</h2>${(d.authors || []).length ? d.authors.map(a =>
+      `<div class="reader-row"><p><a href="#/descobrir?autor=${encodeURIComponent(a.name)}"><strong>${esc(a.name)}</strong></a>
+        <span class="badge">${a.book_count} ${a.book_count === 1 ? 'livro' : 'livros'}</span></p></div>`).join('')
+      : '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Leitores</h2>${d.users.map(u =>
       `<div class="reader-row">${avatarHtml(u, 38)}<p><span class="name-with-badges"><a href="#/perfil/${u.id}">${esc(u.name)}</a>${profileBadgesHtml(u)}</span> <span class="muted">@${esc(u.username)} · ${esc(roleLabel(u.role))}</span></p></div>`).join('') || '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Clubes</h2>${d.clubs.map(c => `<p><a href="#/clubes">${esc(c.name)}</a></p>`).join('') || '<p class="muted">Nada encontrado.</p>'}
@@ -6335,10 +6809,12 @@ async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.spli
   try{const r=await api('/encyclopedia',{method:'POST',body:Object.fromEntries(new FormData(ef))});toast(r.note||'Verbete publicado!');render();}
   catch(err){toast(err.message);}};
  const isf=document.getElementById('isbnForm');if(isf)isf.onsubmit=async e=>{e.preventDefault();
+  const btn=isf.querySelector('button');if(btn?.disabled)return;if(btn)btn.disabled=true;
   try{const r=await api('/catalog/import-isbn',{method:'POST',body:Object.fromEntries(new FormData(isf))});
    if(r.pending&&!r.book){toast(r.note||'Livro enviado para aprovação.');render();}
-   else{toast(r.note||(r.already?'Esse livro já está no catálogo.':'Livro importado!'));location.hash='#/livro/'+r.book.id;}}
-  catch(err){toast(err.message);}};
+   else{toast(r.note||(r.already?'Esse livro já está no catálogo.':'Livro importado!'));
+    maybeShowTermReview(r,()=>{location.hash='#/livro/'+r.book.id;});}}
+  catch(err){toast(err.message);if(btn)btn.disabled=false;}};
  const rf=document.getElementById('reqForm');if(rf)rf.onsubmit=async e=>{e.preventDefault();
   try{const r=await api('/catalog/requests',{method:'POST',body:Object.fromEntries(new FormData(rf))});
    toast(r.note||'Solicitação aprovada e incluída.');render();}catch(err){toast(err.message);}};
@@ -6507,6 +6983,10 @@ async function render() {
   try {
     if (!seg.length || seg[0] === 'inicio') await viewHome();
     else if (seg[0] === 'explorar') await viewExplore(params);
+    else if (seg[0] === 'tropes') await viewTermsIndex();
+    else if (seg[0] === 'trope') await viewTermPage('trope', decodeURIComponent(seg[1] || ''), params);
+    else if (seg[0] === 'gatilho') await viewTermPage('gatilho', decodeURIComponent(seg[1] || ''), params);
+    else if (seg[0] === 'descobrir') await viewDiscover(params);
     else if (seg[0] === 'livro') await viewBook(seg[1]);
     else if (seg[0] === 'biblioteca') await viewLibrary();
     else if (seg[0] === 'diario') await viewDiary(params);

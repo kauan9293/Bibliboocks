@@ -14,6 +14,48 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Tropes, gatilhos, busca inteligente e pesquisa combinada (v75)
+
+Catálogo padronizado de **tropes** (Enemies to Lovers, Fake Dating, Slow Burn,
+Grumpy x Sunshine, Toque nela e morra e mais) e de **gatilhos/avisos de
+conteúdo** (violência doméstica, luto, automutilação e mais), cada um com
+descrição em português, contagem real de livros e página própria
+(`#/trope/<slug>` e `#/gatilho/<slug>`, índice em `#/tropes`) com mais
+populares, lançamentos recentes, nacionais e filtros por gênero, páginas e
+avaliação. Cada livro pode ter várias tropes e vários gatilhos, escolhidos no
+cadastro e na edição a partir do catálogo (busca + chips, sem texto livre
+duplicando); quem cadastrou o livro e administradores editam, com a regra
+imposta no servidor. A classificação indicativa (Livre/10/12/14/16/18 ou texto
+curto validado) e a nacionalidade do autor(a) também são editáveis.
+
+Autores e editoras podem **sugerir** novas tropes/gatilhos: a sugestão fica
+pendente, invisível para leitores e não vinculável a livros, até um
+administrador aprovar na fila do painel (o solicitante é avisado). Favoritar
+uma trope gera notificação interna quando um livro novo entra nela.
+
+Em **Configurações → Preferências de conteúdo**, cada pessoa escolhe gatilhos
+para ocultar (com a contagem “X conteúdos selecionados para ocultação”): os
+livros somem da busca, do Explorar e das recomendações só para ela — a
+preferência é privada e filtrada no servidor. A página direta do livro
+continua acessível, com os avisos recolhidos e opção de mostrar.
+
+A **busca** agrupa Livros / Tropes / Gatilhos / Autores (com contagens) e a
+pesquisa combinada **“Encontre sua próxima leitura”** (`#/descobrir`, acessível
+do Explorar e da busca) combina tropes desejadas (o livro precisa ter todas),
+gatilhos a evitar, gênero, nacionalidade e faixa de páginas. Ao importar por
+ISBN/ASIN/escaneamento (ou cadastrar) um livro com sinopse, o site sugere
+tropes/gatilhos por **regras locais de palavras-chave PT/EN** sobre a sinopse,
+rotulado “sugestão automática — confirme antes de valer”: nada é vinculado sem
+confirmação, e sem sinopse não há sugestão.
+
+Migração do campo livre antigo “Avisos de gatilhos”: cada item que casa com o
+catálogo (ex.: “violência” → Violência física) vira vínculo e sai do texto; o
+que não casa continua preservado e exibido como “outros avisos (texto livre
+antigo)” na página do livro. Nenhuma trope/gatilho foi inventado para os
+livros existentes — só os avisos que já estavam no texto livre foram
+padronizados. A nacionalidade dos clássicos do catálogo inicial foi
+preenchida com o dado factual conhecido (só onde estava vazia).
+
 ## Seguidores e seguindo (v70)
 
 No perfil (próprio ou de outra pessoa), os números **“X seguidores”** e
