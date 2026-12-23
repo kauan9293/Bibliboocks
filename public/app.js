@@ -312,6 +312,31 @@ document.addEventListener('click', e => {
   shareLink({ title: btn.dataset.shareTitle, text: btn.dataset.shareText,
               url: btn.dataset.shareUrl });
 });
+/* Aprovar/recusar da fila (v68): delegação no documento, NÃO onclick
+   no botão. Antes os botões eram ligados e depois o painel fazia
+   app.innerHTML += ... para acrescentar as filas extras — isso
+   reconstrói o DOM e apagava os cliques, deixando Aprovar/Recusar
+   mortos sem nenhum erro na tela. Delegação sobrevive a qualquer
+   reconstrução da tela. */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-mod-decide]');
+  if (!b || b.disabled) return;
+  const [kind, id, decision] = b.dataset.modDecide.split(':');
+  const item = b.closest('.mod-item');
+  const buttons = item ? item.querySelectorAll('[data-mod-decide]') : [b];
+  buttons.forEach(x => { x.disabled = true; });
+  try {
+    const r = await api('/admin/moderation', { method: 'POST',
+      body: { kind, id: +id, decision } });
+    setBadges(undefined, undefined, r.pending);
+    toast(decision === 'aprovado' ? 'Aprovado e publicado!' : 'Recusado. O autor foi avisado.');
+    if (item) item.remove();
+    if (!document.querySelector('.mod-item')) render();
+  } catch (err) {
+    toast('Não deu para ' + (decision === 'aprovado' ? 'aprovar' : 'recusar') + ': ' + err.message);
+    buttons.forEach(x => { x.disabled = false; });
+  }
+});
 /* Cache curto no aparelho (v66): trocar de tela e voltar não espera o
    servidor de novo. 45s, só leitura, fora chat/notificações/sessão/admin;
    qualquer escrita limpa (menos ações pequenas que não mudam listas). */
@@ -3757,21 +3782,13 @@ async function viewAdmin() {
           <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
           <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
-    app.querySelectorAll('[data-mod-decide]').forEach(b => b.onclick = async () => {
-      const [kind, id, decision] = b.dataset.modDecide.split(':');
-      b.disabled = true;
-      try {
-        const r = await api('/admin/moderation', { method: 'POST',
-          body: { kind, id: +id, decision } });
-        setBadges(undefined, undefined, r.pending);
-        toast(decision === 'aprovado' ? 'Aprovado e publicado!' : 'Recusado. O autor foi avisado.');
-        render();
-      } catch (e) { toast(e.message); b.disabled = false; }
-    });
+    /* Aprovar/Recusar: clique tratado por delegação no documento
+       (ver data-mod-decide no topo) — ligar aqui morria no
+       app.innerHTML += logo abaixo. */
     if (focusMod) document.getElementById('mod-' + focusMod.replace(':', '-'))
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     try{const full=await api('/admin/full');
-      app.innerHTML+=`<h2 class="section">${icon('shield','icon icon-sm')} Filas de moderação</h2>
+      app.insertAdjacentHTML('beforeend', `<h2 class="section">${icon('shield','icon icon-sm')} Filas de moderação</h2>
       <div class="grid">${Object.entries(full.counts).map(([k,v])=>`<div class="card"><h3>${esc(k.replace(/_/g,' '))}</h3>
        <p style="font-size:1.5rem;margin:.2rem 0">${v}</p></div>`).join('')}</div>
       ${full.support.length?`<h3>${icon('lifebuoy','icon icon-sm')} Suporte aberto</h3>`+full.support.map(t=>`<div class="card" style="margin-bottom:.6rem">
@@ -3784,7 +3801,7 @@ async function viewAdmin() {
       <div class="card" style="margin-top:1rem"><h3>${icon('speaker','icon icon-sm')} Novo comunicado oficial</h3>
        <form id="annForm"><div class="field"><input name="title" placeholder="Título" required></div>
        <div class="field"><textarea name="body" placeholder="Texto do comunicado"></textarea></div>
-       <button class="btn small">Publicar comunicado</button></form></div>`;
+       <button class="btn small">Publicar comunicado</button></form></div>`);
       app.querySelectorAll('[data-verif]').forEach(b=>b.onclick=async()=>{const [id,st]=b.dataset.verif.split(':');
        await api(`/admin/verifications/${id}`,{method:'PUT',body:{status:st}});render();});
       const af=document.getElementById('annForm');if(af)af.onsubmit=async e=>{e.preventDefault();
