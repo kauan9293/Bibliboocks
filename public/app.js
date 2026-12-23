@@ -228,7 +228,7 @@ function saveLastUser(user) {
   try {
     localStorage.setItem(LAST_USER_KEY, JSON.stringify({
       id: user.id, name: user.name, username: user.username, role: user.role,
-      is_admin: user.is_admin, prefs: user.prefs, age: user.age,
+      is_admin: user.is_admin, is_chief_admin: user.is_chief_admin || 0, prefs: user.prefs, age: user.age,
       avatar_kind: user.avatar_kind || null, avatar_biblo_key: user.avatar_biblo_key || '',
       avatar_biblo_name: user.avatar_biblo_name || '',
       avatar_biblo_rarity: user.avatar_biblo_rarity || '',
@@ -374,7 +374,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v66';
+const APP_VERSION = 'v67';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -941,7 +941,7 @@ function avatarHtml(person, size, opts = {}) {
   let img = '', cls = 'avatar';
   if (p.avatar_kind === 'biblo' && p.avatar_biblo_key) {
     cls += ' avatar-biblo avatar-rarity-' + rarityClassOf(p.avatar_biblo_rarity);
-    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=66" alt="" loading="lazy" onerror="this.remove()">`;
+    img = `<img src="/api/biblos/photo/${esc(p.avatar_biblo_key)}/0?v=67" alt="" loading="lazy" onerror="this.remove()">`;
   } else if (p.avatar_kind === 'upload' && id) {
     cls += ' avatar-photo';
     img = `<img src="/api/avatar/${id}?v=${p.avatar_version || 1}" alt="" loading="lazy" onerror="this.remove()">`;
@@ -963,8 +963,10 @@ function userLink(person, label) {
 const pendingBadge = item => (item?.mod_status === 'pendente' || item?.status === 'pendente'
   || item?.review_status === 'pendente')
   ? ` <span class="badge gold pending-badge">${icon('clock','icon icon-sm')} Aguardando aprovação</span>` : '';
-const adminBadge = u => u?.is_admin
-  ? ` <span class="badge gold">${icon('shield','icon icon-sm')} Admin</span>` : '';
+const adminBadge = u => u?.is_chief_admin
+  ? ` <span class="badge gold">${icon('shield','icon icon-sm')} Admin-chefe</span>`
+  : u?.is_admin
+    ? ` <span class="badge gold">${icon('shield','icon icon-sm')} Admin</span>` : '';
 const bibloAvatarPerson = c => ({ name: c.name || c.species, avatar_kind: 'biblo',
   avatar_biblo_key: c.catalog_key, avatar_biblo_name: c.name || c.species,
   avatar_biblo_rarity: c.rarity });
@@ -1164,12 +1166,14 @@ function nav() {
     pbtn.setAttribute('aria-expanded','true');
     wrap.insertAdjacentHTML('beforeend', `<div class="profile-menu" id="profileMenu" role="menu">
       <div class="pm-head">${avatarHtml(me, undefined, { link: false })}
-        <div><strong>${esc(me.name)}</strong><span class="muted small">@${esc(me.username)} · ${esc(me.role)}</span></div></div>
+        <div><strong>${esc(me.name)}</strong><span class="muted small">@${esc(me.username)} · ${esc(me.role)}${me.is_chief_admin ? ' · admin-chefe' : me.is_admin ? ' · admin' : ''}</span></div></div>
       <a href="#/perfil/${me.id}">${icon('user','icon icon-sm')} Meu perfil</a>
+      ${me.is_admin ? `<a href="#/admin">${icon('shield','icon icon-sm')} Administração<span class="pm-badge" data-mod-badge></span></a>` : ''}
       <a href="#/configuracoes?foto=1">${icon('camera','icon icon-sm')} Foto de perfil</a>
       <a href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
       <button id="pmSwitch">${icon('swap','icon icon-sm')} Trocar de conta</button>
       <button id="pmLogout">${icon('logout','icon icon-sm')} Sair</button></div>`);
+    paintBadges();
     document.getElementById('pmSwitch').onclick = () => doLogout(true);
     document.getElementById('pmLogout').onclick = () => doLogout(false);
     wrap.querySelectorAll('a').forEach(a => a.onclick = closeProfileMenu);
@@ -3090,7 +3094,6 @@ async function viewProfile(id) {
       <a class="btn small secondary" href="#/configuracoes">${icon('gear','icon icon-sm')} Configurações</a>
       <button type="button" class="btn small secondary" id="profileShareBtn">${icon('share','icon icon-sm')} Compartilhar meu perfil</button>
       ${['autor','editora'].includes(me.role) ? `<a class="btn small secondary" href="#/escritorio">${icon('pen','icon icon-sm')} Meu escritório</a>` : ''}
-      ${me.is_admin ? `<a class="btn small secondary" href="#/admin">${icon('shield','icon icon-sm')} Painel administrativo</a>` : ''}
       <button class="btn small secondary" id="logoutBtn">Sair</button></div>` : ''}</div>
     ${myPending.length ? `<h2 class="section">${icon('clock','icon icon-sm')} Aguardando aprovação</h2>
       <div class="card">${myPending.map(i => `<p class="small" style="margin:.3rem 0">
@@ -3476,7 +3479,7 @@ async function viewSettings(params) {
       <div class="actions" style="margin-top:1.1rem">
         <button class="btn secondary" id="switchAccountBtn">${icon('swap','icon icon-sm')} Trocar de conta</button>
         <button class="btn secondary" id="logoutSettingsBtn">${icon('logout','icon icon-sm')} Sair</button></div>
-      <p class="muted small">Conta atual: <strong>@${esc(me.username)}</strong>${me.is_admin ? ' · administradora' : ''}</p>
+      <p class="muted small">Conta atual: <strong>@${esc(me.username)}</strong>${me.is_chief_admin ? ' · admin-chefe' : me.is_admin ? ' · administrador(a)' : ''}</p>
     </section>
 
     <section class="card settings-card"><h2>${icon('lock','icon icon-sm')} Senha e segurança</h2>
@@ -3657,6 +3660,40 @@ async function viewNotifications() {
     setBadges(0, undefined);
   }
 }
+/* Gestão de administradores (v67): admin promove/remove admin comum;
+   admin-chefe é permanente (sem botão, trava também no servidor). */
+function adminRoleActionHtml(u) {
+  if (u.is_chief_admin)
+    return `<span class="badge gold">${icon('lock','icon icon-sm')} Admin-chefe · permanente</span>`;
+  if (me && u.id === me.id)
+    return `<span class="muted small">você</span>`;
+  return u.is_admin
+    ? `<button type="button" class="btn small danger" data-admin-role="${u.id}:0"
+         data-username="${esc(u.username)}" data-name="${esc(u.name)}">Remover admin</button>`
+    : `<button type="button" class="btn small" data-admin-role="${u.id}:1"
+         data-username="${esc(u.username)}" data-name="${esc(u.name)}">${icon('shield','icon icon-sm')} Tornar admin</button>`;
+}
+function adminRoleRowHtml(u) {
+  return `<div class="admin-role-row">${avatarHtml(u, 38)}
+    <span>${userLink(u)}${adminBadge(u)}<br><span class="muted small">@${esc(u.username)} · ${esc(u.role)}</span></span>
+    <span class="spacer"></span>${adminRoleActionHtml(u)}</div>`;
+}
+function bindAdminRoleButtons(root) {
+  root.querySelectorAll('[data-admin-role]').forEach(b => b.onclick = async () => {
+    const [id, want] = b.dataset.adminRole.split(':');
+    const msg = want === '1'
+      ? `Tornar ${b.dataset.name} (@${b.dataset.username}) administrador(a) do Biblibooks? A pessoa ganha acesso ao painel e é avisada.`
+      : `Remover o cargo de administrador de ${b.dataset.name} (@${b.dataset.username})? A pessoa perde o acesso ao painel na hora e é avisada.`;
+    if (!confirm(msg)) return;
+    b.disabled = true;
+    try {
+      await api('/admin/users/' + id, { method: 'PUT', body: { is_admin: want === '1' } });
+      toast(want === '1' ? `@${b.dataset.username} agora é administrador(a).`
+        : `@${b.dataset.username} não é mais administrador(a).`);
+      render();
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
+}
 async function viewAdmin() {
   if (!me) return viewAuth();
   try {
@@ -3672,6 +3709,20 @@ async function viewAdmin() {
       ${d.email && d.email.configured
         ? `<p><strong>Ativo</strong> (${esc(d.email.transport === 'resend' ? 'Resend' : d.email.transport === 'smtp' ? 'SMTP' : d.email.transport)})${d.email.from ? ' · remetente: ' + esc(d.email.from) : ''}. Quem esquecer a senha recebe o link por e-mail.</p>`
         : `<p><strong>Aguardando configuração.</strong> O fluxo “Esqueci minha senha” já existe, mas nenhum e-mail é enviado até configurar o transporte no Render (Environment): <code>RESEND_API_KEY</code> + <code>EMAIL_FROM</code>, ou <code>SMTP_HOST</code>/<code>SMTP_PORT</code>/<code>SMTP_USER</code>/<code>SMTP_PASS</code>/<code>SMTP_FROM</code>. Passo a passo no README, seção “Recuperação de senha por e-mail”.</p>`}
+      </div>
+      <h2 class="section">${icon('shield','icon icon-sm')} Administradores</h2>
+      <div class="card">
+        <p class="muted small" style="margin-top:0">Admins podem aprovar conteúdo, publicar no feed e
+          tornar outro usuário admin ou remover o cargo de um admin comum.
+          <strong>Admin-chefe é permanente</strong> e não pode ser removido por ninguém.</p>
+        ${d.users.filter(u => u.is_admin)
+          .sort((a, b) => (b.is_chief_admin - a.is_chief_admin) || (a.id - b.id))
+          .map(adminRoleRowHtml).join('') || '<p class="muted">Nenhum administrador.</p>'}
+        <form id="adminUserSearch" class="row" style="margin-top:1rem">
+          <input name="q" placeholder="Buscar usuário por nome ou @ para tornar admin…" autocomplete="off">
+          <button class="btn small" style="flex:none">${icon('search','icon icon-sm')} Buscar</button>
+        </form>
+        <div id="adminUserResults"></div>
       </div>
       <h2 class="section">${icon('shield','icon icon-sm')} Aguardando aprovação
         ${mod.pending ? `<span class="badge gold">${mod.pending}</span>` : ''}</h2>
@@ -3704,7 +3755,7 @@ async function viewAdmin() {
         <tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Admin</th><th>Cadastro</th><th>Foto de perfil</th></tr>
         ${d.users.map(u => `<tr><td><span class="admin-user-cell">${avatarHtml(u, 38)}<span>${userLink(u)}${adminBadge(u)}${u.avatar_kind === 'biblo' ? `<span class="muted small"><br>Biblo ${esc(u.avatar_biblo_name)}</span>` : ''}</span></span></td>
           <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
-          <td>${u.is_admin ? 'sim' : 'não'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
+          <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
     app.querySelectorAll('[data-mod-decide]').forEach(b => b.onclick = async () => {
       const [kind, id, decision] = b.dataset.modDecide.split(':');
@@ -3742,6 +3793,22 @@ async function viewAdmin() {
     }catch(e){}
     app.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
       await api('/admin/reports/' + b.dataset.resolve, { method: 'PUT', body: { status: 'resolvida' } }); render(); });
+    bindAdminRoleButtons(app);
+    const aus = document.getElementById('adminUserSearch');
+    if (aus) aus.onsubmit = async e => {
+      e.preventDefault();
+      const q = aus.q.value.trim();
+      const box = document.getElementById('adminUserResults');
+      if (!q) { box.innerHTML = ''; return; }
+      box.innerHTML = '<p class="muted small">Buscando…</p>';
+      try {
+        const r = await api('/users?q=' + encodeURIComponent(q));
+        box.innerHTML = r.users.length
+          ? r.users.map(adminRoleRowHtml).join('')
+          : '<p class="muted small">Nenhum usuário encontrado.</p>';
+        bindAdminRoleButtons(box);
+      } catch (err) { box.innerHTML = `<p class="muted small">${esc(err.message)}</p>`; }
+    };
     app.querySelectorAll('[data-admin-remove-avatar]').forEach(b => b.onclick = async () => {
       if (!confirm(`Remover a foto de perfil de @${b.dataset.username}? A pessoa volta às iniciais e é avisada.`)) return;
       try { await api(`/admin/users/${b.dataset.adminRemoveAvatar}/avatar`, { method: 'DELETE' });

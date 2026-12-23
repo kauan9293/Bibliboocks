@@ -1207,12 +1207,29 @@ CREATE INDEX IF NOT EXISTS idx_user_companions_user ON user_companions(user_id);
 CREATE INDEX IF NOT EXISTS idx_reading_positions_user ON reading_positions(user_id);
 CREATE INDEX IF NOT EXISTS idx_books_mod ON books(mod_status);
 `;
+/* Admins-chefe (v67): Kauan (@kauanls) e Yana (@bibliverso) são os
+   chefes permanentes — ninguém tira o admin deles, nem outro chefe,
+   nem eles mesmos (trava na rota admin/users). A migração roda uma
+   única vez, quando a coluna nasce: marca os dois como chefes e
+   promove a Yana a admin. Admin comum pode promover/remover admin
+   comum, mas nunca vira chefe pela API. */
+async function migrateChiefAdmins() {
+  let firstRun = false;
+  try { await dbRun('ALTER TABLE users ADD COLUMN is_chief_admin INTEGER DEFAULT 0'); firstRun = true; } catch {}
+  if (!firstRun) return;
+  await dbRun(`UPDATE users SET is_admin=1, is_chief_admin=1
+    WHERE username IN ('kauanls','bibliverso')`);
+  const chiefs = await dbAll(
+    'SELECT name,username FROM users WHERE is_chief_admin=1 ORDER BY id');
+  console.log('Admins-chefe v67:', chiefs.map(c => `${c.name} (@${c.username})`).join(', ') || 'nenhum encontrado');
+}
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
   await dbExec(SCHEMA_2);
   await migrateChatAndPush();
   await migrateModeration();
+  await migrateChiefAdmins();
   await dbExec(INDEXES_SQL);
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
 await dbRun(`UPDATE companions SET emoji=CASE emoji
@@ -2302,7 +2319,7 @@ async function api(req, res, url) {
 
   /* comunidade: publicações, curtidas, comentários, seguir */
   if (route === 'posts' && method === 'GET') {
-    const rows = (await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const rows = (await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 100`));
     return send(res, 200, { posts: await mapPosts(rows, user?.id) });
   }
@@ -2353,7 +2370,7 @@ async function api(req, res, url) {
   }
   if (route === 'users' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '')}%`;
-    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
+    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
     const followedSet = new Set(user && rows.length
       ? (await dbAll(`SELECT followed_id FROM follows WHERE follower_id=?
           AND followed_id IN (${rows.map(() => '?').join(',')})`,
@@ -2373,7 +2390,7 @@ async function api(req, res, url) {
   }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
-    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
+    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(u).private_profile;
     const [followingRow, blocked, iBlockedRow] = await Promise.all([
@@ -2399,7 +2416,7 @@ async function api(req, res, url) {
         (SELECT COUNT(*) FROM diary WHERE user_id=? AND review<>'' AND review_status='aprovado') reviews,
         (SELECT COUNT(*) FROM club_members WHERE user_id=?) clubs`,
         u.id, u.id, u.id, u.id, u.id, u.id, u.id),
-      canSee ? dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      canSee ? dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id).then(rows => mapPosts(rows, user?.id))
         : Promise.resolve([]),
       canSee ? dbGet(`SELECT c.name,c.species,c.catalog_key,c.rarity,uc.nickname,uc.level
@@ -2504,10 +2521,10 @@ async function api(req, res, url) {
     return send(res, 200, {
       books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
         AND (mod_status='aprovado' OR created_by=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)), user?.id),
-      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
       clubs: (await dbAll(`SELECT * FROM clubs WHERE (name LIKE ? OR description LIKE ?)
         AND (mod_status='aprovado' OR owner_id=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)),
-      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.text LIKE ? ORDER BY p.id DESC LIMIT 20`, q)), user?.id),
     });
   }
@@ -2678,7 +2695,7 @@ async function api(req, res, url) {
         moderation_pending: (await pendingModerationCount()) },
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
-      users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.is_chief_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
       email: mailStatus(),
     });
   }
@@ -2708,7 +2725,7 @@ async function api(req, res, url) {
         WHERE l.status='lendo' OR rp.book_id IS NOT NULL
         ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)
         : Promise.resolve([]),
-      dbAll(`SELECT p.*, u.name, u.username, u.is_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         ORDER BY p.id DESC LIMIT 10`),
       user ? dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)
         : Promise.resolve({ c: 0 }),
@@ -2921,7 +2938,7 @@ async function api(req, res, url) {
   if(route==='match'&&method==='GET'){if(needAuth())return;
     const mine=(await dbAll('SELECT book_id,status FROM library WHERE user_id=?', user.id));
     const myBooks=new Set(mine.map(x=>x.book_id));
-    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
+    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
     const scored=(await Promise.all(others.map(async u=>{const theirs=(await dbAll('SELECT book_id FROM library WHERE user_id=?', u.id)).map(x=>x.book_id);
       const common=theirs.filter(b=>myBooks.has(b));
       const genres=(await dbAll(`SELECT b.genre,COUNT(*) c FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? GROUP BY b.genre`, u.id));
@@ -3235,10 +3252,42 @@ async function api(req, res, url) {
     if(had){await logActivity(target.id,'foto de perfil removida pela moderação');
       await notify(target.id,'Sua foto de perfil foi removida pela moderação por não seguir as regras de convivência. Você voltou às iniciais e pode escolher outra foto em Configurações.','#/configuracoes','sistema');}
     send(res,200,{ok:true,had_avatar:!!had,username:target.username});}))return;
+  /* Gestão de admins (v67): admin promove usuário comum a admin e
+     remove admin de admin comum. Admin-chefe é permanente: ninguém
+     remove (nem outro chefe, nem ele mesmo) e ninguém vira chefe
+     por aqui. Mudança avisa a pessoa, registra quem fez e derruba o
+     cache de sessão dela — cargo removido perde o painel na hora. */
   if(await R(/^admin\/users\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    if(body.is_admin!==undefined)(await dbRun('UPDATE users SET is_admin=? WHERE id=?', body.is_admin?1:0,+m[1]));
-    if(body.role)(await dbRun('UPDATE users SET role=? WHERE id=?', esc(body.role),+m[1]));
-    send(res,200,{ok:true});}))return;
+    const target=await dbGet('SELECT id,name,username,is_admin,is_chief_admin FROM users WHERE id=?', +m[1]);
+    if(!target)return send(res,404,{error:'Usuário não encontrado.'});
+    if(body.is_chief_admin!==undefined)
+      return send(res,403,{error:'Admin-chefe é permanente e não pode ser criado nem removido por aqui.'});
+    let changed=false;
+    if(body.is_admin!==undefined){
+      const want=body.is_admin?1:0;
+      if(!want&&target.is_chief_admin)
+        return send(res,403,{error:`${target.name} é admin-chefe: o cargo de administrador dela(e) não pode ser removido.`});
+      if(!want&&target.id===user.id)
+        return send(res,403,{error:'Você não pode remover o seu próprio cargo de administrador. Peça para outro administrador.'});
+      if(want!==target.is_admin){
+        await dbRun('UPDATE users SET is_admin=? WHERE id=?', want,target.id);
+        invalidateSessionCache(target.id);
+        changed=true;
+        await logActivity(user.id, want
+          ? `promoveu @${target.username} a administrador`
+          : `removeu o cargo de administrador de @${target.username}`);
+        await notify(target.id, want
+          ? `${user.name} te tornou administrador(a) do Biblibooks. O painel fica no menu da sua foto de perfil, em Administração.`
+          : `${user.name} removeu seu cargo de administrador do Biblibooks.`,
+          want?'#/admin':'#/inicio','sistema',
+          {actor_id:user.id,push_title:want?'Você virou administrador(a)':'Cargo de administrador removido',
+           push_body:want?'Toque para abrir o painel administrativo.':'Seu acesso ao painel administrativo foi encerrado.'});
+      }
+    }
+    if(body.role)(await dbRun('UPDATE users SET role=? WHERE id=?', esc(body.role),target.id));
+    const now=await dbGet('SELECT is_admin,is_chief_admin FROM users WHERE id=?', target.id);
+    send(res,200,{ok:true,changed,username:target.username,
+      is_admin:now.is_admin,is_chief_admin:now.is_chief_admin});}))return;
   if(await R(/^admin\/verifications\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     (await dbRun('UPDATE verification_requests SET status=? WHERE id=?', esc(body.status)||'aprovada',+m[1]));send(res,200,{ok:true});}))return;
 
