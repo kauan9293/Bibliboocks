@@ -14,6 +14,19 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Seguidores e seguindo (v70)
+
+No perfil (próprio ou de outra pessoa), os números **“X seguidores”** e
+**“seguindo Y”** são tocáveis e abrem a lista com abas **Seguidores |
+Seguindo**, busca por nome/@, foto, nome, @usuário e selo de admin.
+Em cada pessoa dá para abrir o perfil, seguir/deixar de seguir (seguir
+de volta) e mandar mensagem — ou “Seguir para conversar”, seguindo a
+regra atual de só iniciar conversa com quem segue. A lista respeita a
+privacidade: perfil privado só expõe seguidores/seguindo para o dono,
+admin ou quem já segue, e bloqueios ocultam a pessoa da lista. O
+endpoint (`GET /api/users/:id/followers` e `/following`) devolve só
+dados públicos.
+
 ## Mais clássicos em português + recomendação por tempo e humor
 
 O catálogo tem **36 livros, 20 com texto completo em domínio público**

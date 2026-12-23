@@ -2385,3 +2385,23 @@ html[data-theme="dark"] .mood-result-actions .btn.secondary{color:var(--sky-300)
 }
 
 code{overflow-wrap:anywhere}
+
+/* ---------- seguidores/seguindo (v70) ---------- */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.profile-stats{line-height:2}
+.follow-count-link{display:inline-flex;align-items:center;gap:.32rem;padding:.14rem .6rem;border:1px solid var(--border);
+  border-radius:var(--r-full);background:var(--surface-2);color:var(--ink);font-weight:600;white-space:nowrap;
+  min-height:34px;vertical-align:middle}
+.follow-count-link:hover{border-color:var(--sky-300);background:var(--sky-50);color:var(--navy-900);text-decoration:none}
+.follow-count-link:focus-visible{outline:none;box-shadow:var(--ring)}
+.follow-tabs{margin:1rem 0 .4rem}
+.follow-tabs .chip{min-height:42px}
+.follow-row{display:flex;align-items:center;gap:.8rem;padding:.75rem .2rem;border-top:1px solid var(--border)}
+.follow-row:first-child{border-top:0}
+.follow-row-main{flex:1;min-width:0;overflow-wrap:anywhere}
+.follow-row-actions{display:flex;gap:.45rem;flex-wrap:wrap;justify-content:flex-end;flex:none}
+@media(max-width:560px){
+  .follow-row{align-items:flex-start}
+  .follow-row-actions{flex-direction:column;align-items:stretch}
+  .follow-row-actions .btn{white-space:nowrap}
+}

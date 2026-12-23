@@ -3121,8 +3121,9 @@ async function viewProfile(id) {
       <span class="muted">(${esc(companion.species)} · ${esc(companion.rarity)} · nível ${companion.level || 1})</span></div>` : ''}
     </div></div>
     <p>${esc(u.bio || 'Sem bio ainda.')}</p>
-    <p class="small">${icon('check','icon icon-sm')} ${stats.read} lidos · ${icon('club','icon icon-sm')} ${stats.reading} lendo
-      · ${icon('users','icon icon-sm')} ${stats.followers} seguidores · seguindo ${stats.following}
+    <p class="small profile-stats">${icon('check','icon icon-sm')} ${stats.read} lidos · ${icon('club','icon icon-sm')} ${stats.reading} lendo
+      · <a class="follow-count-link" href="#/perfil/${u.id}/seguidores" aria-label="Ver seguidores de ${esc(u.name)}">${icon('users','icon icon-sm')} <strong>${stats.followers}</strong> seguidores</a>
+      · <a class="follow-count-link" href="#/perfil/${u.id}/seguindo" aria-label="Ver quem ${esc(u.name)} segue">seguindo <strong>${stats.following}</strong></a>
       · ${icon('message','icon icon-sm')} ${stats.posts || 0} publicações · ${icon('star','icon icon-sm')} ${stats.reviews || 0} resenhas</p>
     ${achievements.filter(a => a.earned).map(a => `<span class="badge gold">${icon('trophy','icon icon-sm')} ${esc(a.name)}</span>`).join(' ')}
     ${me && me.id !== u.id ? `<div class="actions">
@@ -3466,6 +3467,88 @@ function bindSettingsAvatarCard() {
   };
 }
 
+/* Lista de seguidores/seguindo (v70): abas, busca e ações por pessoa.
+   Tocar no nome/foto abre o perfil; seguir de volta e mensagem seguem
+   as regras atuais (só inicia conversa com quem segue). */
+async function viewFollowList(id, tab) {
+  const kind = tab === 'seguindo' ? 'following' : 'followers';
+  let d;
+  try { d = await api(`/users/${id}/${kind}`); }
+  catch (e) {
+    app.innerHTML = `<p><a class="btn small secondary" href="#/perfil/${id}">${icon('back','icon icon-sm')} Voltar ao perfil</a></p>
+      <div class="empty">${icon('lock','icon icon-sm')} ${esc(e.message)}</div>`;
+    return;
+  }
+  const u = d.profile, counts = { ...d.counts };
+  const users = d.users || [];
+  const rowHtml = person => {
+    const isMe = me && me.id === person.id;
+    const actions = isMe
+      ? `<span class="badge">${icon('user','icon icon-sm')} Você</span>`
+      : !me
+        ? `<a class="btn small secondary" href="#/entrar">Entrar para seguir</a>`
+        : `<button type="button" class="btn small ${person.following ? 'secondary' : ''}" data-fl-follow="${person.id}">${person.following ? 'Seguindo' : 'Seguir'}</button>
+           ${person.following
+             ? `<button type="button" class="btn small secondary" data-fl-msg="${person.id}">${icon('message','icon icon-sm')} Mensagem</button>`
+             : `<button type="button" class="btn small secondary" data-fl-follow-chat="${person.id}">${icon('users','icon icon-sm')} Seguir para conversar</button>`}`;
+    return `<div class="follow-row">
+      ${avatarHtml(person, 48)}
+      <div class="follow-row-main">
+        <strong>${userLink(person)}</strong>${adminBadge(person)}${person.private_profile ? ` <span class="badge">${icon('lock','icon icon-sm')} privado</span>` : ''}
+        <div class="muted small">@${esc(person.username)} · ${esc(person.role)}${person.follows_me && !isMe ? ' · segue você' : ''}</div>
+      </div>
+      <div class="follow-row-actions">${actions}</div>
+    </div>`;
+  };
+  app.innerHTML = `
+    <p><a class="btn small secondary" href="#/perfil/${u.id}">${icon('back','icon icon-sm')} Voltar ao perfil</a></p>
+    <div class="card">
+      <div class="post-head">${avatarHtml(u, 56)}
+        <div><h1 style="margin:0">${esc(u.name)}${adminBadge(u)}</h1>
+        <div class="muted">@${esc(u.username)} · ${esc(u.role)}</div></div></div>
+      <div class="chips follow-tabs" role="tablist" aria-label="Seguidores e seguindo">
+        <a class="chip ${kind === 'followers' ? 'active' : ''}" role="tab" aria-selected="${kind === 'followers'}"
+          href="#/perfil/${u.id}/seguidores">${icon('users','icon icon-sm')} Seguidores <span class="lib-filter-count" data-fl-count="followers">${counts.followers}</span></a>
+        <a class="chip ${kind === 'following' ? 'active' : ''}" role="tab" aria-selected="${kind === 'following'}"
+          href="#/perfil/${u.id}/seguindo">Seguindo <span class="lib-filter-count" data-fl-count="following">${counts.following}</span></a>
+      </div>
+      ${users.length > 3 ? `<div class="field"><label class="sr-only" for="followSearch">Buscar nesta lista</label>
+        <input id="followSearch" type="search" placeholder="Buscar por nome ou @usuário…" autocomplete="off"></div>` : ''}
+      <div id="followList"></div>
+    </div>`;
+  const listBox = document.getElementById('followList');
+  const paintCounts = () => app.querySelectorAll('[data-fl-count]').forEach(el => {
+    el.textContent = counts[el.dataset.flCount];
+  });
+  const paint = () => {
+    const q = (document.getElementById('followSearch')?.value || '').trim().toLowerCase();
+    const shown = q ? users.filter(person =>
+      person.name.toLowerCase().includes(q) || person.username.toLowerCase().includes(q.replace(/^@/, ''))) : users;
+    listBox.innerHTML = shown.length ? shown.map(rowHtml).join('')
+      : `<div class="empty">${icon('users','icon icon-sm')} ${q
+          ? 'Ninguém nesta lista com esse nome.'
+          : kind === 'followers' ? `Ninguém segue @${esc(u.username)} ainda.`
+          : `@${esc(u.username)} não segue ninguém ainda.`}</div>`;
+    const doFollow = async (person, chat) => {
+      try {
+        const r = await api(`/users/${person.id}/follow`, { method: 'POST' });
+        const delta = (!!r.following === !!person.following) ? 0 : (r.following ? 1 : -1);
+        person.following = !!r.following;
+        if (me && me.id === u.id) { counts.following += delta; paintCounts(); }
+        if (chat && person.following) toast(`Agora você segue @${person.username}. Conversa liberada!`);
+        paint();
+      } catch (e) { toast(e.message); }
+    };
+    listBox.querySelectorAll('[data-fl-follow]').forEach(btn => btn.onclick = () =>
+      doFollow(users.find(person => person.id === +btn.dataset.flFollow), false));
+    listBox.querySelectorAll('[data-fl-follow-chat]').forEach(btn => btn.onclick = () =>
+      doFollow(users.find(person => person.id === +btn.dataset.flFollowChat), true));
+    listBox.querySelectorAll('[data-fl-msg]').forEach(btn => btn.onclick = () =>
+      openConversationWith(+btn.dataset.flMsg));
+  };
+  document.getElementById('followSearch')?.addEventListener('input', paint);
+  paint();
+}
 async function viewSettings(params) {
   if (!me) return viewAuth();
   if (me.offline) {
@@ -5919,6 +6002,7 @@ async function render() {
     else if (seg[0] === 'clubes') await viewClubs();
     else if (seg[0] === 'radar') await viewRadar();
     else if (seg[0] === 'universo') await viewUniverso();
+    else if (seg[0] === 'perfil' && (seg[2] === 'seguidores' || seg[2] === 'seguindo')) await viewFollowList(seg[1], seg[2]);
     else if (seg[0] === 'perfil') await viewProfile(seg[1]);
     else if (seg[0] === 'configuracoes') await viewSettings(params);
     else if (seg[0] === 'escritorio') await viewWorkspace();

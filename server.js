@@ -2388,6 +2388,52 @@ async function api(req, res, url) {
       await notify(target, `${user.name} começou a seguir você.`, '#/comunidade', 'seguidores'); }
     return send(res, 200, { following: !has });
   }
+  /* Lista de seguidores/seguindo (v70): só dados públicos, com a
+     mesma regra de privacidade do perfil (privado: dono, admin ou
+     quem já segue) e bloqueios ocultando a pessoa da lista. */
+  const followListMatch = route.match(/^users\/(\d+)\/(followers|following)$/);
+  if (followListMatch && method === 'GET') {
+    const targetId = +followListMatch[1], kind = followListMatch[2];
+    const target = (await dbGet(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.prefs, ${AVATAR_COLS}
+      FROM users u ${AVATAR_JOIN} WHERE u.id=?`, targetId));
+    if (!target) return send(res, 404, { error: 'Usuário não encontrado.' });
+    const isPrivate = !!userPrefs(target).private_profile;
+    const [viewerFollows, blocked] = await Promise.all([
+      user ? dbGet('SELECT 1 FROM follows WHERE follower_id=? AND followed_id=?', user.id, targetId)
+        : Promise.resolve(null),
+      user && user.id !== targetId ? blockedPair(user.id, targetId) : Promise.resolve(false),
+    ]);
+    const canSee = !blocked && (!isPrivate
+      || (user && (user.id === targetId || user.is_admin || viewerFollows)));
+    if (!canSee) return send(res, 403, { error: blocked
+      ? 'Há um bloqueio entre vocês.'
+      : `Este perfil é privado. Siga @${target.username} para ver quem segue e é seguido.` });
+    const viewerId = user?.id || 0;
+    const joinOn = kind === 'followers' ? 'u.id=f.follower_id' : 'u.id=f.followed_id';
+    const whereCol = kind === 'followers' ? 'f.followed_id' : 'f.follower_id';
+    const [rows, counts] = await Promise.all([
+      dbAll(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.prefs, ${AVATAR_COLS},
+          EXISTS(SELECT 1 FROM follows vf WHERE vf.follower_id=? AND vf.followed_id=u.id) AS following,
+          EXISTS(SELECT 1 FROM follows mf WHERE mf.follower_id=u.id AND mf.followed_id=?) AS follows_me
+        FROM follows f JOIN users u ON ${joinOn} ${AVATAR_JOIN}
+        WHERE ${whereCol}=?
+          AND NOT EXISTS(SELECT 1 FROM blocks b
+            WHERE (b.blocker_id=? AND b.blocked_id=u.id)
+               OR (b.blocker_id=u.id AND b.blocked_id=?))
+        ORDER BY LOWER(u.name), u.username LIMIT 500`,
+        viewerId, viewerId, targetId, viewerId, viewerId),
+      dbGet(`SELECT
+          (SELECT COUNT(*) FROM follows WHERE followed_id=?) followers,
+          (SELECT COUNT(*) FROM follows WHERE follower_id=?) following`,
+        targetId, targetId),
+    ]);
+    const pub = u => ({ id: u.id, name: u.name, username: u.username, role: u.role,
+      is_admin: !!u.is_admin, is_chief_admin: !!u.is_chief_admin,
+      private_profile: !!userPrefs(u).private_profile, ...avatarFields(u) });
+    return send(res, 200, { profile: pub(target), kind, counts,
+      users: rows.map(u => ({ ...pub(u), following: !!u.following,
+        follows_me: !!u.follows_me, blocked: false })) });
+  }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
     const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
