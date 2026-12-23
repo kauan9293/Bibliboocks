@@ -2395,13 +2395,25 @@ code{overflow-wrap:anywhere}
 .follow-count-link:hover{border-color:var(--sky-300);background:var(--sky-50);color:var(--navy-900);text-decoration:none}
 .follow-count-link:focus-visible{outline:none;box-shadow:var(--ring)}
 .follow-tabs{margin:1rem 0 .4rem}
-.follow-tabs .chip{min-height:42px}
-.follow-row{display:flex;align-items:center;gap:.8rem;padding:.75rem .2rem;border-top:1px solid var(--border)}
+.follow-tabs .chip{min-height:42px;white-space:nowrap}
+.follow-head{min-width:0}
+.follow-head-main{min-width:0;flex:1}
+.follow-head h1{font-size:1.45rem;margin:0;overflow-wrap:break-word}
+.follow-head-main .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#followSearch{width:100%}
+.follow-row{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;
+  column-gap:.8rem;row-gap:.55rem;padding:.75rem .2rem;border-top:1px solid var(--border)}
 .follow-row:first-child{border-top:0}
-.follow-row-main{flex:1;min-width:0;overflow-wrap:anywhere}
-.follow-row-actions{display:flex;gap:.45rem;flex-wrap:wrap;justify-content:flex-end;flex:none}
+.follow-row-main{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:.15rem .4rem}
+.follow-row-main strong{min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.follow-row-main .badge{white-space:nowrap;flex:none}
+.follow-row-meta{flex-basis:100%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.follow-row-actions{display:flex;gap:.45rem;flex-wrap:wrap;justify-content:flex-end}
+.follow-row-actions .btn{white-space:nowrap;padding:.45rem .8rem}
 @media(max-width:560px){
-  .follow-row{align-items:flex-start}
-  .follow-row-actions{flex-direction:column;align-items:stretch}
-  .follow-row-actions .btn{white-space:nowrap}
+  .follow-tabs .chip{flex:1 1 0;justify-content:center;min-width:0;padding-left:.5rem;padding-right:.5rem}
+  .follow-row{grid-template-columns:48px minmax(0,1fr);align-items:center;column-gap:.65rem}
+  .follow-row-meta{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word}
+  .follow-row-actions{grid-column:1/-1;flex-wrap:nowrap;justify-content:flex-start}
+  .follow-row-actions .btn{flex:1 1 0;min-width:0;padding:.5rem .45rem}
 }

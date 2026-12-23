@@ -3490,12 +3490,12 @@ async function viewFollowList(id, tab) {
         : `<button type="button" class="btn small ${person.following ? 'secondary' : ''}" data-fl-follow="${person.id}">${person.following ? 'Seguindo' : 'Seguir'}</button>
            ${person.following
              ? `<button type="button" class="btn small secondary" data-fl-msg="${person.id}">${icon('message','icon icon-sm')} Mensagem</button>`
-             : `<button type="button" class="btn small secondary" data-fl-follow-chat="${person.id}">${icon('users','icon icon-sm')} Seguir para conversar</button>`}`;
+             : `<button type="button" class="btn small secondary" data-fl-follow-chat="${person.id}" title="Seguir para conversar" aria-label="Seguir ${esc(person.name)} para conversar">${icon('users','icon icon-sm')} Conversar</button>`}`;
     return `<div class="follow-row">
       ${avatarHtml(person, 48)}
       <div class="follow-row-main">
         <strong>${userLink(person)}</strong>${adminBadge(person)}${person.private_profile ? ` <span class="badge">${icon('lock','icon icon-sm')} privado</span>` : ''}
-        <div class="muted small">@${esc(person.username)} · ${esc(person.role)}${person.follows_me && !isMe ? ' · segue você' : ''}</div>
+        <div class="muted small follow-row-meta">@${esc(person.username)} · ${esc(person.role)}${person.follows_me && !isMe ? ' · segue você' : ''}</div>
       </div>
       <div class="follow-row-actions">${actions}</div>
     </div>`;
@@ -3503,8 +3503,8 @@ async function viewFollowList(id, tab) {
   app.innerHTML = `
     <p><a class="btn small secondary" href="#/perfil/${u.id}">${icon('back','icon icon-sm')} Voltar ao perfil</a></p>
     <div class="card">
-      <div class="post-head">${avatarHtml(u, 56)}
-        <div><h1 style="margin:0">${esc(u.name)}${adminBadge(u)}</h1>
+      <div class="post-head follow-head">${avatarHtml(u, 56)}
+        <div class="follow-head-main"><h1>${esc(u.name)}${adminBadge(u)}</h1>
         <div class="muted">@${esc(u.username)} · ${esc(u.role)}</div></div></div>
       <div class="chips follow-tabs" role="tablist" aria-label="Seguidores e seguindo">
         <a class="chip ${kind === 'followers' ? 'active' : ''}" role="tab" aria-selected="${kind === 'followers'}"
