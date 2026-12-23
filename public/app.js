@@ -108,6 +108,7 @@ const ICON_PATHS = {
   download:'<path d="M12 4v10M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>',
   share:'<path d="M12 15V4M7.5 8 12 3.5 16.5 8"/><path d="M5 13v7h14v-7"/>',
   phone:'<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+  ebook:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7.5h6M9 11h6M11 17.5h2"/>',
   'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>',
   paw:'<circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.9"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11c3.2 0 5.8 2.4 5.8 5.1 0 2-1.5 3.4-3.6 3.4-1.4 0-2.9-.5-4.4 0C7.7 20 6.2 18.1 6.2 16.1 6.2 13.4 8.8 11 12 11Z"/>',
   bird:'<path d="M4 15c5 .5 9-1 11-5l4-3-1 4c1.5 1 2.5 2.5 2.5 4.5C20.5 19 17 21 13 21c-3.5 0-6.5-1.5-8-4l-2 1 1.5-3.5C4 14.8 4 14.9 4 15Z"/><circle cx="15.5" cy="9.5" r=".8"/><path d="M8 15c2.5.5 5-.5 6.5-2.5"/>',
@@ -1024,12 +1025,20 @@ function coverImg(b, cls = 'cover') {
     onerror="this.outerHTML='<div class=\\'${cls} cover-fallback\\'>${esc(b.title).replace(/'/g, '')}</div>'">`;
   return `<div class="${cls} cover-fallback">${esc(b.title)}</div>`;
 }
+const isEbook = b => String(b?.format || '').toLowerCase() === 'e-book';
+const ebookBadge = b => isEbook(b)
+  ? `<span class="badge ebook-badge">${icon('ebook','icon icon-sm')} E-book</span>` : '';
+const formatSelectHtml = (name = 'format') => `<select name="${name}" aria-label="Formato">
+  <option value="físico" selected>Físico</option><option value="e-book">E-book</option></select>`;
+const asinLinkHtml = asin => asin
+  ? `<a href="https://www.amazon.com.br/dp/${esc(asin)}" target="_blank" rel="noopener noreferrer">ASIN ${esc(asin)} ↗</a>` : '';
 const pdBadge = b => b.public_domain
   ? `<div><span class="badge pd-badge">${icon('book','icon icon-sm')} Ler agora · domínio público${b.text_lang && b.text_lang !== 'pt' ? ' · ' + esc(b.text_lang_label) : ''}</span></div>` : '';
 function bookCard(b) {
   return `<article class="card book-card"><a href="#/livro/${b.id}">${coverImg(b)}</a>
     <h3><a href="#/livro/${b.id}">${esc(b.title)}</a></h3>
     <div class="muted small">${esc(b.author)}</div>
+    ${isEbook(b) ? `<div>${ebookBadge(b)}</div>` : ''}
     ${pdBadge(b)}
     <div class="small">${b.avg_rating ? `${icon('star','icon icon-sm star-ic')} ${b.avg_rating} (${b.ratings_count})` : '<span class="muted">sem avaliações</span>'}
     ${b.my_status ? ` · <span class="badge">${STATUS[b.my_status]}</span>` : ''}${b.my_favorite ? ` <span class="fav-ic">${icon('heart','icon icon-sm')}</span>` : ''}</div></article>`;
@@ -1449,11 +1458,26 @@ async function viewHome() {
 async function viewExplore(params) {
   const genre = params.get('genre') || '';
   const onlyPd = params.get('ler') === '1';
-  const { books: allBooks } = await api('/books' + (genre ? '?genre=' + encodeURIComponent(genre) : ''));
-  const genres = [...new Set(allBooks.map(b => b.genre).filter(Boolean))];
+  const format = params.get('formato') || '';
+  const qs = new URLSearchParams();
+  if (genre) qs.set('genre', genre);
+  if (format) qs.set('format', format);
+  const { books: allBooks } = await api('/books' + (qs.toString() ? '?' + qs : ''));
+  /* gêneros do catálogo inteiro, para o filtro de formato não esconder chips */
+  const { books: catalog } = format || genre ? await api('/books') : { books: allBooks };
+  const genres = [...new Set(catalog.map(b => b.genre).filter(Boolean))];
   const books = onlyPd ? allBooks.filter(b => b.public_domain) : allBooks;
+  const exploreHash = patch => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) { if (v) next.set(k, v); else next.delete(k); }
+    return '#/explorar' + (next.toString() ? '?' + next : '');
+  };
   app.innerHTML = `<h1 class="page-title">${icon('compass','icon title-ic')} Explorar livros</h1>
-    <div class="chips"><button class="chip ${!genre && !onlyPd ? 'active' : ''}" data-genre="">Todos</button>
+    <div class="chips" role="group" aria-label="Formato">
+    <button class="chip ${!format ? 'active' : ''}" data-format="">Todos</button>
+    <button class="chip ${format === 'físico' ? 'active' : ''}" data-format="físico">${icon('book','icon icon-sm')} Físicos</button>
+    <button class="chip ${format === 'e-book' ? 'active' : ''}" data-format="e-book">${icon('ebook','icon icon-sm')} E-books</button></div>
+    <div class="chips"><button class="chip ${!genre && !onlyPd ? 'active' : ''}" data-genre="">Todos os gêneros</button>
     <button class="chip ${onlyPd ? 'active' : ''}" data-pd="1">${icon('book','icon icon-sm')} Ler agora · domínio público</button>
     ${genres.map(g => `<button class="chip ${genre === g ? 'active' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
     ${moodPickerHtml()}
@@ -1462,22 +1486,29 @@ async function viewExplore(params) {
       <form id="newBook"><div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
       <div class="field"><label>Autor(a)*</label><input name="author" required></div></div>
       <div class="row"><div class="field"><label>Gênero</label><input name="genre"></div>
+      <div class="field"><label>Formato</label>${formatSelectHtml()}</div>
       <div class="field"><label>ISBN (busca a capa oficial)</label><input name="isbn" placeholder="978…"></div>
-      <div class="field"><label>Páginas</label><input name="pages" type="number" min="0"></div>
+      <div class="field"><label>ASIN (Kindle, busca a capa)</label><input name="asin" placeholder="B0… ou link da Amazon"></div></div>
+      <div class="row"><div class="field"><label>Páginas</label><input name="pages" type="number" min="0"></div>
       <div class="field"><label>Ano</label><input name="year" type="number"></div></div>
       <div class="field"><label>Sinopse</label><textarea name="synopsis"></textarea></div>
       <div class="row"><div class="field"><label>URL da capa (opcional)</label><input name="cover_url"></div>
       <div class="field"><label>Avisos de gatilhos</label><input name="triggers" placeholder="ex.: violência, luto"></div></div>
       <button class="btn">Cadastrar livro</button></form></div>` : ''}`;
+  app.querySelectorAll('[data-format]').forEach(c => c.onclick = () =>
+    location.hash = exploreHash({ formato: c.dataset.format }));
   app.querySelectorAll('[data-genre]').forEach(c => c.onclick = () =>
-    location.hash = '#/explorar' + (c.dataset.genre ? '?genre=' + encodeURIComponent(c.dataset.genre) : ''));
-  app.querySelectorAll('[data-pd]').forEach(c => c.onclick = () => location.hash = '#/explorar?ler=1');
+    location.hash = exploreHash({ genre: c.dataset.genre, ler: '' }));
+  app.querySelectorAll('[data-pd]').forEach(c => c.onclick = () =>
+    location.hash = exploreHash({ ler: onlyPd ? '' : '1', genre: '' }));
   bindMoodPicker(app);
   const form = document.getElementById('newBook');
   if (form) form.onsubmit = async e => { e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
     try { const r = await api('/books', { method: 'POST', body });
-      toast(r.note || 'Livro cadastrado!'); location.hash = '#/livro/' + r.book.id; } catch (err) { toast(err.message); } };
+      toast(r.note || 'Livro cadastrado!');
+      if (r.book) location.hash = '#/livro/' + r.book.id; else render();
+    } catch (err) { toast(err.message); } };
 }
 async function viewBook(id) {
   const { book: b, reviews, similar } = await api('/books/' + id);
@@ -1495,6 +1526,7 @@ async function viewBook(id) {
     </div><div><h1 style="margin-top:0">${esc(b.title)}</h1>
     <p class="muted">por <strong>${esc(b.author)}</strong>${b.year ? ' · ' + b.year : ''}${b.pages ? ' · ' + b.pages + ' páginas' : ''}
     ${b.genre ? ' · ' + esc(b.genre) : ''} · Classificação: ${esc(b.age_rating || 'Livre')}</p>
+    ${isEbook(b) ? `<p>${ebookBadge(b)}</p>` : ''}
     <p>${b.avg_rating ? `${icon('star','icon icon-sm')} <strong>${b.avg_rating}</strong> (${b.ratings_count} avaliações)` : 'Ainda sem avaliações — seja a primeira pessoa a avaliar!'}</p>
     ${b.triggers ? `<p><span class="badge gold">${icon('warning','icon icon-sm')} Avisos de conteúdo:</span> ${esc(b.triggers)}</p>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
@@ -1506,7 +1538,7 @@ async function viewBook(id) {
       <button type="button" class="btn" id="readNowBtn">${icon('book','icon icon-sm')} Ler agora</button>
       <button type="button" class="btn secondary" id="kindleBtn">${icon('diary','icon icon-sm')} Ler no modo Kindle</button>
       ${offlineBoxHtml(b, true)}</div>` : ''}
-    ${b.isbn ? `<p class="muted small">ISBN ${esc(b.isbn)}</p>` : ''}
+    ${b.isbn || b.asin ? `<p class="muted small">${b.isbn ? 'ISBN ' + esc(b.isbn) : ''}${b.isbn && b.asin ? ' · ' : ''}${asinLinkHtml(b.asin)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
       <div class="post-head">${avatarHtml(r, 38)}<div><strong>${userLink(r)}</strong> <span class="muted">@${esc(r.username)}</span>${pendingBadge(r)}
@@ -1521,12 +1553,20 @@ async function viewBook(id) {
       <label style="flex:none"><input type="checkbox" name="is_affiliate" style="width:auto"> afiliado</label>
       <button class="btn small" style="flex:none">Adicionar link</button></form>`:''}
     <h2 class="section">${icon('shelf','icon icon-sm')} Edições</h2>
-    ${editions.length?editions.map(e=>`<p class="small">${esc(e.publisher||'Editora')} ${e.year?'· '+e.year:''} · ${esc(e.format)}${e.pages?' · '+e.pages+' págs':''}${e.isbn?' · ISBN '+esc(e.isbn):''}${pendingBadge(e)}</p>`).join('')
+    ${editions.length?editions.map(e=>`<div class="edition-row">
+      ${e.cover_url?`<img class="edition-cover" src="${esc(String(e.cover_url).replace(/-L\.jpg/,'-M.jpg'))}" alt="Capa da edição ${esc(e.format||'')}" loading="lazy" onerror="this.remove()">`:''}
+      <div class="small"><strong>${esc(e.publisher||'Editora')}</strong> ${e.year?'· '+e.year:''}
+      · ${isEbook(e)?ebookBadge(e):esc(e.format||'físico')}${e.pages?' · '+e.pages+' págs':''}
+      ${e.isbn?'<br>ISBN '+esc(e.isbn):''}${e.asin?'<br>'+asinLinkHtml(e.asin):''}${pendingBadge(e)}</div></div>`).join('')
       :'<p class="muted small">Nenhuma edição cadastrada além da principal.</p>'}
-    ${me?`<form id="edForm" class="row"><input name="publisher" placeholder="Editora">
-      <input name="year" type="number" placeholder="Ano" style="flex:none;width:90px">
-      <input name="isbn" placeholder="ISBN da edição">
-      <button class="btn small secondary" style="flex:none">Adicionar edição</button></form>`:''}
+    ${me?`<form id="edForm" class="edition-form">
+      <input name="publisher" placeholder="Editora" aria-label="Editora">
+      <input name="year" type="number" placeholder="Ano" aria-label="Ano">
+      ${formatSelectHtml()}
+      <input name="isbn" placeholder="ISBN da edição" aria-label="ISBN da edição">
+      <input name="asin" placeholder="ASIN (Kindle) ou link da Amazon" aria-label="ASIN da edição">
+      <input name="cover_url" placeholder="URL da capa (opcional)" aria-label="URL da capa da edição">
+      <button class="btn small secondary">Adicionar edição</button></form>`:''}
     ${history.length?`<h2 class="section">${icon('clock','icon icon-sm')} Histórico do catálogo</h2>${history.map(h=>
       `<p class="small muted">${esc((h.created_at||'').slice(0,16))} · ${esc(h.action)} ${esc(h.details)} ${h.username?'por @'+esc(h.username):''}</p>`).join('')}`:''}
     ${similar.length ? `<h2 class="section">${icon('universe','icon icon-sm')} Livros semelhantes</h2><div class="grid">${similar.map(bookCard).join('')}</div>` : ''}
@@ -5810,8 +5850,13 @@ async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.spli
    <div class="field"><label>Texto</label><textarea name="body"></textarea></div>
    <button class="btn">Publicar verbete</button></form></div>
   <div class="card"><h2 style="margin-top:0">${icon('inbox','icon icon-sm')} Catálogo colaborativo</h2>
-   <form id="isbnForm"><div class="field"><label>Importar livro por ISBN (Open Library)</label>
-   <input name="isbn" placeholder="978…" required></div><button class="btn secondary">Importar por ISBN</button></form>
+   <form id="isbnForm"><div class="field"><label>Importar livro por ISBN ou ASIN</label>
+   <input name="isbn" placeholder="ISBN 978… (físico ou e-book)"></div>
+   <div class="field"><label>ASIN (Kindle)</label>
+   <input name="asin" placeholder="B0… ou link da Amazon"></div>
+   <div class="field"><label>Formato</label>${formatSelectHtml()}</div>
+   <p class="muted small">Com ASIN, entra como e-book e a capa original vem da Amazon. Só ISBN: dados e capa da Open Library.</p>
+   <button class="btn secondary">Importar</button></form>
    <form id="reqForm" style="margin-top:1rem"><div class="field"><label>Solicitar inclusão/correção no catálogo</label>
    <input name="title" placeholder="Título do livro" required></div>
    <div class="field"><input name="details" placeholder="Detalhes (autor, edição, correção…)"></div>
@@ -5823,7 +5868,7 @@ async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.spli
   try{const r=await api('/encyclopedia',{method:'POST',body:Object.fromEntries(new FormData(ef))});toast(r.note||'Verbete publicado!');render();}
   catch(err){toast(err.message);}};
  const isf=document.getElementById('isbnForm');if(isf)isf.onsubmit=async e=>{e.preventDefault();
-  try{const r=await api('/catalog/import-isbn',{method:'POST',body:{isbn:isf.isbn.value}});
+  try{const r=await api('/catalog/import-isbn',{method:'POST',body:Object.fromEntries(new FormData(isf))});
    if(r.pending&&!r.book){toast(r.note||'Livro enviado para aprovação.');render();}
    else{toast(r.note||(r.already?'Esse livro já está no catálogo.':'Livro importado!'));location.hash='#/livro/'+r.book.id;}}
   catch(err){toast(err.message);}};

@@ -1223,6 +1223,72 @@ async function migrateChiefAdmins() {
     'SELECT name,username FROM users WHERE is_chief_admin=1 ORDER BY id');
   console.log('Admins-chefe v67:', chiefs.map(c => `${c.name} (@${c.username})`).join(', ') || 'nenhum encontrado');
 }
+/* Formato do livro (v72): físico (padrão, catálogo antigo) ou e-book.
+   O ISBN identifica a edição: importar o mesmo ISBN em outro formato
+   vira uma edição daquele formato no livro existente, sem duplicar. */
+const BOOK_FORMATS = ['físico', 'e-book'];
+const normBookFormat = v => {
+  const f = String(v || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (f === 'e-book' || f === 'ebook') return 'e-book';
+  if (f === 'fisico' || f === '') return 'físico';
+  return null;
+};
+async function migrateBookFormat() {
+  try { await dbRun("ALTER TABLE books ADD COLUMN format TEXT DEFAULT 'físico'"); } catch {}
+  try { await dbRun("ALTER TABLE books ADD COLUMN asin TEXT DEFAULT ''"); } catch {}
+  try { await dbRun("ALTER TABLE editions ADD COLUMN asin TEXT DEFAULT ''"); } catch {}
+  await dbRun("UPDATE books SET format='físico' WHERE format IS NULL OR format=''");
+  await dbRun("UPDATE editions SET format='físico' WHERE format IS NULL OR format=''");
+}
+/* ASIN do Kindle (e-book Amazon): 10 caracteres começando com B.
+   Aceita colar o link da Amazon e extrai de /dp/<ASIN> ou
+   /gp/product/<ASIN>. Vazio = sem ASIN; inválido = null. */
+const normAsin = v => {
+  let a = String(v || '').trim();
+  if (!a) return '';
+  const m = a.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Za-z0-9]{10})(?:[/?#]|$)/);
+  if (m) a = m[1];
+  a = a.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return /^B[0-9A-Z]{9}$/.test(a) ? a : null;
+};
+const asinCoverCandidate = asin =>
+  `https://m.media-amazon.com/images/P/${asin}.01._SCLZZZZZZZ_.jpg`;
+/* Capa original pelo ASIN, validada de verdade (2026-12-22, ASIN
+   B0G26ZDT1J: JPEG 349x500, ~30 KB). ASIN sem capa devolve um GIF
+   1x1 de 43 bytes — por isso só aceita imagem de verdade, com
+   content-type de foto e tamanho mínimo; senão, sem capa (manual). */
+async function fetchAsinCover(asin) {
+  if (!asin) return '';
+  try {
+    const r = await fetch(asinCoverCandidate(asin), { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return '';
+    const type = String(r.headers.get('content-type') || '');
+    if (!/^image\/(jpeg|png|webp)/.test(type)) return '';
+    const buf = await r.arrayBuffer();
+    return buf.byteLength > 2000 ? asinCoverCandidate(asin) : '';
+  } catch { return ''; }
+}
+/* Importar só pelo ASIN: título/autor da página pública da Amazon
+   (best-effort; se a Amazon bloquear, o cadastro manual em Explorar
+   com título/autor + ASIN continua valendo, com capa automática). */
+async function fetchAmazonBook(asin) {
+  try {
+    const r = await fetch(`https://www.amazon.com.br/dp/${asin}`, {
+      signal: AbortSignal.timeout(10000),
+      headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        'Accept-Language': 'pt-BR' } });
+    if (!r.ok) return null;
+    const html = await r.text();
+    const clean = t => String(t || '').replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+      .replace(/\s+/g, ' ').trim();
+    const title = clean((html.match(/id="productTitle"[^>]*>([^<]+)</) || [])[1]);
+    if (!title) return null;
+    const author = clean((html.match(/class="author[^"]*"[^>]*>[\s\S]*?<a[^>]*>([^<]+)<\/a>/) || [])[1])
+      || 'Autor desconhecido';
+    return { title, author };
+  } catch { return null; }
+}
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -1230,6 +1296,7 @@ async function initDb() {
   await migrateChatAndPush();
   await migrateModeration();
   await migrateChiefAdmins();
+  await migrateBookFormat();
   await dbExec(INDEXES_SQL);
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
 await dbRun(`UPDATE companions SET emoji=CASE emoji
@@ -1954,9 +2021,13 @@ async function api(req, res, url) {
   if (route === 'books' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '').trim()}%`;
     const genre = url.searchParams.get('genre') || '';
+    const format = normBookFormat(url.searchParams.get('format') || '');
+    const args = [q, q, user?.id || 0, user?.is_admin ? 1 : 0];
+    if (genre) args.push(genre);
+    if (format && url.searchParams.get('format')) args.push(format);
     let rows = (await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
-      AND (mod_status='aprovado' OR created_by=? OR ?=1) ${genre ? 'AND genre=?' : ''}
-      ORDER BY title LIMIT 200`, ...(genre ? [q, q, user?.id || 0, user?.is_admin ? 1 : 0, genre] : [q, q, user?.id || 0, user?.is_admin ? 1 : 0])));
+      AND (mod_status='aprovado' OR created_by=? OR ?=1) ${genre ? 'AND genre=?' : ''} ${format && url.searchParams.get('format') ? 'AND format=?' : ''}
+      ORDER BY title LIMIT 200`, ...args));
     return send(res, 200, { books: await mapBooks(rows, user?.id) });
   }
   /* Recomendação por tempo + humor: "tenho 10 minutos, quero algo
@@ -2064,11 +2135,25 @@ async function api(req, res, url) {
     const title = esc(body.title).trim(), author = esc(body.author).trim();
     if (!title || !author) return send(res, 400, { error: 'Título e autor são obrigatórios.' });
     const isbn = esc(body.isbn).replace(/[^0-9Xx]/g, '');
-    const coverUrl = esc(body.cover_url).trim() || (isbn ? cover(isbn) : '');
-    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, esc(body.synopsis), esc(body.genre), +body.pages || 0,
+    let format = normBookFormat(body.format);
+    if (!format) return send(res, 400, { error: 'Formato inválido: escolha Físico ou E-book.' });
+    const asin = normAsin(body.asin);
+    if (asin === null) return send(res, 400, { error: 'ASIN inválido: são 10 caracteres começando com B (ou cole o link da Amazon).' });
+    if (asin) format = 'e-book'; /* ASIN do Kindle é sempre e-book */
+    if (asin) {
+      const dup = await dbGet('SELECT * FROM books WHERE asin=?', asin);
+      if (dup && bookVisible(dup, user))
+        return send(res, 200, { book: await bookWithStats(dup, user.id), already: true,
+          note: 'Esse ASIN já está no catálogo.' });
+      if (dup) return send(res, 200, { already: true, pending: true,
+        note: 'Esse e-book já foi enviado e aguarda aprovação do administrador.' });
+    }
+    const coverUrl = esc(body.cover_url).trim() || (asin ? await fetchAsinCover(asin) : '')
+      || (isbn ? cover(isbn) : '');
+    const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status,format,asin)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, esc(body.synopsis), esc(body.genre), +body.pages || 0,
       +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id,
-      modStatusFor(user, 'book')));
+      modStatusFor(user, 'book'), format, asin));
     const pending = await submitForApproval(user, 'book', Number(info.lastInsertRowid), `${title} — ${author}`);
     return send(res, 201, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', Number(info.lastInsertRowid))), user.id),
       pending, note: pending ? PENDING_NOTE : '' });
@@ -3154,7 +3239,55 @@ async function api(req, res, url) {
     if(r.error)return send(res,400,{error:r.error});
     send(res,200,{ok:true,already:!!r.already});}))return;
   if(route==='catalog/import-isbn'&&method==='POST'){if(needAuth())return;
-    const isbn=esc(body.isbn).replace(/[^0-9Xx]/g,'');if(isbn.length<10)return send(res,400,{error:'ISBN inválido.'});
+    const isbn=esc(body.isbn).replace(/[^0-9Xx]/g,'');
+    let format=normBookFormat(body.format);
+    if(!format)return send(res,400,{error:'Formato inválido: escolha Físico ou E-book.'});
+    const asin=normAsin(body.asin);
+    if(asin===null)return send(res,400,{error:'ASIN inválido: são 10 caracteres começando com B (ou cole o link da Amazon).'});
+    if(asin)format='e-book';
+    if(isbn.length<10&&!asin)return send(res,400,{error:'Informe o ISBN ou o ASIN (Kindle).'});
+    if(isbn&&isbn.length<10)return send(res,400,{error:'ISBN inválido.'});
+    if(asin){
+      const dupAsin=await dbGet('SELECT * FROM books WHERE asin=?',asin);
+      if(dupAsin&&bookVisible(dupAsin,user))return send(res,200,{book:await bookWithStats(dupAsin,user.id),already:true,note:'Esse ASIN já está no catálogo.'});
+      if(dupAsin)return send(res,200,{already:true,pending:true,note:'Esse e-book já foi enviado e aguarda aprovação do administrador.'});
+    }
+    if(!isbn&&asin){
+      /* Só ASIN: título/autor da Amazon + capa validada pelo ASIN. */
+      const amz=await fetchAmazonBook(asin);
+      if(!amz)return send(res,404,{error:'Não consegui ler os dados desse ASIN na Amazon agora. Cadastre em Explorar com título, autor e o ASIN — a capa vem automática.'});
+      const amzCover=await fetchAsinCover(asin);
+      const info2=await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status,format,asin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        amz.title,amz.author,'',0,0,'',amzCover,'Amazon (Kindle)',user.id,modStatusFor(user,'book'),'e-book',asin);
+      const bid2=Number(info2.lastInsertRowid);
+      await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',bid2,user.id,'importação por ASIN',asin);
+      const pending2=await submitForApproval(user,'book',bid2,`${amz.title} — ${amz.author}`);
+      return send(res,201,{book:await bookWithStats(await dbGet('SELECT * FROM books WHERE id=?',bid2),user.id),
+        pending:pending2,note:pending2?PENDING_NOTE:(amzCover?'E-book importado pelo ASIN, com a capa original.':'E-book importado pelo ASIN; a Amazon não devolveu a capa, dá para colar a URL da capa no cadastro.')});
+    }
+    /* ISBN já no catálogo: resolve sem depender da Open Library
+       (ISBN brasileiro muitas vezes não está lá). Outro formato
+       vira edição no livro existente; mesmo formato = já existe. */
+    const existingEarly=await dbGet('SELECT * FROM books WHERE isbn=?',isbn);
+    if(existingEarly&&bookVisible(existingEarly,user)){
+      if(normBookFormat(existingEarly.format)!==format){
+        const dupEd=await dbGet('SELECT id FROM editions WHERE book_id=? AND isbn=? AND format=?',existingEarly.id,isbn,format);
+        if(!dupEd){
+          const edInfo=await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status,asin) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            existingEarly.id,existingEarly.publisher||'',existingEarly.year||0,isbn,format,existingEarly.pages||0,
+            (asin?await fetchAsinCover(asin):'')||cover(isbn),user.id,modStatusFor(user,'edition'),asin);
+          await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',existingEarly.id,user.id,'nova edição',format+' · ISBN '+isbn);
+          const edPending=await submitForApproval(user,'edition',Number(edInfo.lastInsertRowid),existingEarly.publisher||'Nova edição');
+          return send(res,200,{book:await bookWithStats(existingEarly,user.id),already:true,edition_added:true,pending:edPending,
+            note:edPending?PENDING_NOTE:`Esse ISBN já estava no catálogo como ${existingEarly.format||'físico'}; adicionei a edição ${format} no mesmo livro.`});
+        }
+        return send(res,200,{book:await bookWithStats(existingEarly,user.id),already:true,
+          note:`Esse ISBN já está no catálogo, com edição ${format} cadastrada.`});
+      }
+      return send(res,200,{book:await bookWithStats(existingEarly,user.id),already:true,
+        note:`Esse ISBN já está no catálogo (${format}).`});
+    }
+    if(existingEarly)return send(res,200,{already:true,pending:true,note:'Este livro já foi enviado e aguarda aprovação do administrador.'});
     let data=null;
     try{const r=await fetch(`https://openlibrary.org/isbn/${isbn}.json`,{signal:AbortSignal.timeout(8000)});
       if(r.ok)data=await r.json();}catch{}
@@ -3163,10 +3296,30 @@ async function api(req, res, url) {
     try{if(data.authors?.[0]?.key){const ar=await fetch(`https://openlibrary.org${data.authors[0].key}.json`,{signal:AbortSignal.timeout(8000)});
       if(ar.ok)author=(await ar.json()).name||author;}}catch{}
     const existing=(await dbGet('SELECT * FROM books WHERE isbn=?', isbn));
-    if(existing&&bookVisible(existing,user))return send(res,200,{book:await bookWithStats(existing,user.id),already:true});
+    if(existing&&bookVisible(existing,user)){
+      /* Mesmo ISBN em outro formato: vira edição daquele formato no
+         livro que já existe (capa pelo ISBN), sem duplicar o livro. */
+      if(normBookFormat(existing.format)!==format){
+        const dupEd=await dbGet('SELECT id FROM editions WHERE book_id=? AND isbn=? AND format=?',existing.id,isbn,format);
+        if(!dupEd){
+          const edInfo=await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status,asin) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            existing.id,esc((data.publishers||[])[0]||existing.publisher||''),parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||existing.year||0,
+            isbn,format,+data.number_of_pages||existing.pages||0,(asin?await fetchAsinCover(asin):'')||cover(isbn),user.id,modStatusFor(user,'edition'),asin);
+          await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',existing.id,user.id,'nova edição',format+' · ISBN '+isbn);
+          const edPending=await submitForApproval(user,'edition',Number(edInfo.lastInsertRowid),esc((data.publishers||[])[0]||'')||'Nova edição');
+          return send(res,200,{book:await bookWithStats(existing,user.id),already:true,edition_added:true,pending:edPending,
+            note:edPending?PENDING_NOTE:`Esse ISBN já estava no catálogo como ${existing.format||'físico'}; adicionei a edição ${format} no mesmo livro.`});
+        }
+        return send(res,200,{book:await bookWithStats(existing,user.id),already:true,
+          note:`Esse ISBN já está no catálogo, com edição ${format} cadastrada.`});
+      }
+      return send(res,200,{book:await bookWithStats(existing,user.id),already:true,
+        note:`Esse ISBN já está no catálogo (${format}).`});
+    }
     if(existing)return send(res,200,{already:true,pending:true,note:'Este livro já foi enviado e aguarda aprovação do administrador.'});
-    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,esc(typeof data.description==='string'?data.description:data.description?.value||''),
-        +data.number_of_pages||0,parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||0,isbn,cover(isbn),esc((data.publishers||[])[0]||''),user.id,modStatusFor(user,'book')));
+    const importCover=(asin?await fetchAsinCover(asin):'')||cover(isbn);
+    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status,format,asin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,esc(typeof data.description==='string'?data.description:data.description?.value||''),
+        +data.number_of_pages||0,parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||0,isbn,importCover,esc((data.publishers||[])[0]||''),user.id,modStatusFor(user,'book'),format,asin));
     const bid=Number(info.lastInsertRowid);
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'importação por ISBN',isbn));
     const pending=await submitForApproval(user,'book',bid,`${esc(data.title)||'Sem título'} — ${author}`);
@@ -3180,7 +3333,15 @@ async function api(req, res, url) {
       bid,user?.id||0,user?.is_admin?1:0))});
     if(needAuth())return;
     const isbn=esc(body.isbn).replace(/[^0-9Xx]/g,'');
-    const info=(await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?,?)', bid,esc(body.publisher),+body.year||0,isbn,esc(body.format)||'físico',+body.pages||0,esc(body.cover_url)||(isbn?cover(isbn):''),user.id,modStatusFor(user,'edition')));
+    let format=normBookFormat(body.format);
+    if(!format)return send(res,400,{error:'Formato inválido: escolha Físico ou E-book.'});
+    const asin=normAsin(body.asin);
+    if(asin===null)return send(res,400,{error:'ASIN inválido: são 10 caracteres começando com B (ou cole o link da Amazon).'});
+    if(asin)format='e-book';
+    if(asin&&await dbGet('SELECT id FROM editions WHERE asin=?',asin))
+      return send(res,200,{ok:true,already:true,note:'Esse ASIN já está cadastrado como edição.'});
+    const edCover=esc(body.cover_url).trim()||(asin?await fetchAsinCover(asin):'')||(isbn?cover(isbn):'');
+    const info=(await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status,asin) VALUES(?,?,?,?,?,?,?,?,?,?)', bid,esc(body.publisher),+body.year||0,isbn,format,+body.pages||0,edCover,user.id,modStatusFor(user,'edition'),asin));
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'nova edição',esc(body.publisher)));
     const pending=await submitForApproval(user,'edition',Number(info.lastInsertRowid),esc(body.publisher)||'Nova edição');
     send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}))return;

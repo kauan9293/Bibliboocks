@@ -2417,3 +2417,18 @@ code{overflow-wrap:anywhere}
   .follow-row-actions{grid-column:1/-1;flex-wrap:nowrap;justify-content:flex-start}
   .follow-row-actions .btn{flex:1 1 0;min-width:0;padding:.5rem .45rem}
 }
+
+/* E-book + ASIN (v72) */
+.badge.ebook-badge{background:var(--sky-100);color:var(--blue-700);border:1px solid var(--sky-200)}
+html[data-theme="dark"] .badge.ebook-badge{background:rgba(56,189,248,.14);color:#7dd3fc;border-color:rgba(56,189,248,.4)}
+.book-card .ebook-badge{margin:.35rem 0 .15rem}
+.edition-row{display:flex;gap:.8rem;align-items:flex-start;padding:.6rem 0;border-top:1px solid var(--border)}
+.edition-row:first-of-type{border-top:0}
+.edition-cover{width:44px;height:64px;object-fit:cover;border-radius:6px;flex:none;box-shadow:var(--shadow-sm)}
+.edition-form{display:grid;grid-template-columns:1fr 90px 130px;gap:.5rem;margin-top:.7rem}
+.edition-form input,.edition-form select{min-width:0;width:100%}
+.edition-form .btn{grid-column:1/-1;justify-self:start}
+@media(max-width:560px){
+  .edition-form{grid-template-columns:1fr 1fr}
+  .edition-form .btn{width:100%}
+}
