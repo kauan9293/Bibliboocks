@@ -1475,7 +1475,7 @@ async function pendingModerationItems(onlyAuthorId = null) {
   }
   return items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
 }
-async function decideModeration(kind, id, decision, admin) {
+async function decideModeration(kind, id, decision, admin, opts = {}) {
   const cfg = MOD_KINDS[kind];
   if (!cfg) return { error: 'Tipo de conteúdo desconhecido.' };
   const row = await dbGet(`SELECT * FROM ${cfg.table} WHERE id=?`, id);
@@ -1494,7 +1494,7 @@ async function decideModeration(kind, id, decision, admin) {
       Number(info.lastInsertRowid), admin.id, 'inclusão aprovada', row.title);
   }
   const authorId = row[cfg.author];
-  if (authorId && authorId !== admin.id)
+  if (authorId && authorId !== admin.id && !opts.quietAuthor)
     await notify(authorId, decision === 'aprovado'
       ? `Seu conteúdo foi aprovado e já está no ar: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}.`
       : `Seu conteúdo não foi aprovado desta vez: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}. Ele não aparece para os outros leitores.`,
@@ -1509,7 +1509,7 @@ async function decideModeration(kind, id, decision, admin) {
         '#/comunidade', 'comentarios', { actor_id: authorId });
     }
   }
-  return { ok: true, status: target };
+  return { ok: true, status: target, author_id: authorId };
 }
 const bookVisible = (b, user) => !!b && (b.mod_status === 'aprovado' || !b.mod_status
   || (user && (user.is_admin || b.created_by === user.id)));
@@ -2678,6 +2678,34 @@ async function api(req, res, url) {
     const r = await decideModeration(esc(body.kind), +body.id, decision, user);
     if (r.error) return send(res, 400, { error: r.error });
     return send(res, 200, { ok: true, already: !!r.already, pending: (await pendingModerationCount()) });
+  }
+  /* aprovar tudo (v69): todos os pendentes de todos os tipos, mesma
+     regra da aprovação individual; falha num item não derruba os
+     outros, autores avisados agrupados por pessoa. */
+  if (route === 'admin/moderation/approve-all' && method === 'POST') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const items = await pendingModerationItems();
+    let approved = 0; const failed = []; const byAuthor = new Map();
+    for (const i of items) {
+      try {
+        const r = await decideModeration(i.kind, i.id, 'aprovado', user, { quietAuthor: true });
+        if (r.error) { failed.push({ kind: i.kind, label: i.label, error: r.error }); continue; }
+        approved++;
+        if (r.author_id && r.author_id !== user.id)
+          byAuthor.set(r.author_id, (byAuthor.get(r.author_id) || 0) + 1);
+      } catch (e) { failed.push({ kind: i.kind, label: i.label, error: 'erro ao aprovar este item' }); }
+    }
+    for (const [authorId, n] of byAuthor)
+      await notify(authorId, n === 1
+        ? 'Seu conteúdo foi aprovado e já está no ar.'
+        : `${n} conteúdos seus foram aprovados e já estão no ar.`,
+        '#/inicio', 'moderacao', { actor_id: user.id,
+          push_title: 'Conteúdo aprovado',
+          push_body: n === 1 ? 'Seu conteúdo foi aprovado.' : `${n} conteúdos seus foram aprovados.` });
+    await logActivity(user.id, `aprovou em massa ${approved} requisições da fila de moderação`);
+    return send(res, 200, { ok: true, approved, failed: failed.length,
+      failures: failed.slice(0, 10), pending: (await pendingModerationCount()) });
   }
   if (route === 'me/pending' && method === 'GET') {
     if (needAuth()) return;

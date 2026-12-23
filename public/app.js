@@ -337,6 +337,27 @@ document.addEventListener('click', async e => {
     buttons.forEach(x => { x.disabled = false; });
   }
 });
+/* Aprovar tudo (v69): confirma com a quantidade, aprova a fila
+   inteira no servidor e mostra o resultado sem mentir o estado. */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-mod-approve-all]');
+  if (!b || b.disabled) return;
+  const n = +b.dataset.modApproveAll || 0;
+  if (!n) return;
+  if (!confirm(`Aprovar ${n} ${n === 1 ? 'requisição' : 'requisições'} de uma vez? Tudo entra no ar para os leitores.`)) return;
+  b.disabled = true; const old = b.innerHTML; b.textContent = 'Aprovando…';
+  try {
+    const r = await api('/admin/moderation/approve-all', { method: 'POST', body: {} });
+    setBadges(undefined, undefined, r.pending);
+    toast(r.failed
+      ? `${r.approved} aprovadas. ${r.failed} não deu para aprovar e continuam na fila.`
+      : `${r.approved} ${r.approved === 1 ? 'requisição aprovada' : 'requisições aprovadas'}! Fila limpa.`);
+    render();
+  } catch (err) {
+    toast('Não deu para aprovar tudo: ' + err.message);
+    b.disabled = false; b.innerHTML = old;
+  }
+});
 /* Cache curto no aparelho (v66): trocar de tela e voltar não espera o
    servidor de novo. 45s, só leitura, fora chat/notificações/sessão/admin;
    qualquer escrita limpa (menos ações pequenas que não mudam listas). */
@@ -3751,6 +3772,9 @@ async function viewAdmin() {
       </div>
       <h2 class="section">${icon('shield','icon icon-sm')} Aguardando aprovação
         ${mod.pending ? `<span class="badge gold">${mod.pending}</span>` : ''}</h2>
+      ${mod.pending ? `<div class="actions" style="margin-bottom:.8rem">
+        <button type="button" class="btn" data-mod-approve-all="${mod.pending}">${icon('check','icon icon-sm')} Aprovar tudo (${mod.pending})</button>
+      </div>` : ''}
       ${mod.items.length ? `<div class="mod-queue">${mod.items.map(i => `
         <article class="card mod-item${focusMod === i.kind + ':' + i.id ? ' mod-focus' : ''}"
             id="mod-${i.kind}-${i.id}" style="margin-bottom:.7rem">
