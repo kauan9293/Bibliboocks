@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, username TEXT UNIQUE NOT NULL,
   email TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, bio TEXT DEFAULT '',
   role TEXT DEFAULT 'leitor', birthdate TEXT DEFAULT '', is_admin INTEGER DEFAULT 0,
+  is_founder INTEGER, is_verified INTEGER DEFAULT 0,
   prefs TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at TEXT DEFAULT (datetime('now')));
@@ -250,6 +251,9 @@ CREATE INDEX IF NOT EXISTS password_resets_user_idx ON password_resets(user_id);
    mascote desbloqueado. Remover apaga a linha (binário some do banco) e
    a pessoa volta às iniciais. Listas nunca carregam o base64: só os
    campos avatar_* e a URL /api/avatar/<id>?v=<version>. */
+CREATE TABLE IF NOT EXISTS deleted_books(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, isbn TEXT DEFAULT '', asin TEXT DEFAULT '',
+  title TEXT DEFAULT '', deleted_by INTEGER, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS user_avatars(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   kind TEXT NOT NULL DEFAULT 'upload', mime TEXT DEFAULT '', data TEXT DEFAULT '',
@@ -444,6 +448,12 @@ const AVATAR_COLS = 'av.kind AS avatar_kind, av.biblo_key AS avatar_biblo_key, '
   + 'av.biblo_name AS avatar_biblo_name, av.biblo_rarity AS avatar_biblo_rarity, '
   + 'av.version AS avatar_version';
 const AVATAR_JOIN = 'LEFT JOIN user_avatars av ON av.user_id=u.id';
+/* Selos de perfil (v74): campos públicos leves que acompanham a
+   pessoa onde o nome aparece. Fundador é permanente para quem já
+   existia na publicação; Verificado só admin concede; o selo do
+   tipo nasce do role escolhido (editora/autor/influenciador/parceiro). */
+const BADGE_COLS = 'u.role AS role, u.is_founder AS is_founder, u.is_verified AS is_verified';
+const PROFILE_ROLES = ['leitor','autor','editora','influenciador','parceiro'];
 function avatarFields(row) {
   if (!row) return row;
   return { avatar_kind: row.avatar_kind || null,
@@ -658,7 +668,10 @@ const SEED_BOOKS = [
 async function seed() {
   const n = (await dbGet('SELECT COUNT(*) c FROM books')).c;
   if (!n) {
-    for (const [t,a,g,isbn,p,y,s] of SEED_BOOKS) await dbRun('INSERT INTO books(title,author,genre,isbn,pages,year,synopsis,cover_url) VALUES(?,?,?,?,?,?,?,?)',t,a,g,isbn,p,y,s,seedCover(isbn));
+    for (const [t,a,g,isbn,p,y,s] of SEED_BOOKS) {
+      if (await dbGet('SELECT id FROM deleted_books WHERE isbn=?', isbn)) continue;
+      await dbRun('INSERT INTO books(title,author,genre,isbn,pages,year,synopsis,cover_url) VALUES(?,?,?,?,?,?,?,?)',t,a,g,isbn,p,y,s,seedCover(isbn));
+    }
   }
   // Corrige capas do catálogo inicial em bancos já semeados (URLs antigas da
   // Open Library retornavam 404 para a maioria dos ISBNs brasileiros).
@@ -1043,6 +1056,8 @@ const NEW_CLASSICS = [
 ];
 async function migrateNewClassics() {
   for (const c of NEW_CLASSICS) {
+    /* Livro excluído pelo ADM não volta na migração do boot. */
+    if (await dbGet('SELECT id FROM deleted_books WHERE isbn=?', c.isbn)) continue;
     const existing = await dbGet('SELECT * FROM books WHERE isbn=?', c.isbn);
     let book;
     if (!existing) {
@@ -1223,6 +1238,22 @@ async function migrateChiefAdmins() {
     'SELECT name,username FROM users WHERE is_chief_admin=1 ORDER BY id');
   console.log('Admins-chefe v67:', chiefs.map(c => `${c.name} (@${c.username})`).join(', ') || 'nenhum encontrado');
 }
+/* Selos de perfil (v74): Fundador para TODOS que já existem na
+   publicação, uma única vez. A coluna nasce NULL nos antigos e a
+   migração marca 1 só nesse primeiro boot; cadastro novo grava 0
+   explicitamente, então reiniciar o servidor nunca transforma
+   usuário novo em fundador. Verificado nasce 0 para todo mundo e
+   só admin coloca/tira pela rota do painel. */
+async function migrateProfileBadges() {
+  let firstRun = false;
+  try { await dbRun('ALTER TABLE users ADD COLUMN is_founder INTEGER'); firstRun = true; } catch {}
+  try { await dbRun('ALTER TABLE users ADD COLUMN is_verified INTEGER DEFAULT 0'); } catch {}
+  if (firstRun) {
+    const r = await dbRun('UPDATE users SET is_founder=1 WHERE is_founder IS NULL');
+    console.log('Selos v74: fundadores marcados:', r.changes ?? '?');
+  }
+  await dbRun('UPDATE users SET is_verified=0 WHERE is_verified IS NULL');
+}
 /* Formato do livro (v72): físico (padrão, catálogo antigo) ou e-book.
    O ISBN identifica a edição: importar o mesmo ISBN em outro formato
    vira uma edição daquele formato no livro existente, sem duplicar. */
@@ -1271,6 +1302,59 @@ async function fetchAsinCover(asin) {
 /* Importar só pelo ASIN: título/autor da página pública da Amazon
    (best-effort; se a Amazon bloquear, o cadastro manual em Explorar
    com título/autor + ASIN continua valendo, com capa automática). */
+/* Sinopse automática (v74): descrição da fonte (Open Library /
+   Amazon), limpa de HTML/entidades e limitada sem cortar no meio
+   de uma frase. Sem descrição na fonte = sem sinopse inventada. */
+function cleanSynopsis(raw, max = 1800) {
+  let t = String(raw || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');
+  t = t.split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n\n');
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  if (sentence > max * 0.55) return cut.slice(0, sentence + 1).trim();
+  return cut.slice(0, cut.lastIndexOf(' ')).trim() + '…';
+}
+const synopsisOf = d => cleanSynopsis(typeof d?.description === 'string'
+  ? d.description : d?.description?.value || '');
+/* Open Library: descrição da edição; se não tiver, a da obra. */
+async function fetchOpenLibrarySynopsis(isbn, editionData) {
+  const own = synopsisOf(editionData);
+  if (own) return own;
+  try {
+    let data = editionData;
+    if (!data) {
+      const r = await fetch(`https://openlibrary.org/isbn/${isbn}.json`,
+        { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return '';
+      data = await r.json();
+      const s = synopsisOf(data);
+      if (s) return s;
+    }
+    const workKey = data.works?.[0]?.key;
+    if (!workKey) return '';
+    const wr = await fetch(`https://openlibrary.org${workKey}.json`,
+      { signal: AbortSignal.timeout(8000) });
+    if (!wr.ok) return '';
+    return synopsisOf(await wr.json());
+  } catch { return ''; }
+}
+/* Preenche a sinopse só se estiver vazia — nunca sobrescreve uma
+   existente (nem por vazia, nem por outra da fonte). */
+async function fillSynopsisIfEmpty(book, synopsis) {
+  if (!book || String(book.synopsis || '').trim() || !synopsis) return false;
+  await dbRun('UPDATE books SET synopsis=? WHERE id=? AND (synopsis IS NULL OR synopsis=\'\')',
+    synopsis, book.id);
+  book.synopsis = synopsis;
+  return true;
+}
 async function fetchAmazonBook(asin) {
   try {
     const r = await fetch(`https://www.amazon.com.br/dp/${asin}`, {
@@ -1286,7 +1370,13 @@ async function fetchAmazonBook(asin) {
     if (!title) return null;
     const author = clean((html.match(/class="author[^"]*"[^>]*>[\s\S]*?<a[^>]*>([^<]+)<\/a>/) || [])[1])
       || 'Autor desconhecido';
-    return { title, author };
+    /* Sinopse: descrição do produto (best-effort; captcha/bloqueio
+       devolve vazio e o livro entra sem sinopse, editável depois). */
+    const descHtml = (html.match(/<div[^>]*id="bookDescription_feature_div"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/) || [])[1]
+      || (html.match(/<div[^>]*id="productDescription"[^>]*>([\s\S]*?)<\/div>/) || [])[1]
+      || (html.match(/<meta name="description" content="([^"]+)"/) || [])[1] || '';
+    const synopsis = cleanSynopsis(descHtml);
+    return { title, author, synopsis };
   } catch { return null; }
 }
 async function initDb() {
@@ -1296,6 +1386,7 @@ async function initDb() {
   await migrateChatAndPush();
   await migrateModeration();
   await migrateChiefAdmins();
+  await migrateProfileBadges();
   await migrateBookFormat();
   await dbExec(INDEXES_SQL);
 /* companheiros antigos guardavam emoji; agora guardam o nome do ícone monocromático */
@@ -1789,8 +1880,8 @@ async function api(req, res, url) {
     if ((await dbGet('SELECT 1 FROM users WHERE username=? OR email=?', username, email)))
       return send(res, 409, { error: 'Usuário ou e-mail já cadastrado.' });
     const isFirst = !(await dbGet('SELECT COUNT(*) c FROM users')).c;
-    const role = ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : 'leitor';
-    const info = (await dbRun('INSERT INTO users(name,username,email,pass_hash,role,birthdate,is_admin) VALUES(?,?,?,?,?,?,?)', name, username, email, hashPassword(password), role, birth.birthdate, isFirst ? 1 : 0));
+    const role = PROFILE_ROLES.includes(body.role) ? body.role : 'leitor';
+    const info = (await dbRun('INSERT INTO users(name,username,email,pass_hash,role,birthdate,is_admin,is_founder,is_verified) VALUES(?,?,?,?,?,?,?,0,0)', name, username, email, hashPassword(password), role, birth.birthdate, isFirst ? 1 : 0));
     return await startSession(res, Number(info.lastInsertRowid));
   }
   if (route === 'auth/login' && method === 'POST') {
@@ -1857,7 +1948,7 @@ async function api(req, res, url) {
     const birth = parseBirthdate(body.birthdate !== undefined ? body.birthdate : user.birthdate);
     if (birth.error) return send(res, 400, { error: birth.error });
     (await dbRun('UPDATE users SET name=?, bio=?, role=?, username=?, email=?, birthdate=? WHERE id=?', esc(body.name).trim() || user.name, body.bio !== undefined ? esc(body.bio) : user.bio,
-        ['leitor','autor','editora','influenciador'].includes(body.role) ? body.role : user.role,
+        PROFILE_ROLES.includes(body.role) ? body.role : user.role,
         username, email, birth.birthdate, user.id));
     return send(res, 200, { user: publicUser(await userWithAvatar(user.id)) });
   }
@@ -2150,8 +2241,12 @@ async function api(req, res, url) {
     }
     const coverUrl = esc(body.cover_url).trim() || (asin ? await fetchAsinCover(asin) : '')
       || (isbn ? cover(isbn) : '');
+    /* Sinopse vazia + código: busca na fonte (Amazon/Open Library). */
+    let synopsis = cleanSynopsis(body.synopsis);
+    if (!synopsis && asin) synopsis = (await fetchAmazonBook(asin))?.synopsis || '';
+    if (!synopsis && isbn.length >= 10) synopsis = await fetchOpenLibrarySynopsis(isbn);
     const info = (await dbRun(`INSERT INTO books(title,author,synopsis,genre,pages,year,isbn,cover_url,publisher,age_rating,triggers,created_by,mod_status,format,asin)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, esc(body.synopsis), esc(body.genre), +body.pages || 0,
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, title, author, synopsis, esc(body.genre), +body.pages || 0,
       +body.year || 0, isbn, coverUrl, esc(body.publisher), esc(body.age_rating) || 'Livre', esc(body.triggers), user.id,
       modStatusFor(user, 'book'), format, asin));
     const pending = await submitForApproval(user, 'book', Number(info.lastInsertRowid), `${title} — ${author}`);
@@ -2164,9 +2259,9 @@ async function api(req, res, url) {
     if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
     const editions = (await dbAll('SELECT publisher,year,isbn,format,pages FROM editions WHERE book_id=? ORDER BY id', b.id));
-    const quotes = (await dbAll(`SELECT p.text,p.created_at,p.user_id,u.name,u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const quotes = (await dbAll(`SELECT p.text,p.created_at,p.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       WHERE p.book_id=? AND p.kind='quote' ORDER BY p.id DESC LIMIT 12`, b.id));
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d JOIN users u ON u.id=d.user_id ${AVATAR_JOIN}
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM diary d JOIN users u ON u.id=d.user_id ${AVATAR_JOIN}
       WHERE d.book_id=? AND d.review<>'' AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 12`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
     const otherBooks = (await dbAll("SELECT id,title,year,genre,pages FROM books WHERE author=? AND id<>? AND mod_status='aprovado' ORDER BY year,title LIMIT 12", b.author, b.id));
     const myDiary = user ? (await dbAll(`SELECT started_at,finished_at,progress_pages,rating,review,notes,emotions,
@@ -2269,7 +2364,7 @@ async function api(req, res, url) {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${AVATAR_COLS} FROM diary d
+    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM diary d
       JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>''
       AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 50`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
     const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
@@ -2279,13 +2374,67 @@ async function api(req, res, url) {
     if (needAuth()) return;
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!b || (b.created_by !== user.id && !user.is_admin)) return send(res, 403, { error: 'Sem permissão.' });
-    const newCover = esc(body.cover_url).trim();
+    const newCover = body.cover_url !== undefined ? esc(body.cover_url).trim() : b.cover_url;
     const backToPending = !user.is_admin && b.mod_status === 'aprovado' && newCover !== b.cover_url;
-    (await dbRun('UPDATE books SET cover_url=?, mod_status=? WHERE id=?', newCover,
+    const newSynopsis = body.synopsis !== undefined ? cleanSynopsis(body.synopsis) : b.synopsis;
+    (await dbRun('UPDATE books SET cover_url=?, synopsis=?, mod_status=? WHERE id=?', newCover, newSynopsis,
       backToPending ? 'pendente' : b.mod_status, b.id));
     if (backToPending) await submitForApproval(user, 'book', b.id, `Nova capa de “${b.title}”`);
     return send(res, 200, { book: await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', b.id)), user.id),
       pending: backToPending, note: backToPending ? PENDING_NOTE : '' });
+  }
+
+  /* Excluir livro (v74): SÓ admin (comum e admin-chefe seguem a
+     mesma regra — quem manda é is_admin, imposto no servidor).
+     Dependentes que só existem por causa do livro são apagados
+     (bibliotecas, estantes, diário/resenhas, edições, links de
+     compra, texto de domínio público, posições/progresso de
+     leitura, salvos); conteúdo da pessoa que só apontava para o
+     livro é desvinculado e continua no ar (posts/citações, clubes,
+     salas, enquetes, mapa, destaques, galeria, materiais).
+     O histórico do catálogo fica, sem o vínculo, com o título.
+     deleted_books impede o seed/migração de recriar o livro. */
+  if (bookMatch && method === 'DELETE') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Só administradores podem excluir um livro.' });
+    const b = await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]);
+    if (!b) return send(res, 404, { error: 'Livro não encontrado.' });
+    const editionIds = (await dbAll('SELECT id FROM editions WHERE book_id=?', b.id)).map(e => e.id);
+    for (const sql of [
+      'DELETE FROM editions WHERE book_id=?',
+      'DELETE FROM purchase_links WHERE book_id=?',
+      'DELETE FROM library WHERE book_id=?',
+      'DELETE FROM shelf_books WHERE book_id=?',
+      'DELETE FROM diary WHERE book_id=?',
+      'DELETE FROM reading_positions WHERE book_id=?',
+      'DELETE FROM chapter_reads WHERE book_id=?',
+      'DELETE FROM chapter_progress WHERE book_id=?',
+      'DELETE FROM book_chapters WHERE book_id=?',
+      'DELETE FROM book_texts WHERE book_id=?',
+      "DELETE FROM saved_items WHERE kind IN ('book','livro') AND ref_id=?",
+      "DELETE FROM reports WHERE target_kind IN ('book','livro') AND target_id=?",
+      'UPDATE posts SET book_id=NULL WHERE book_id=?',
+      'UPDATE clubs SET current_book_id=NULL WHERE current_book_id=?',
+      'UPDATE rooms SET book_id=NULL WHERE book_id=?',
+      'UPDATE poll_options SET book_id=NULL WHERE book_id=?',
+      'UPDATE map_pins SET book_id=NULL WHERE book_id=?',
+      'UPDATE highlights SET book_id=NULL WHERE book_id=?',
+      'UPDATE gallery SET book_id=NULL WHERE book_id=?',
+      'UPDATE extra_materials SET book_id=NULL WHERE book_id=?',
+    ]) await dbRun(sql, b.id);
+    for (const eid of editionIds)
+      await dbRun("DELETE FROM reports WHERE target_kind='edition' AND target_id=?", eid);
+    await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',
+      null, user.id, 'livro excluído', `“${b.title}” — ${b.author}${b.isbn ? ' · ISBN ' + b.isbn : ''}${b.asin ? ' · ASIN ' + b.asin : ''}`);
+    await dbRun('UPDATE catalog_history SET book_id=NULL WHERE book_id=?', b.id);
+    if (b.isbn || b.asin)
+      await dbRun('INSERT INTO deleted_books(isbn,asin,title,deleted_by) VALUES(?,?,?,?)',
+        b.isbn || '', b.asin || '', b.title, user.id);
+    await dbRun('DELETE FROM books WHERE id=?', b.id);
+    await dbRun('INSERT INTO activity_log(user_id,action) VALUES(?,?)', user.id,
+      `excluiu o livro “${b.title}” (${b.author})`);
+    return send(res, 200, { ok: true, deleted: { id: b.id, title: b.title },
+      note: `Livro “${b.title}” excluído do catálogo.` });
   }
 
   /* biblioteca e estantes */
@@ -2404,7 +2553,7 @@ async function api(req, res, url) {
 
   /* comunidade: publicações, curtidas, comentários, seguir */
   if (route === 'posts' && method === 'GET') {
-    const rows = (await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+    const rows = (await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
       ORDER BY p.id DESC LIMIT 100`));
     return send(res, 200, { posts: await mapPosts(rows, user?.id) });
   }
@@ -2429,7 +2578,7 @@ async function api(req, res, url) {
   }
   const commentMatch = route.match(/^posts\/(\d+)\/comments$/);
   if (commentMatch && method === 'GET') {
-    const rows = (await dbAll(`SELECT c.*, u.name, u.username, ${AVATAR_COLS} FROM comments c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN}
+    const rows = (await dbAll(`SELECT c.*, u.name, u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM comments c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN}
       WHERE c.post_id=? AND (c.mod_status='aprovado' OR c.user_id=? OR ?=1) ORDER BY c.id`,
       +commentMatch[1], user?.id || 0, user?.is_admin ? 1 : 0));
     return send(res, 200, { comments: rows });
@@ -2455,7 +2604,7 @@ async function api(req, res, url) {
   }
   if (route === 'users' && method === 'GET') {
     const q = `%${esc(url.searchParams.get('q') || '')}%`;
-    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
+    const rows = (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 50`, q, q));
     const followedSet = new Set(user && rows.length
       ? (await dbAll(`SELECT followed_id FROM follows WHERE follower_id=?
           AND followed_id IN (${rows.map(() => '?').join(',')})`,
@@ -2479,7 +2628,7 @@ async function api(req, res, url) {
   const followListMatch = route.match(/^users\/(\d+)\/(followers|following)$/);
   if (followListMatch && method === 'GET') {
     const targetId = +followListMatch[1], kind = followListMatch[2];
-    const target = (await dbGet(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.prefs, ${AVATAR_COLS}
+    const target = (await dbGet(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified,u.prefs, ${AVATAR_COLS}
       FROM users u ${AVATAR_JOIN} WHERE u.id=?`, targetId));
     if (!target) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(target).private_profile;
@@ -2497,7 +2646,7 @@ async function api(req, res, url) {
     const joinOn = kind === 'followers' ? 'u.id=f.follower_id' : 'u.id=f.followed_id';
     const whereCol = kind === 'followers' ? 'f.followed_id' : 'f.follower_id';
     const [rows, counts] = await Promise.all([
-      dbAll(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.prefs, ${AVATAR_COLS},
+      dbAll(`SELECT u.id,u.name,u.username,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified,u.prefs, ${AVATAR_COLS},
           EXISTS(SELECT 1 FROM follows vf WHERE vf.follower_id=? AND vf.followed_id=u.id) AS following,
           EXISTS(SELECT 1 FROM follows mf WHERE mf.follower_id=u.id AND mf.followed_id=?) AS follows_me
         FROM follows f JOIN users u ON ${joinOn} ${AVATAR_JOIN}
@@ -2514,6 +2663,7 @@ async function api(req, res, url) {
     ]);
     const pub = u => ({ id: u.id, name: u.name, username: u.username, role: u.role,
       is_admin: !!u.is_admin, is_chief_admin: !!u.is_chief_admin,
+      is_founder: !!u.is_founder, is_verified: !!u.is_verified,
       private_profile: !!userPrefs(u).private_profile, ...avatarFields(u) });
     return send(res, 200, { profile: pub(target), kind, counts,
       users: rows.map(u => ({ ...pub(u), following: !!u.following,
@@ -2521,7 +2671,7 @@ async function api(req, res, url) {
   }
   const profileMatch = route.match(/^users\/(\d+)$/);
   if (profileMatch && method === 'GET') {
-    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
+    const u = (await dbGet(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified,u.created_at,u.prefs, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id=?`, +profileMatch[1]));
     if (!u) return send(res, 404, { error: 'Usuário não encontrado.' });
     const isPrivate = !!userPrefs(u).private_profile;
     const [followingRow, blocked, iBlockedRow] = await Promise.all([
@@ -2547,7 +2697,7 @@ async function api(req, res, url) {
         (SELECT COUNT(*) FROM diary WHERE user_id=? AND review<>'' AND review_status='aprovado') reviews,
         (SELECT COUNT(*) FROM club_members WHERE user_id=?) clubs`,
         u.id, u.id, u.id, u.id, u.id, u.id, u.id),
-      canSee ? dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      canSee ? dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.user_id=? ORDER BY p.id DESC LIMIT 50`, u.id).then(rows => mapPosts(rows, user?.id))
         : Promise.resolve([]),
       canSee ? dbGet(`SELECT c.name,c.species,c.catalog_key,c.rarity,uc.nickname,uc.level
@@ -2615,7 +2765,7 @@ async function api(req, res, url) {
     const club = await dbGet('SELECT * FROM clubs WHERE id=?', +clubPosts[1]);
     if (!club || (club.mod_status !== 'aprovado' && club.owner_id !== user?.id && !user?.is_admin))
       return send(res, 404, { error: 'Clube não encontrado.' });
-    const rows = (await dbAll(`SELECT cp.*, u.name, u.username, ${AVATAR_COLS} FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
+    const rows = (await dbAll(`SELECT cp.*, u.name, u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
       WHERE cp.club_id=? AND (cp.mod_status='aprovado' OR cp.user_id=? OR ?=1) ORDER BY cp.id DESC LIMIT 100`,
       +clubPosts[1], user?.id || 0, user?.is_admin ? 1 : 0));
     return send(res, 200, { posts: rows });
@@ -2652,10 +2802,10 @@ async function api(req, res, url) {
     return send(res, 200, {
       books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}
         AND (mod_status='aprovado' OR created_by=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)), user?.id),
-      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
       clubs: (await dbAll(`SELECT * FROM clubs WHERE (name LIKE ? OR description LIKE ?)
         AND (mod_status='aprovado' OR owner_id=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)),
-      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.text LIKE ? ORDER BY p.id DESC LIMIT 20`, q)), user?.id),
     });
   }
@@ -2854,7 +3004,7 @@ async function api(req, res, url) {
         moderation_pending: (await pendingModerationCount()) },
       reports: (await dbAll(`SELECT r.*, u.username AS reporter FROM reports r JOIN users u ON u.id=r.reporter_id
         ORDER BY r.id DESC LIMIT 50`)),
-      users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.is_chief_admin,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
+      users: (await dbAll(`SELECT u.id,u.name,u.username,u.email,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified,u.created_at, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} ORDER BY u.id DESC LIMIT 100`)),
       email: mailStatus(),
     });
   }
@@ -2884,7 +3034,7 @@ async function api(req, res, url) {
         WHERE l.status='lendo' OR rp.book_id IS NOT NULL
         ORDER BY COALESCE(rp.updated_at,'') DESC, b.id LIMIT 10`, user.id, user.id)
         : Promise.resolve([]),
-      dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         ORDER BY p.id DESC LIMIT 10`),
       user ? dbGet('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)
         : Promise.resolve({ c: 0 }),
@@ -2902,7 +3052,7 @@ async function api(req, res, url) {
   /* ===== módulos completos ===== */
   const R=async(re,fn)=>{const m=route.match(re);if(m){await fn(m);return true;}return false;};
   // bloqueios e privacidade
-  if(route==='blocks'&&method==='GET'){if(needAuth())return;return send(res,200,{blocked:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM blocks b JOIN users u ON u.id=b.blocked_id ${AVATAR_JOIN} WHERE b.blocker_id=?`, user.id))});}
+  if(route==='blocks'&&method==='GET'){if(needAuth())return;return send(res,200,{blocked:(await dbAll(`SELECT u.id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM blocks b JOIN users u ON u.id=b.blocked_id ${AVATAR_JOIN} WHERE b.blocker_id=?`, user.id))});}
   if(await R(/^users\/(\d+)\/block$/,async m=>{if(needAuth())return;const t=+m[1];const has=(await dbGet('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id,t));
     if(has)(await dbRun('DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?', user.id,t));
     else{(await dbRun('INSERT INTO blocks VALUES(?,?)', user.id,t));(await dbRun('DELETE FROM follows WHERE (follower_id=? AND followed_id=?) OR (follower_id=? AND followed_id=?)', user.id,t,t,user.id));}
@@ -2926,7 +3076,7 @@ async function api(req, res, url) {
       FROM conversations c
       JOIN conv_members m ON m.conv_id=c.id WHERE m.user_id=?
       ORDER BY COALESCE((SELECT MAX(id) FROM messages WHERE conv_id=c.id),0) DESC, c.id DESC`, user.id, user.id));
-    const memberRows=rows.length?await dbAll(`SELECT m.conv_id,u.id,u.name,u.username, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id IN (${rows.map(()=>'?').join(',')})`,...rows.map(c=>c.id)):[];
+    const memberRows=rows.length?await dbAll(`SELECT m.conv_id,u.id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM conv_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} WHERE m.conv_id IN (${rows.map(()=>'?').join(',')})`,...rows.map(c=>c.id)):[];
     return send(res,200,{conversations:rows.map(c=>({...c,members:memberRows.filter(m=>m.conv_id===c.id)}))});}
   if(route==='conversations/unread'&&method==='GET'){if(needAuth())return;
     const row=(await dbGet(`SELECT COUNT(*) c FROM messages ms
@@ -2988,12 +3138,12 @@ async function api(req, res, url) {
       const map=await reactionsFor(msgs.map(m=>m.id));
       return msgs.map(m=>({...m,reactions:map.get(m.id)?.list||[],my_reaction:map.get(m.id)?.mine||''}));
     };
-    const msgView=async id=>{const m=(await dbGet(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.id=?`, id));
+    const msgView=async id=>{const m=(await dbGet(`SELECT ms.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.id=?`, id));
       return m?(await withReactions([m]))[0]:m;};
     if(method==='GET'){const afterId=+url.searchParams.get('after_id')||0;
       const messages=afterId
-        ? (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id>? ORDER BY ms.id LIMIT 300`, cid,afterId))
-        : (await dbAll(`SELECT ms.*,u.name,u.username, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id IN (SELECT id FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 300) ORDER BY ms.id`, cid,cid));
+        ? (await dbAll(`SELECT ms.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id>? ORDER BY ms.id LIMIT 300`, cid,afterId))
+        : (await dbAll(`SELECT ms.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM messages ms JOIN users u ON u.id=ms.user_id ${AVATAR_JOIN} WHERE ms.conv_id=? AND ms.id IN (SELECT id FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 300) ORDER BY ms.id`, cid,cid));
       return send(res,200,{messages:await withReactions(messages)});}
     if(method==='POST'){const text=esc(body.text).trim();if(!text)return send(res,400,{error:'Escreva uma mensagem.'});
       if(ageOf(user)<18)return send(res,403,{error:'Mensagens privadas são apenas para maiores de 18 anos (proteção de menores).'});
@@ -3083,7 +3233,7 @@ async function api(req, res, url) {
     if(method==='GET'){const room=await dbGet('SELECT * FROM rooms WHERE id=?', id);
       if(!room||(room.mod_status!=='aprovado'&&room.owner_id!==user?.id&&!user?.is_admin))
         return send(res,404,{error:'Sala não encontrada.'});
-      return send(res,200,{posts:(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM room_posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+      return send(res,200,{posts:(await dbAll(`SELECT p.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM room_posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.room_id=? AND (p.mod_status='aprovado' OR p.user_id=? OR ?=1) ORDER BY p.id DESC LIMIT 100`,
         id,user?.id||0,user?.is_admin?1:0))});}
     if(needAuth())return;
@@ -3097,7 +3247,7 @@ async function api(req, res, url) {
   if(route==='match'&&method==='GET'){if(needAuth())return;
     const mine=(await dbAll('SELECT book_id,status FROM library WHERE user_id=?', user.id));
     const myBooks=new Set(mine.map(x=>x.book_id));
-    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
+    const others=(await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.id<>?`, user.id));
     const scored=(await Promise.all(others.map(async u=>{const theirs=(await dbAll('SELECT book_id FROM library WHERE user_id=?', u.id)).map(x=>x.book_id);
       const common=theirs.filter(b=>myBooks.has(b));
       const genres=(await dbAll(`SELECT b.genre,COUNT(*) c FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? GROUP BY b.genre`, u.id));
@@ -3112,7 +3262,7 @@ async function api(req, res, url) {
     return send(res,200,{matches:scored.slice(0,30)});}
 
   // premiações, enquetes e batalhas
-  if(route==='polls'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM polls p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+  if(route==='polls'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM polls p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
     WHERE p.mod_status='aprovado' OR p.user_id=? OR ?=1 ORDER BY p.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{polls:await Promise.all(rows.map(async p=>({...p,options:(await dbAll(`SELECT o.*,(SELECT COUNT(*) FROM poll_votes v WHERE v.option_id=o.id) votes,
       b.cover_url,b.title book_title FROM poll_options o LEFT JOIN books b ON b.id=o.book_id WHERE o.poll_id=?`, p.id)),
@@ -3197,7 +3347,7 @@ async function api(req, res, url) {
       WHERE d.user_id=? AND d.finished_at<>'' ORDER BY d.finished_at`, user.id));
     const favs=(await dbAll(`SELECT b.* FROM library l JOIN books b ON b.id=l.book_id WHERE l.user_id=? AND l.favorite=1`, user.id));
     return send(res,200,{exhibits:finished.map(d=>({...d,emotions:JSON.parse(d.emotions||'[]')})),favorites:await mapBooks(favs,user.id)});}
-  if(route==='map-pins'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM map_pins p
+  if(route==='map-pins'&&method==='GET'){const rows=(await dbAll(`SELECT p.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS},b.title book_title FROM map_pins p
     JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=p.book_id
     WHERE (p.is_public=1 AND p.mod_status='aprovado') OR p.user_id=? OR ?=1 ORDER BY p.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{pins:rows});}
@@ -3249,7 +3399,9 @@ async function api(req, res, url) {
     if(isbn&&isbn.length<10)return send(res,400,{error:'ISBN inválido.'});
     if(asin){
       const dupAsin=await dbGet('SELECT * FROM books WHERE asin=?',asin);
-      if(dupAsin&&bookVisible(dupAsin,user))return send(res,200,{book:await bookWithStats(dupAsin,user.id),already:true,note:'Esse ASIN já está no catálogo.'});
+      if(dupAsin&&bookVisible(dupAsin,user)){
+        const filled=!String(dupAsin.synopsis||'').trim()&&await fillSynopsisIfEmpty(dupAsin,(await fetchAmazonBook(asin))?.synopsis||'');
+        return send(res,200,{book:await bookWithStats(dupAsin,user.id),already:true,note:'Esse ASIN já está no catálogo.'+(filled?' A sinopse veio junto da Amazon.':'')});}
       if(dupAsin)return send(res,200,{already:true,pending:true,note:'Esse e-book já foi enviado e aguarda aprovação do administrador.'});
     }
     if(!isbn&&asin){
@@ -3258,17 +3410,21 @@ async function api(req, res, url) {
       if(!amz)return send(res,404,{error:'Não consegui ler os dados desse ASIN na Amazon agora. Cadastre em Explorar com título, autor e o ASIN — a capa vem automática.'});
       const amzCover=await fetchAsinCover(asin);
       const info2=await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status,format,asin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-        amz.title,amz.author,'',0,0,'',amzCover,'Amazon (Kindle)',user.id,modStatusFor(user,'book'),'e-book',asin);
+        amz.title,amz.author,amz.synopsis||'',0,0,'',amzCover,'Amazon (Kindle)',user.id,modStatusFor(user,'book'),'e-book',asin);
       const bid2=Number(info2.lastInsertRowid);
       await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)',bid2,user.id,'importação por ASIN',asin);
       const pending2=await submitForApproval(user,'book',bid2,`${amz.title} — ${amz.author}`);
       return send(res,201,{book:await bookWithStats(await dbGet('SELECT * FROM books WHERE id=?',bid2),user.id),
-        pending:pending2,note:pending2?PENDING_NOTE:(amzCover?'E-book importado pelo ASIN, com a capa original.':'E-book importado pelo ASIN; a Amazon não devolveu a capa, dá para colar a URL da capa no cadastro.')});
+        pending:pending2,note:pending2?PENDING_NOTE:('E-book importado pelo ASIN'+(amzCover?', com a capa original':'')+(amz.synopsis?', com a sinopse da Amazon.':'. A Amazon não devolveu a sinopse; dá para escrever depois na página do livro.'))});
     }
     /* ISBN já no catálogo: resolve sem depender da Open Library
        (ISBN brasileiro muitas vezes não está lá). Outro formato
        vira edição no livro existente; mesmo formato = já existe. */
     const existingEarly=await dbGet('SELECT * FROM books WHERE isbn=?',isbn);
+    if(existingEarly&&bookVisible(existingEarly,user)&&!String(existingEarly.synopsis||'').trim()){
+      const srcSyn=asin?(await fetchAmazonBook(asin))?.synopsis||'':await fetchOpenLibrarySynopsis(isbn);
+      await fillSynopsisIfEmpty(existingEarly,srcSyn);
+    }
     if(existingEarly&&bookVisible(existingEarly,user)){
       if(normBookFormat(existingEarly.format)!==format){
         const dupEd=await dbGet('SELECT id FROM editions WHERE book_id=? AND isbn=? AND format=?',existingEarly.id,isbn,format);
@@ -3318,13 +3474,15 @@ async function api(req, res, url) {
     }
     if(existing)return send(res,200,{already:true,pending:true,note:'Este livro já foi enviado e aguarda aprovação do administrador.'});
     const importCover=(asin?await fetchAsinCover(asin):'')||cover(isbn);
-    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status,format,asin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,esc(typeof data.description==='string'?data.description:data.description?.value||''),
+    let importSynopsis=await fetchOpenLibrarySynopsis(isbn,data);
+    if(!importSynopsis&&asin)importSynopsis=(await fetchAmazonBook(asin))?.synopsis||'';
+    const info=(await dbRun('INSERT INTO books(title,author,synopsis,pages,year,isbn,cover_url,publisher,created_by,mod_status,format,asin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', esc(data.title)||'Sem título',author,importSynopsis,
         +data.number_of_pages||0,parseInt(String(data.publish_date||'').match(/\d{4}/)?.[0])||0,isbn,importCover,esc((data.publishers||[])[0]||''),user.id,modStatusFor(user,'book'),format,asin));
     const bid=Number(info.lastInsertRowid);
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'importação por ISBN',isbn));
     const pending=await submitForApproval(user,'book',bid,`${esc(data.title)||'Sem título'} — ${author}`);
     return send(res,201,{book:await bookWithStats((await dbGet('SELECT * FROM books WHERE id=?', bid)),user.id),
-      pending,note:pending?PENDING_NOTE:''});}
+      pending,note:pending?PENDING_NOTE:(importSynopsis?'Livro importado com a sinopse da fonte.':'Livro importado; a fonte não tinha sinopse — dá para escrever depois na página do livro.')});}
   if(await R(/^books\/(\d+)\/history$/,async m=>{return send(res,200,{history:(await dbAll(`SELECT h.*,u.username FROM catalog_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.book_id=? ORDER BY h.id DESC`, +m[1]))});}))return;
   if(await R(/^books\/(\d+)\/editions$/,async m=>{const bid=+m[1];
     if(method==='GET')return send(res,200,{editions:(await dbAll(`SELECT e.*,u.name creator_name,u.username creator_username, ${AVATAR_COLS}
@@ -3341,13 +3499,19 @@ async function api(req, res, url) {
     if(asin&&await dbGet('SELECT id FROM editions WHERE asin=?',asin))
       return send(res,200,{ok:true,already:true,note:'Esse ASIN já está cadastrado como edição.'});
     const edCover=esc(body.cover_url).trim()||(asin?await fetchAsinCover(asin):'')||(isbn?cover(isbn):'');
+    const edBook=await dbGet('SELECT * FROM books WHERE id=?',bid);
+    if(edBook&&!String(edBook.synopsis||'').trim()){
+      const srcSyn=asin?(await fetchAmazonBook(asin))?.synopsis||''
+        :(isbn.length>=10?await fetchOpenLibrarySynopsis(isbn):'');
+      await fillSynopsisIfEmpty(edBook,srcSyn);
+    }
     const info=(await dbRun('INSERT INTO editions(book_id,publisher,year,isbn,format,pages,cover_url,created_by,mod_status,asin) VALUES(?,?,?,?,?,?,?,?,?,?)', bid,esc(body.publisher),+body.year||0,isbn,format,+body.pages||0,edCover,user.id,modStatusFor(user,'edition'),asin));
     (await dbRun('INSERT INTO catalog_history(book_id,user_id,action,details) VALUES(?,?,?,?)', bid,user.id,'nova edição',esc(body.publisher)));
     const pending=await submitForApproval(user,'edition',Number(info.lastInsertRowid),esc(body.publisher)||'Nova edição');
     send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}))return;
 
   // destaques patrocinados e links de compra/afiliados
-  if(route==='highlights'&&method==='GET'){return send(res,200,{highlights:(await dbAll(`SELECT h.*,u.name,u.username, ${AVATAR_COLS},b.title book_title,b.cover_url
+  if(route==='highlights'&&method==='GET'){return send(res,200,{highlights:(await dbAll(`SELECT h.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS},b.title book_title,b.cover_url
     FROM highlights h JOIN users u ON u.id=h.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=h.book_id
     WHERE h.status='ativo' OR h.user_id=? OR ?=1 ORDER BY h.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='highlights'&&method==='POST'){if(needAuth())return;
@@ -3372,7 +3536,7 @@ async function api(req, res, url) {
     send(res,200,{url:l?.url||''});}))return;
 
   // galeria de fãs com moderação
-  if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM gallery g
+  if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS},b.title book_title FROM gallery g
     JOIN users u ON u.id=g.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=g.book_id
     WHERE g.status='aprovada' OR g.user_id=? OR ?=1 ORDER BY g.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
     return send(res,200,{items:rows});}
@@ -3387,7 +3551,7 @@ async function api(req, res, url) {
 
   // estantes colaborativas
   if(await R(/^shelves\/(\d+)\/collaborators$/,async m=>{const sid=+m[1];
-    if(method==='GET')return send(res,200,{collaborators:(await dbAll(`SELECT u.id,u.name,u.username, ${AVATAR_COLS} FROM shelf_collaborators c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN} WHERE c.shelf_id=?`, sid))});
+    if(method==='GET')return send(res,200,{collaborators:(await dbAll(`SELECT u.id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM shelf_collaborators c JOIN users u ON u.id=c.user_id ${AVATAR_JOIN} WHERE c.shelf_id=?`, sid))});
     if(needAuth())return;const shelf=(await dbGet('SELECT * FROM shelves WHERE id=?', sid));
     if(!shelf||shelf.user_id!==user.id)return send(res,403,{error:'Apenas o dono da estante convida colaboradores.'});
     const target=(await dbGet('SELECT * FROM users WHERE username=? OR id=?', esc(body.username).toLowerCase(),+body.user_id||0));
@@ -3420,18 +3584,18 @@ async function api(req, res, url) {
     return send(res,200,{events:[...diary,...posts,...moods,...releases].filter(e=>e.date).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,200)});}
   if(route==='saved'&&method==='GET'){if(needAuth())return;
     const items=(await dbAll('SELECT * FROM saved_items WHERE user_id=?', user.id));
-    const savedPosts=(await Promise.all(items.filter(i=>i.kind==='post').map(async i=>(await dbGet(`SELECT p.*,u.name,u.username, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} WHERE p.id=?`, i.ref_id))))).filter(Boolean);
+    const savedPosts=(await Promise.all(items.filter(i=>i.kind==='post').map(async i=>(await dbGet(`SELECT p.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN} WHERE p.id=?`, i.ref_id))))).filter(Boolean);
     const savedBooks=(await Promise.all(items.filter(i=>i.kind==='book').map(async i=>(await dbGet('SELECT * FROM books WHERE id=?', i.ref_id))))).filter(Boolean);
     return send(res,200,{posts:await mapPosts(savedPosts,user.id),books:await mapBooks(savedBooks,user.id)});}
 
   // oportunidades, materiais extras, suporte e institucional
-  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll(`SELECT o.*,u.name,u.username, ${AVATAR_COLS} FROM opportunities o JOIN users u ON u.id=o.user_id ${AVATAR_JOIN}
+  if(route==='opportunities'&&method==='GET'){return send(res,200,{opportunities:(await dbAll(`SELECT o.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM opportunities o JOIN users u ON u.id=o.user_id ${AVATAR_JOIN}
     WHERE o.mod_status='aprovado' OR o.user_id=? OR ?=1 ORDER BY o.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='opportunities'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Informe o título.'});
     const info=(await dbRun('INSERT INTO opportunities(user_id,title,kind,description,link,deadline,mod_status) VALUES(?,?,?,?,?,?,?)', user.id,title,esc(body.kind)||'oportunidade',esc(body.description),esc(body.link),esc(body.deadline),modStatusFor(user,'opportunity')));
     const pending=await submitForApproval(user,'opportunity',Number(info.lastInsertRowid),title);
     return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:''});}
-  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name,u.username, ${AVATAR_COLS},b.title book_title FROM extra_materials m
+  if(route==='materials'&&method==='GET'){return send(res,200,{materials:(await dbAll(`SELECT m.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS},b.title book_title FROM extra_materials m
     JOIN users u ON u.id=m.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=m.book_id
     WHERE m.mod_status='aprovado' OR m.user_id=? OR ?=1 ORDER BY m.id DESC LIMIT 50`, user?.id||0,user?.is_admin?1:0))});}
   if(route==='materials'&&method==='POST'){if(needAuth())return;
@@ -3493,10 +3657,12 @@ async function api(req, res, url) {
      por aqui. Mudança avisa a pessoa, registra quem fez e derruba o
      cache de sessão dela — cargo removido perde o painel na hora. */
   if(await R(/^admin\/users\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    const target=await dbGet('SELECT id,name,username,is_admin,is_chief_admin FROM users WHERE id=?', +m[1]);
+    const target=await dbGet('SELECT id,name,username,is_admin,is_chief_admin,is_founder,is_verified FROM users WHERE id=?', +m[1]);
     if(!target)return send(res,404,{error:'Usuário não encontrado.'});
     if(body.is_chief_admin!==undefined)
       return send(res,403,{error:'Admin-chefe é permanente e não pode ser criado nem removido por aqui.'});
+    if(body.is_founder!==undefined)
+      return send(res,403,{error:'O selo de Fundador é permanente e não pode ser colocado nem removido.'});
     let changed=false;
     if(body.is_admin!==undefined){
       const want=body.is_admin?1:0;
@@ -3519,12 +3685,47 @@ async function api(req, res, url) {
            push_body:want?'Toque para abrir o painel administrativo.':'Seu acesso ao painel administrativo foi encerrado.'});
       }
     }
-    if(body.role)(await dbRun('UPDATE users SET role=? WHERE id=?', esc(body.role),target.id));
-    const now=await dbGet('SELECT is_admin,is_chief_admin FROM users WHERE id=?', target.id);
+    /* Selo de Perfil Verificado (v74): só admin coloca/tira, por
+       aqui. Usuário comum nem chega nesta rota (403 acima) e o
+       PUT /me ignora is_verified — não há auto-verificação. */
+    if(body.is_verified!==undefined){
+      const want=body.is_verified?1:0;
+      if(want!==target.is_verified){
+        await dbRun('UPDATE users SET is_verified=? WHERE id=?', want,target.id);
+        invalidateSessionCache(target.id);
+        changed=true;
+        await logActivity(user.id, want
+          ? `concedeu o selo de Perfil Verificado a @${target.username}`
+          : `removeu o selo de Perfil Verificado de @${target.username}`);
+        if(target.id!==user.id) await notify(target.id, want
+          ? 'Você ganhou o selo de Perfil Verificado do Biblibooks. Ele aparece ao lado do seu nome no perfil.'
+          : 'O selo de Perfil Verificado foi removido do seu perfil pela equipe do Biblibooks.',
+          '#/perfil/'+target.id,'sistema',
+          {actor_id:user.id,push_title:want?'Perfil Verificado':'Selo de verificação removido',
+           push_body:want?'Seu perfil ganhou o selo de Perfil Verificado.':'O selo foi removido do seu perfil.'});
+      }
+    }
+    if(body.role&&PROFILE_ROLES.includes(body.role))
+      (await dbRun('UPDATE users SET role=? WHERE id=?', body.role,target.id));
+    const now=await dbGet('SELECT is_admin,is_chief_admin,is_founder,is_verified FROM users WHERE id=?', target.id);
     send(res,200,{ok:true,changed,username:target.username,
-      is_admin:now.is_admin,is_chief_admin:now.is_chief_admin});}))return;
+      is_admin:now.is_admin,is_chief_admin:now.is_chief_admin,
+      is_founder:now.is_founder,is_verified:now.is_verified});}))return;
   if(await R(/^admin\/verifications\/(\d+)$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    (await dbRun('UPDATE verification_requests SET status=? WHERE id=?', esc(body.status)||'aprovada',+m[1]));send(res,200,{ok:true});}))return;
+    const vr=await dbGet('SELECT * FROM verification_requests WHERE id=?', +m[1]);
+    if(!vr)return send(res,404,{error:'Solicitação não encontrada.'});
+    const status=body.status==='recusada'?'recusada':'aprovada';
+    await dbRun('UPDATE verification_requests SET status=? WHERE id=?', status,vr.id);
+    if(status==='aprovada'){
+      await dbRun('UPDATE users SET is_verified=1 WHERE id=?', vr.user_id);
+      invalidateSessionCache(vr.user_id);
+      await logActivity(user.id,`aprovou a verificação e concedeu o selo a @${(await dbGet('SELECT username FROM users WHERE id=?',vr.user_id))?.username||vr.user_id}`);
+      if(vr.user_id!==user.id)await notify(vr.user_id,
+        'Sua verificação foi aprovada: você ganhou o selo de Perfil Verificado do Biblibooks.',
+        '#/perfil/'+vr.user_id,'sistema',{actor_id:user.id,
+          push_title:'Perfil Verificado',push_body:'Sua verificação foi aprovada.'});
+    }
+    send(res,200,{ok:true,status});}))return;
 
   return send(res, 404, { error: 'Rota não encontrada.' });
 }

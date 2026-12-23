@@ -39,6 +39,7 @@ const ICON_PATHS = {
   flame:'<path d="M12 3c1 3-2 4.5-2 7a2.5 2.5 0 0 0 5 0c0-1-.5-1.8-1-2.5 2 1.2 3.5 3.4 3.5 6A5.5 5.5 0 0 1 6.5 13C6.5 8.5 11 6.5 12 3Z"/>',
   sparkle:'<path d="M12 4l1.6 4.9L18.5 10l-4.9 1.6L12 16.5l-1.6-4.9L5.5 10l4.9-1.1z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
+  x:'<path d="m6 6 12 12M18 6 6 18"/>',
   lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/>',
   megaphone:'<path d="m4 11 13-5v12L4 13z"/><path d="M7 13v5a2 2 0 0 0 4 0v-3.5"/>',
   palette:'<path d="M12 4a8 8 0 1 0 0 16c1.2 0 1.8-.9 1.8-1.8 0-.8-.6-1.3-.6-2.1 0-1 .8-1.6 2-1.6H17a4.5 4.5 0 0 0 4.5-4.5C21.5 6.2 17.2 4 12 4Z"/><circle cx="7.5" cy="10" r="1.1"/><circle cx="11" cy="7.5" r="1.1"/><circle cx="15.5" cy="9" r="1.1"/>',
@@ -230,7 +231,8 @@ function saveLastUser(user) {
   try {
     localStorage.setItem(LAST_USER_KEY, JSON.stringify({
       id: user.id, name: user.name, username: user.username, role: user.role,
-      is_admin: user.is_admin, is_chief_admin: user.is_chief_admin || 0, prefs: user.prefs, age: user.age,
+      is_admin: user.is_admin, is_chief_admin: user.is_chief_admin || 0,
+      is_founder: user.is_founder || 0, is_verified: user.is_verified || 0, prefs: user.prefs, age: user.age,
       avatar_kind: user.avatar_kind || null, avatar_biblo_key: user.avatar_biblo_key || '',
       avatar_biblo_name: user.avatar_biblo_name || '',
       avatar_biblo_rarity: user.avatar_biblo_rarity || '',
@@ -1015,6 +1017,122 @@ const adminBadge = u => u?.is_chief_admin
   ? ` <span class="badge gold">${icon('shield','icon icon-sm')} Admin-chefe</span>`
   : u?.is_admin
     ? ` <span class="badge gold">${icon('shield','icon icon-sm')} Admin</span>` : '';
+/* ---------- selos de perfil (v74) ----------
+   Referência enviada por Kauan: seis selos circulares coloridos
+   com brilho ao lado do nome (exceção pedida à regra de ícones
+   monocromáticos, só nos selos). Ordem: Fundador, Verificado,
+   selo do tipo de perfil. Tocar abre a explicação do selo. */
+const PROFILE_BADGES = {
+  fundador: { name: 'Fundador', cls: 'fundador',
+    desc: 'Reconhecimento máximo. Exclusividade, origem e história da plataforma.',
+    origin: 'Selo permanente para quem já estava no Biblibooks na chegada dos selos.',
+    svg: '<path d="M4 18h16M4.5 18 3.6 8.8 8.4 12 12 5.6 15.6 12l4.8-3.2L19.5 18Z"/><circle cx="3.6" cy="7" r="1.15"/><circle cx="12" cy="4.4" r="1.15"/><circle cx="20.4" cy="7" r="1.15"/><path d="M5 21h14"/>' },
+  verificado: { name: 'Perfil Verificado', cls: 'verificado',
+    desc: 'Autenticidade e credibilidade do perfil.',
+    origin: 'Selo concedido pela equipe do Biblibooks.',
+    svg: '<path d="M12 3.2 19 5.8v5.4c0 4.7-2.9 7.9-7 9.8-4.1-1.9-7-5.1-7-9.8V5.8Z"/><path d="m8.7 11.8 2.3 2.3 4.4-4.7"/>' },
+  oficial: { name: 'Perfil Oficial', cls: 'oficial',
+    desc: 'Representação institucional de empresas, editoras e organizações.',
+    origin: 'De acordo com o tipo de perfil: editora.',
+    svg: '<path d="M12 3.4 3.2 8h17.6Z"/><path d="M5.2 21h13.6M6.4 17.8h11.2M7 17.8v-6.4M10.3 17.8v-6.4M13.7 17.8v-6.4M17 17.8v-6.4M4.6 11.4h14.8"/>' },
+  autor: { name: 'Autor', cls: 'autor',
+    desc: 'Identidade profissional e literária.',
+    origin: 'De acordo com o tipo de perfil: autor.',
+    svg: '<path d="M12 6.2C10 4.7 7 4.2 4 4.2v13.6c3 0 6 .5 8 2 2-1.5 5-2 8-2V4.2c-3 0-6 .5-8 2Z"/><path d="M12 6.2v13.6"/>' },
+  influenciador: { name: 'Influenciador Literário', cls: 'influenciador',
+    desc: 'Criadores de conteúdo e divulgação literária.',
+    origin: 'De acordo com o tipo de perfil: influenciador.',
+    svg: '<path d="M4 10.2v3.6h2.8L16 19V5L6.8 10.2Z"/><path d="M6.8 13.8V18a1.8 1.8 0 0 0 3.6 0v-2.2M18.6 9.2a4.2 4.2 0 0 1 0 5.6"/>' },
+  parceiro: { name: 'Parceiro Oficial', cls: 'parceiro',
+    desc: 'Parcerias comerciais, institucionais e colaborações.',
+    origin: 'De acordo com o tipo de perfil: parceiro.',
+    svg: '<path d="M2.8 9.2 7 5.4l5 3.8 5-3.8 4.2 3.8-3.6 4.8-2.2-2-2 2.7a2 2 0 0 1-3 0l-.4-.5-.4.5a2 2 0 0 1-3 0L2.8 9.2Z"/><path d="m8.6 13.2 2.2 2.2M11.8 12.4l2 2"/>' },
+};
+const ROLE_BADGE = { editora: 'oficial', autor: 'autor',
+  influenciador: 'influenciador', parceiro: 'parceiro' };
+const ROLE_LABEL = { leitor: 'Leitor(a)', autor: 'Autor(a)', editora: 'Editora',
+  influenciador: 'Influenciador(a)', parceiro: 'Parceiro(a)' };
+const roleLabel = r => ROLE_LABEL[r] || r || 'leitor';
+function profileBadgeKeys(person) {
+  if (!person) return [];
+  const keys = [];
+  if (person.is_founder) keys.push('fundador');
+  if (person.is_verified) keys.push('verificado');
+  if (ROLE_BADGE[person.role]) keys.push(ROLE_BADGE[person.role]);
+  return keys;
+}
+const profileBadgeIcon = key => {
+  const b = PROFILE_BADGES[key];
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${b.svg}</svg>`;
+};
+function profileBadgesHtml(person, opts = {}) {
+  const keys = opts.keys || profileBadgeKeys(person);
+  if (!keys.length) return '';
+  const size = opts.size || 'sm';
+  const interactive = opts.interactive !== false;
+  return `<span class="profile-badges profile-badges-${size}">` + keys.map(key => {
+    const b = PROFILE_BADGES[key];
+    const inner = profileBadgeIcon(key);
+    return interactive
+      ? `<button type="button" class="profile-badge profile-badge-${b.cls}" data-profile-badge="${key}"
+          aria-label="Selo ${b.name}. Toque para saber o que é." title="Selo ${b.name}">${inner}</button>`
+      : `<span class="profile-badge profile-badge-${b.cls}" title="Selo ${b.name}"
+          aria-label="Selo ${b.name}">${inner}</span>`;
+  }).join('') + '</span>';
+}
+let badgeReturnFocus = null;
+function closeProfileBadge() {
+  document.getElementById('profileBadgeOverlay')?.remove();
+  document.removeEventListener('keydown', profileBadgeKeysHandler, true);
+  badgeReturnFocus?.focus?.();
+  badgeReturnFocus = null;
+}
+function profileBadgeKeysHandler(e) {
+  if (e.key === 'Escape') { e.preventDefault(); closeProfileBadge(); }
+  if (e.key === 'Tab') {
+    const box = document.getElementById('profileBadgeOverlay');
+    const focusables = box ? [...box.querySelectorAll('button')] : [];
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+}
+function openProfileBadge(key, trigger) {
+  const b = PROFILE_BADGES[key];
+  if (!b) return;
+  closeProfileBadge();
+  badgeReturnFocus = trigger || document.activeElement;
+  const overlay = document.createElement('div');
+  overlay.id = 'profileBadgeOverlay';
+  overlay.className = 'profile-badge-overlay';
+  overlay.innerHTML = `<div class="card profile-badge-card" role="dialog" aria-modal="true"
+      aria-labelledby="profileBadgeTitle">
+    <button type="button" class="icon-btn profile-badge-close" data-badge-close
+      aria-label="Fechar explicação do selo">${icon('x')}</button>
+    <span class="profile-badge profile-badge-xl profile-badge-${b.cls}" aria-hidden="true">${profileBadgeIcon(key)}</span>
+    <h2 id="profileBadgeTitle">${b.name}</h2>
+    <p>${b.desc}</p>
+    <p class="profile-badge-origin">${b.origin}</p>
+    <button type="button" class="btn" data-badge-close>Entendi</button>
+  </div>`;
+  document.body.appendChild(overlay);
+  overlay.addEventListener('click', e => {
+    if (e.target === overlay || e.target.closest('[data-badge-close]')) closeProfileBadge();
+  });
+  document.addEventListener('keydown', profileBadgeKeysHandler, true);
+  overlay.querySelector('[data-badge-close]')?.focus();
+}
+/* Delegação no documento: o selo pode estar dentro de link/botão e
+   as telas são reconstruídas — o clique nunca navega por acidente. */
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-profile-badge]');
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openProfileBadge(btn.dataset.profileBadge, btn);
+}, true);
 const bibloAvatarPerson = c => ({ name: c.name || c.species, avatar_kind: 'biblo',
   avatar_biblo_key: c.catalog_key, avatar_biblo_name: c.name || c.species,
   avatar_biblo_rarity: c.rarity });
@@ -1378,7 +1496,7 @@ function bindMoodPicker(root = document) {
 }
 function postCard(p) {
   return `<article class="card post"><div class="post-head">${avatarHtml(p)}
-    <div><strong>${userLink(p)}</strong>${adminBadge(p)} <span class="muted">@${esc(p.username)}</span>
+    <div class="post-head-main"><span class="name-with-badges"><strong>${userLink(p)}</strong>${profileBadgesHtml(p)}${adminBadge(p)}</span> <span class="muted">@${esc(p.username)}</span>
     <div class="muted small">${esc(p.kind)} · ${esc((p.created_at || '').slice(0, 16))}</div></div></div>
     <p>${linkify(p.text)}</p>
     ${p.book ? `<p class="small book-ref">${icon('book','icon icon-sm')} <a href="#/livro/${p.book.id}">${esc(p.book.title)}</a> — ${esc(p.book.author)}</p>` : ''}
@@ -1417,7 +1535,7 @@ function bindPosts(root = document) {
   root.querySelectorAll('[data-comments]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('comments-' + btn.dataset.comments);
     const { comments } = await api(`/posts/${btn.dataset.comments}/comments`);
-    box.innerHTML = comments.map(c => `<div class="comment-row">${avatarHtml(c, 30)}<p class="small"><strong>${userLink(c)}</strong> <span class="muted">@${esc(c.username)}</span>${pendingBadge(c)}<br>${linkify(c.text)}</p></div>`).join('')
+    box.innerHTML = comments.map(c => `<div class="comment-row">${avatarHtml(c, 30)}<p class="small"><span class="name-with-badges"><strong>${userLink(c)}</strong>${profileBadgesHtml(c)}</span> <span class="muted">@${esc(c.username)}</span>${pendingBadge(c)}<br>${linkify(c.text)}</p></div>`).join('')
       + (me ? `<form data-comment-form="${btn.dataset.comments}" class="row" style="margin-top:.5rem">
           <input name="text" placeholder="Escreva um comentário…" required><button class="btn small" style="flex:none">Comentar</button></form>` : '');
     const form = box.querySelector('form');
@@ -1776,6 +1894,17 @@ async function viewBook(id) {
     <p>${b.avg_rating ? `${icon('star','icon icon-sm')} <strong>${b.avg_rating}</strong> (${b.ratings_count} avaliações)` : 'Ainda sem avaliações — seja a primeira pessoa a avaliar!'}</p>
     ${b.triggers ? `<p><span class="badge gold">${icon('warning','icon icon-sm')} Avisos de conteúdo:</span> ${esc(b.triggers)}</p>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
+    ${me && (me.is_admin || me.id === b.created_by) ? `<details class="synopsis-edit">
+      <summary>${icon('edit','icon icon-sm')} Editar sinopse</summary>
+      <form id="synopsisForm"><textarea name="synopsis" rows="5"
+        placeholder="Sinopse do livro…">${esc(b.synopsis || '')}</textarea>
+      <div class="actions"><button class="btn small">Salvar sinopse</button></div></form></details>` : ''}
+    ${me && me.is_admin ? `<div class="card danger-zone">
+      <strong>${icon('shield','icon icon-sm')} Administração</strong>
+      <p class="muted small">Excluir remove o livro do catálogo, das bibliotecas e estantes,
+        das edições e do texto de leitura. Não dá para desfazer.</p>
+      <button type="button" class="btn small danger" id="deleteBookBtn">${icon('trash','icon icon-sm')} Excluir livro</button>
+    </div>` : ''}
     <div class="actions share-actions">${shareBtnHtml(bookShareUrl(b),
       b.title + ', de ' + b.author,
       '“' + b.title + '”, de ' + b.author + ' — veja no Biblibooks')}</div>
@@ -1787,7 +1916,7 @@ async function viewBook(id) {
     ${b.isbn || b.asin ? `<p class="muted small">${b.isbn ? 'ISBN ' + esc(b.isbn) : ''}${b.isbn && b.asin ? ' · ' : ''}${asinLinkHtml(b.asin)}</p>` : ''}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
-      <div class="post-head">${avatarHtml(r, 38)}<div><strong>${userLink(r)}</strong> <span class="muted">@${esc(r.username)}</span>${pendingBadge(r)}
+      <div class="post-head">${avatarHtml(r, 38)}<div class="post-head-main"><span class="name-with-badges"><strong>${userLink(r)}</strong>${profileBadgesHtml(r)}</span> <span class="muted">@${esc(r.username)}</span>${pendingBadge(r)}
       ${r.rating ? '<div class="small">' + icon('star','icon icon-sm star-ic') + ' ' + r.rating + '</div>' : ''}</div></div>
       <p>${linkify(r.review)}</p></div>`).join('') : '<div class="empty">Nenhuma resenha ainda.</div>'}
     <h2 class="section">${icon('cart','icon icon-sm')} Onde comprar</h2>
@@ -1830,6 +1959,22 @@ async function viewBook(id) {
   const ef2=document.getElementById('edForm');if(ef2)ef2.onsubmit=async e=>{e.preventDefault();
     try{const r=await api(`/books/${b.id}/editions`,{method:'POST',body:Object.fromEntries(new FormData(ef2))});
      toast(r.note||'Edição cadastrada!');render();}catch(err){toast(err.message);}};
+  const synForm = document.getElementById('synopsisForm');
+  if (synForm) synForm.onsubmit = async e => { e.preventDefault();
+    try { await api('/books/' + b.id, { method: 'PUT',
+      body: { synopsis: synForm.synopsis.value } });
+      toast('Sinopse salva!'); render();
+    } catch (err) { toast(err.message); } };
+  const delBook = document.getElementById('deleteBookBtn');
+  if (delBook) delBook.onclick = async () => {
+    if (!confirm(`Excluir o livro “${b.title}”, de ${b.author}?\n\nEle sai do catálogo, das bibliotecas e estantes dos leitores, das edições e do texto de leitura. Isso é irreversível.`)) return;
+    delBook.disabled = true;
+    try {
+      const r = await api('/books/' + b.id, { method: 'DELETE' });
+      toast(r.note || 'Livro excluído.');
+      location.hash = '#/explorar';
+    } catch (err) { toast(err.message); delBook.disabled = false; }
+  };
   const save = document.getElementById('saveLib');
   if (save) save.onclick = async () => {
     const status = document.getElementById('statusSel').value;
@@ -3287,8 +3432,8 @@ async function viewCommunity() {
     <aside class="community-aside">
     <h2 class="section" style="margin-top:0">${icon('users','icon icon-sm')} Leitores do Biblibooks</h2>
     <div class="grid">${users.map(u => `<div class="card">${avatarHtml(u)}
-      <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
-      <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div><p class="small">${esc(u.bio)}</p>
+      <h3 class="name-with-badges" style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a>${profileBadgesHtml(u)}</h3>
+      <div class="muted small">@${esc(u.username)} · ${esc(roleLabel(u.role))}</div><p class="small">${esc(u.bio)}</p>
       ${me && me.id !== u.id ? `<button class="btn small ${u.following ? 'secondary' : ''}" data-follow="${u.id}">
         ${u.following ? 'Seguindo' : 'Seguir'}</button>` : ''}</div>`).join('')}</div>
     </aside></div>`;
@@ -3326,7 +3471,7 @@ async function viewClubs() {
   app.querySelectorAll('[data-club-talk]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('club-talk-' + btn.dataset.clubTalk);
     const { posts } = await api(`/clubs/${btn.dataset.clubTalk}/posts`);
-    box.innerHTML = posts.map(p => `<div class="comment-row">${avatarHtml(p, 30)}<p class="small"><strong>${userLink(p)}</strong> <span class="muted">@${esc(p.username)}</span>${pendingBadge(p)}<br>${linkify(p.text)}</p></div>`).join('')
+    box.innerHTML = posts.map(p => `<div class="comment-row">${avatarHtml(p, 30)}<p class="small"><span class="name-with-badges"><strong>${userLink(p)}</strong>${profileBadgesHtml(p)}</span> <span class="muted">@${esc(p.username)}</span>${pendingBadge(p)}<br>${linkify(p.text)}</p></div>`).join('')
       + (me ? `<form data-club-form="${btn.dataset.clubTalk}" class="row" style="margin-top:.5rem">
           <input name="text" placeholder="Mensagem para o clube…" required>
           <button class="btn small" style="flex:none">Enviar</button></form>` : '');
@@ -3402,8 +3547,8 @@ async function viewProfile(id) {
   app.innerHTML = `<div class="card"><div class="post-head">${ownProfile
       ? `<a href="#/configuracoes?foto=1" class="avatar-edit-link" aria-label="Trocar minha foto de perfil">${avatarHtml(u, 72, { link: false })}<span class="avatar-edit-badge">${icon('camera','icon icon-sm')}</span></a>`
       : avatarHtml(u, 72, { link: false })}
-    <div><h1 style="margin:0">${esc(u.name)}${adminBadge(u)}</h1>
-    <div class="muted">@${esc(u.username)} · ${esc(u.role)}${u.private_profile ? ' · ' + icon('lock','icon icon-sm') + ' perfil privado' : ''}</div>
+    <div class="profile-head-main"><h1 class="profile-name" style="margin:0"><span class="profile-name-text">${esc(u.name)}</span>${profileBadgesHtml(u,{size:'lg'})}${adminBadge(u)}</h1>
+    <div class="muted profile-handle">@${esc(u.username)} · ${esc(roleLabel(u.role))}${u.private_profile ? ' · ' + icon('lock','icon icon-sm') + ' perfil privado' : ''}</div>
     ${companion ? `<div class="small profile-companion">${avatarHtml(bibloAvatarPerson(companion), 26, { link: false })}
       Companheiro: <strong>${esc(companion.nickname || companion.name || companion.species)}</strong>
       <span class="muted">(${esc(companion.species)} · ${esc(companion.rarity)} · nível ${companion.level || 1})</span></div>` : ''}
@@ -3782,8 +3927,8 @@ async function viewFollowList(id, tab) {
     return `<div class="follow-row">
       ${avatarHtml(person, 48)}
       <div class="follow-row-main">
-        <strong>${userLink(person)}</strong>${adminBadge(person)}${person.private_profile ? ` <span class="badge">${icon('lock','icon icon-sm')} privado</span>` : ''}
-        <div class="muted small follow-row-meta">@${esc(person.username)} · ${esc(person.role)}${person.follows_me && !isMe ? ' · segue você' : ''}</div>
+        <strong>${userLink(person)}</strong>${profileBadgesHtml(person)}${adminBadge(person)}${person.private_profile ? ` <span class="badge">${icon('lock','icon icon-sm')} privado</span>` : ''}
+        <div class="muted small follow-row-meta">@${esc(person.username)} · ${esc(roleLabel(person.role))}${person.follows_me && !isMe ? ' · segue você' : ''}</div>
       </div>
       <div class="follow-row-actions">${actions}</div>
     </div>`;
@@ -3792,8 +3937,8 @@ async function viewFollowList(id, tab) {
     <p><a class="btn small secondary" href="#/perfil/${u.id}">${icon('back','icon icon-sm')} Voltar ao perfil</a></p>
     <div class="card">
       <div class="post-head follow-head">${avatarHtml(u, 56)}
-        <div class="follow-head-main"><h1>${esc(u.name)}${adminBadge(u)}</h1>
-        <div class="muted">@${esc(u.username)} · ${esc(u.role)}</div></div></div>
+        <div class="follow-head-main"><h1 class="profile-name"><span class="profile-name-text">${esc(u.name)}</span>${profileBadgesHtml(u,{size:'lg'})}${adminBadge(u)}</h1>
+        <div class="muted">@${esc(u.username)} · ${esc(roleLabel(u.role))}</div></div></div>
       <div class="chips follow-tabs" role="tablist" aria-label="Seguidores e seguindo">
         <a class="chip ${kind === 'followers' ? 'active' : ''}" role="tab" aria-selected="${kind === 'followers'}"
           href="#/perfil/${u.id}/seguidores">${icon('users','icon icon-sm')} Seguidores <span class="lib-filter-count" data-fl-count="followers">${counts.followers}</span></a>
@@ -3890,8 +4035,8 @@ async function viewSettings(params) {
           <span class="muted small">Obrigatória: define as restrições por faixa etária da sua conta.</span></div>
         <div class="field"><label>Bio</label><textarea name="bio">${esc(me.bio)}</textarea></div>
         <div class="field"><label>Tipo de perfil</label><select name="role">
-          ${['leitor','autor','editora','influenciador'].map(r =>
-            `<option ${me.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+          ${['leitor','autor','editora','influenciador','parceiro'].map(r =>
+            `<option value="${r}" ${me.role === r ? 'selected' : ''}>${roleLabel(r)}</option>`).join('')}</select></div>
         <button class="btn">Salvar perfil</button></form>
       <div class="actions" style="margin-top:1.1rem">
         <button class="btn secondary" id="switchAccountBtn">${icon('swap','icon icon-sm')} Trocar de conta</button>
@@ -4092,7 +4237,7 @@ function adminRoleActionHtml(u) {
 }
 function adminRoleRowHtml(u) {
   return `<div class="admin-role-row">${avatarHtml(u, 38)}
-    <span>${userLink(u)}${adminBadge(u)}<br><span class="muted small">@${esc(u.username)} · ${esc(u.role)}</span></span>
+    <span class="admin-role-main"><span class="name-with-badges">${userLink(u)}${profileBadgesHtml(u)}${adminBadge(u)}</span><br><span class="muted small">@${esc(u.username)} · ${esc(roleLabel(u.role))}</span></span>
     <span class="spacer"></span>${adminRoleActionHtml(u)}</div>`;
 }
 function bindAdminRoleButtons(root) {
@@ -4107,6 +4252,47 @@ function bindAdminRoleButtons(root) {
       await api('/admin/users/' + id, { method: 'PUT', body: { is_admin: want === '1' } });
       toast(want === '1' ? `@${b.dataset.username} agora é administrador(a).`
         : `@${b.dataset.username} não é mais administrador(a).`);
+      render();
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
+}
+/* Seção Selos do painel ADM (v74): legenda dos seis selos e
+   colocar/tirar o Perfil Verificado — só admin, com a regra
+   também no servidor. Fundador é permanente, sem botão. */
+function badgeLegendHtml() {
+  return `<div class="badge-legend">${Object.entries(PROFILE_BADGES).map(([key, b]) => `
+    <div class="badge-legend-item">
+      ${profileBadgesHtml(null, { size: 'lg', keys: [key] })}
+      <strong>${b.name}</strong>
+      <span class="muted small">${b.desc}</span>
+      <span class="badge-legend-origin">${b.origin}</span>
+    </div>`).join('')}</div>`;
+}
+function adminBadgeRowHtml(u) {
+  return `<div class="admin-badge-row">${avatarHtml(u, 38)}
+    <span class="admin-badge-main">
+      <span class="name-with-badges">${userLink(u)}${profileBadgesHtml(u)}${adminBadge(u)}</span>
+      <span class="muted small">@${esc(u.username)} · ${esc(roleLabel(u.role))}${u.is_founder ? ' · Fundador permanente' : ''}</span>
+    </span>
+    ${u.is_verified
+      ? `<button type="button" class="btn small danger" data-admin-verified="${u.id}:0"
+           data-username="${esc(u.username)}" data-name="${esc(u.name)}">Tirar selo verificado</button>`
+      : `<button type="button" class="btn small" data-admin-verified="${u.id}:1"
+           data-username="${esc(u.username)}" data-name="${esc(u.name)}">${icon('shield','icon icon-sm')} Dar selo verificado</button>`}
+  </div>`;
+}
+function bindAdminBadgeButtons(root) {
+  root.querySelectorAll('[data-admin-verified]').forEach(b => b.onclick = async () => {
+    const [id, want] = b.dataset.adminVerified.split(':');
+    const msg = want === '1'
+      ? `Dar o selo de Perfil Verificado para ${b.dataset.name} (@${b.dataset.username})? A pessoa é avisada.`
+      : `Tirar o selo de Perfil Verificado de ${b.dataset.name} (@${b.dataset.username})? A pessoa é avisada.`;
+    if (!confirm(msg)) return;
+    b.disabled = true;
+    try {
+      await api('/admin/users/' + id, { method: 'PUT', body: { is_verified: want === '1' } });
+      toast(want === '1' ? `@${b.dataset.username} ganhou o selo de Perfil Verificado.`
+        : `Selo verificado removido de @${b.dataset.username}.`);
       render();
     } catch (e) { toast(e.message); b.disabled = false; }
   });
@@ -4141,6 +4327,21 @@ async function viewAdmin() {
         </form>
         <div id="adminUserResults"></div>
       </div>
+      <h2 class="section">${icon('shield','icon icon-sm')} Selos</h2>
+      <div class="card">
+        <p class="muted small" style="margin-top:0">Toque num selo para ver o que ele significa.
+          <strong>Só administradores colocam ou tiram o selo de Perfil Verificado.</strong>
+          Fundador é permanente para quem já estava no Biblibooks; os selos de Autor, Perfil Oficial,
+          Influenciador Literário e Parceiro Oficial acompanham o tipo de perfil escolhido pela pessoa.</p>
+        ${badgeLegendHtml()}
+        <form id="adminBadgeSearch" class="row" style="margin-top:1rem">
+          <input name="q" placeholder="Buscar usuário por nome ou @ para o selo verificado…" autocomplete="off">
+          <button class="btn small" style="flex:none">${icon('search','icon icon-sm')} Buscar</button>
+        </form>
+        <div id="adminBadgeResults"></div>
+        <h3 style="margin:1.1rem 0 .3rem">Usuários recentes</h3>
+        <div>${d.users.map(adminBadgeRowHtml).join('') || '<p class="muted">Nenhum usuário.</p>'}</div>
+      </div>
       <h2 class="section">${icon('shield','icon icon-sm')} Aguardando aprovação
         ${mod.pending ? `<span class="badge gold">${mod.pending}</span>` : ''}</h2>
       ${mod.pending ? `<div class="actions" style="margin-bottom:.8rem">
@@ -4173,7 +4374,7 @@ async function viewAdmin() {
         </table></div>` : `<div class="empty">Nenhuma denúncia. ${icon('party','icon icon-sm')}</div>`}
       <h2 class="section">${icon('users','icon icon-sm')} Usuários recentes</h2><div class="card"><div class="table-scroll"><table>
         <tr><th>Nome</th><th>Usuário</th><th>Perfil</th><th>Admin</th><th>Cadastro</th><th>Foto de perfil</th></tr>
-        ${d.users.map(u => `<tr><td><span class="admin-user-cell">${avatarHtml(u, 38)}<span>${userLink(u)}${adminBadge(u)}${u.avatar_kind === 'biblo' ? `<span class="muted small"><br>Biblo ${esc(u.avatar_biblo_name)}</span>` : ''}</span></span></td>
+        ${d.users.map(u => `<tr><td><span class="admin-user-cell">${avatarHtml(u, 38)}<span><span class="name-with-badges">${userLink(u)}${profileBadgesHtml(u)}${adminBadge(u)}</span>${u.avatar_kind === 'biblo' ? `<span class="muted small"><br>Biblo ${esc(u.avatar_biblo_name)}</span>` : ''}</span></span></td>
           <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
           <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
@@ -4206,6 +4407,22 @@ async function viewAdmin() {
     app.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
       await api('/admin/reports/' + b.dataset.resolve, { method: 'PUT', body: { status: 'resolvida' } }); render(); });
     bindAdminRoleButtons(app);
+    bindAdminBadgeButtons(app);
+    const abs = document.getElementById('adminBadgeSearch');
+    if (abs) abs.onsubmit = async e => {
+      e.preventDefault();
+      const q = abs.q.value.trim();
+      const box = document.getElementById('adminBadgeResults');
+      if (!q) { box.innerHTML = ''; return; }
+      box.innerHTML = '<p class="muted small">Buscando…</p>';
+      try {
+        const r = await api('/users?q=' + encodeURIComponent(q));
+        box.innerHTML = r.users.length
+          ? r.users.map(adminBadgeRowHtml).join('')
+          : '<p class="muted small">Nenhum usuário encontrado.</p>';
+        bindAdminBadgeButtons(box);
+      } catch (err) { box.innerHTML = `<p class="muted small">${esc(err.message)}</p>`; }
+    };
     const aus = document.getElementById('adminUserSearch');
     if (aus) aus.onsubmit = async e => {
       e.preventDefault();
@@ -4232,7 +4449,7 @@ async function viewSearch(q) {
   app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Busca por “${esc(q)}”</h1>
     <h2 class="section">${icon('shelf','icon icon-sm')} Livros</h2>${d.books.length ? `<div class="grid">${d.books.map(bookCard).join('')}</div>` : '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Leitores</h2>${d.users.map(u =>
-      `<div class="reader-row">${avatarHtml(u, 38)}<p><a href="#/perfil/${u.id}">${esc(u.name)}</a> <span class="muted">@${esc(u.username)} · ${esc(u.role)}</span></p></div>`).join('') || '<p class="muted">Nada encontrado.</p>'}
+      `<div class="reader-row">${avatarHtml(u, 38)}<p><span class="name-with-badges"><a href="#/perfil/${u.id}">${esc(u.name)}</a>${profileBadgesHtml(u)}</span> <span class="muted">@${esc(u.username)} · ${esc(roleLabel(u.role))}</span></p></div>`).join('') || '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('users','icon icon-sm')} Clubes</h2>${d.clubs.map(c => `<p><a href="#/clubes">${esc(c.name)}</a></p>`).join('') || '<p class="muted">Nada encontrado.</p>'}
     <h2 class="section">${icon('message','icon icon-sm')} Publicações</h2>${d.posts.length ? d.posts.map(postCard).join('') : '<p class="muted">Nada encontrado.</p>'}`;
   bindPosts();
@@ -4274,7 +4491,7 @@ function viewAuth() {
         <span class="muted small">Obrigatória: define as restrições por faixa etária.</span></div>
       <div class="field"><label>Eu sou</label><select name="role"><option value="leitor">Leitor(a)</option>
         <option value="autor">Autor(a)</option><option value="editora">Editora</option>
-        <option value="influenciador">Influenciador(a)</option></select></div></div>
+        <option value="influenciador">Influenciador(a)</option><option value="parceiro">Parceiro(a)</option></select></div></div>
       <button class="btn">Criar minha conta ${icon('heart','icon icon-sm')}</button></form></div>
     <div class="card"><h2 style="margin-top:0">${switching ? 'Trocar de conta' : 'Entrar'}</h2>
       ${switching ? '<p class="muted small">Você saiu da conta anterior. Entre com outra conta ou crie uma nova.</p>' : ''}
@@ -4446,7 +4663,7 @@ function chatListItemHtml(c) {
       data-chat-open="${c.id}" aria-label="Abrir conversa com ${esc(convTitle(c))}">
     ${convAvatar(c)}
     <span class="chat-item-main">
-      <span class="chat-item-top"><strong>${c.kind === 'grupo' ? icon('users','icon icon-sm') + ' ' : ''}${esc(convTitle(c))}</strong>
+      <span class="chat-item-top"><strong class="name-with-badges">${c.kind === 'grupo' ? icon('users','icon icon-sm') + ' ' : ''}<span class="chat-item-name">${esc(convTitle(c))}</span>${c.kind !== 'grupo' && convOthers(c)[0] ? profileBadgesHtml(convOthers(c)[0], { interactive: false }) : ''}</strong>
       <time>${chatTime(c.last_at || c.created_at)}</time></span>
       <span class="chat-item-preview">${esc(preview)}</span>
     </span>
@@ -4497,7 +4714,7 @@ function chatBubbleHtml(m, conv) {
     ${!mine ? avatarHtml(m, 30) : ''}
     <div class="chat-bubble-wrap">
     <div class="chat-bubble${mine ? ' mine' : ''}${m._pending ? ' pending' : ''}${isEmojiOnly(m.text) ? ' emoji-only' : ''}">
-      ${showWho ? `<strong class="chat-bubble-who">${userLink(m)}</strong>` : ''}
+      ${showWho ? `<strong class="chat-bubble-who name-with-badges">${userLink(m)}${profileBadgesHtml(m)}</strong>` : ''}
       <span class="chat-bubble-text">${linkify(m.text)}</span>
       <span class="chat-bubble-meta">${state}<time>${time}</time></span>
       ${m.id ? `<button type="button" class="chat-react-btn" data-react-open="${m.id}"
@@ -4661,7 +4878,7 @@ async function viewMessages(openId) {
       <div class="chat-thread-head">
         <a class="icon-btn chat-back" href="#/mensagens" aria-label="Voltar para as conversas">${icon('back')}</a>
         ${convAvatar(conv, 42, { link: true })}
-        <div class="chat-thread-who"><strong>${esc(convTitle(conv))}</strong>
+        <div class="chat-thread-who"><strong class="name-with-badges"><span class="chat-item-name">${esc(convTitle(conv))}</span>${conv.kind !== 'grupo' && convOthers(conv)[0] ? profileBadgesHtml(convOthers(conv)[0]) : ''}</strong>
           <span class="muted small">${conv.kind === 'grupo'
             ? conv.members.length + ' pessoas · ' + conv.members.map(m => '@' + esc(m.username)).join(' ')
             : '@' + esc(convOthers(conv)[0]?.username || '')}</span></div>
@@ -4715,7 +4932,7 @@ async function viewMessages(openId) {
         <button type="button" class="chat-user${selected.has(u.id) ? ' selected' : ''}" data-chat-user="${u.id}"
             aria-pressed="${selected.has(u.id)}">
           ${avatarHtml(u, 40, { link: false })}
-          <span class="chat-item-main"><strong>${esc(u.name)}</strong>
+          <span class="chat-item-main"><strong class="name-with-badges"><span class="chat-item-name">${esc(u.name)}</span>${profileBadgesHtml(u, { interactive: false })}</strong>
           <span class="chat-item-preview">@${esc(u.username)} · você segue</span></span>
           <span class="chat-user-check">${selected.has(u.id) ? icon('check','icon icon-sm') : ''}</span>
         </button>`).join('')
@@ -4839,7 +5056,7 @@ async function viewRooms(){const [{rooms},{books}]=await Promise.all([api('/room
  app.querySelectorAll('[data-room-talk]').forEach(btn=>btn.onclick=async()=>{
   const box=document.getElementById('room-'+btn.dataset.roomTalk);
   const {posts}=await api(`/rooms/${btn.dataset.roomTalk}/posts`);
-  box.innerHTML=posts.map(p=>`<div class="comment-row">${avatarHtml(p,30)}<p class="small"><strong>${userLink(p)}</strong>${p.page?' <span class="badge">pág. '+p.page+'</span>':''}${pendingBadge(p)}<br>${linkify(p.text)}</p></div>`).join('')
+  box.innerHTML=posts.map(p=>`<div class="comment-row">${avatarHtml(p,30)}<p class="small"><span class="name-with-badges"><strong>${userLink(p)}</strong>${profileBadgesHtml(p)}</span>${p.page?' <span class="badge">pág. '+p.page+'</span>':''}${pendingBadge(p)}<br>${linkify(p.text)}</p></div>`).join('')
    +(me?`<form data-room-form="${btn.dataset.roomTalk}" class="row" style="margin-top:.5rem">
      <input name="text" placeholder="Mensagem (sem spoilers além da sua página!)" required>
      <input name="page" type="number" placeholder="Página" style="flex:none;width:90px">
@@ -4855,8 +5072,8 @@ async function viewMatch(){if(!me)return viewAuth();const {matches}=await api('/
  app.innerHTML=`<h1>${icon('match','icon icon-sm')} Match Literário</h1>${subnav()}
  <p class="muted">Leitores com gostos parecidos com os seus, pela biblioteca e gêneros em comum.</p>
  ${matches.length?`<div class="grid">${matches.map(u=>`<div class="card">${avatarHtml(u)}
-  <h3 style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a></h3>
-  <div class="muted small">@${esc(u.username)} · ${esc(u.role)}</div>
+  <h3 class="name-with-badges" style="margin:.4rem 0 0"><a href="#/perfil/${u.id}">${esc(u.name)}</a>${profileBadgesHtml(u)}</h3>
+  <div class="muted small">@${esc(u.username)} · ${esc(roleLabel(u.role))}</div>
   <p><span class="badge gold">${icon('match','icon icon-sm')} ${u.score} pontos de afinidade</span></p>
   <p class="small">${u.common_books} livros em comum${u.common_titles.length?': '+esc(u.common_titles.join(', ')):''}</p>
   ${u.common_genres.length?`<p class="small muted">Gêneros: ${esc(u.common_genres.join(', '))}</p>`:''}
@@ -4874,7 +5091,7 @@ async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/poll
  app.innerHTML=`<h1>${icon('trophy','icon icon-sm')} Premiações, Enquetes e Batalhas</h1>${subnav()}
  ${polls.map(p=>{const total=p.options.reduce((s,o)=>s+o.votes,0);return `<div class="card" style="margin-bottom:1rem">
   <span class="badge">${esc(p.kind)}</span> <strong>${esc(p.title)}</strong>${pendingBadge(p)}
-  <span class="muted small">por ${userLink(p, '@' + p.username)}${p.ends_at?' · até '+esc(p.ends_at):''} · ${total} votos</span>
+  <span class="muted small">por <span class="name-with-badges">${userLink(p, '@' + p.username)}${profileBadgesHtml(p)}</span>${p.ends_at?' · até '+esc(p.ends_at):''} · ${total} votos</span>
   ${p.options.map(o=>`<div class="row" style="align-items:center;margin:.5rem 0">
    <div style="flex:none;width:200px">${o.cover_url?`<img src="${esc(o.cover_url)}" style="width:28px;vertical-align:middle" onerror="this.remove()"> `:''}${esc(o.label)}</div>
    <div class="progress"><div style="width:${total?Math.round(o.votes/total*100):0}%"></div></div>
@@ -6134,7 +6351,7 @@ async function viewGallery(){const [{items},{books}]=await Promise.all([api('/ga
  ${items.length?`<div class="grid">${items.map(g=>`<div class="card">
   ${g.image_url?`<img src="${esc(g.image_url)}" alt="${esc(g.title)}" style="width:100%;border-radius:10px" onerror="this.remove()">`:`<div class="gallery-placeholder">${icon('palette','icon')}</div>`}
   <h3 style="margin:.4rem 0">${esc(g.title)}</h3>
-  <div class="muted small">por ${userLink(g)} @${esc(g.username)}${g.book_title?' · '+icon('club','icon icon-sm')+' '+esc(g.book_title):''}
+  <div class="muted small">por <span class="name-with-badges">${userLink(g)}${profileBadgesHtml(g)}</span> @${esc(g.username)}${g.book_title?' · '+icon('club','icon icon-sm')+' '+esc(g.book_title):''}
   ${g.status==='pendente'?pendingBadge(g):g.status!=='aprovada'?' · <span class="badge gold">'+esc(g.status)+'</span>':''}</div>
   <p class="small">${esc(g.description)}</p><p class="muted small">Créditos: ${esc(g.credit)}</p>
   ${me&&me.is_admin&&g.status==='pendente'?`<div class="actions">
@@ -6161,7 +6378,7 @@ async function viewHighlights(){const [{highlights},{books}]=await Promise.all([
  app.innerHTML=`<h1>${icon('megaphone','icon icon-sm')} Central de Divulgação e Destaques</h1>${subnav()}
  ${highlights.map(h=>`<div class="card" style="margin-bottom:.8rem">
   <span class="badge gold">${icon('megaphone','icon icon-sm')} Patrocinado</span> <strong>${esc(h.title)}</strong>${pendingBadge(h)}
-  <span class="muted small">por ${userLink(h)} @${esc(h.username)}</span>
+  <span class="muted small">por <span class="name-with-badges">${userLink(h)}${profileBadgesHtml(h)}</span> @${esc(h.username)}</span>
   ${h.book_title?`<div class="small">${icon('club','icon icon-sm')} ${esc(h.book_title)}</div>`:''}<p>${esc(h.description)}</p>
   ${h.link?`<a class="btn small secondary" href="${esc(h.link)}" target="_blank" rel="noopener noreferrer sponsored">Abrir ↗</a>`:''}
   </div>`).join('')||'<div class="empty">Nenhum destaque ativo.</div>'}
@@ -6221,7 +6438,7 @@ async function viewOpportunities(){const {opportunities}=await api('/opportuniti
  app.innerHTML=`<h1>${icon('briefcase','icon icon-sm')} Oportunidades Literárias</h1>${subnav()}
  <p class="muted">Parcerias, leituras beta, vagas, editais e chamadas do mundo literário.</p>
  ${opportunities.map(o=>`<div class="card" style="margin-bottom:.8rem"><span class="badge">${esc(o.kind)}</span>
-  <strong>${esc(o.title)}</strong>${pendingBadge(o)} <span class="muted small">por ${userLink(o, '@' + o.username)}${o.deadline?' · até '+esc(o.deadline):''}</span>
+  <strong>${esc(o.title)}</strong>${pendingBadge(o)} <span class="muted small">por <span class="name-with-badges">${userLink(o, '@' + o.username)}${profileBadgesHtml(o)}</span>${o.deadline?' · até '+esc(o.deadline):''}</span>
   <p>${esc(o.description)}</p>${o.link?`<a class="btn small secondary" href="${esc(o.link)}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>`:''}</div>`).join('')
   ||'<div class="empty">Nenhuma oportunidade no momento.</div>'}
  ${me?`<div class="card"><h2 style="margin-top:0">${icon('megaphone','icon icon-sm')} Publicar oportunidade</h2><form id="oppForm">
@@ -6239,7 +6456,7 @@ async function viewMaterials(){const [{materials},{books}]=await Promise.all([ap
  const canPost=me&&(['autor','editora','influenciador'].includes(me.role)||me.is_admin);
  app.innerHTML=`<h1>${icon('gift','icon icon-sm')} Biblioteca de Materiais Extras</h1>${subnav()}
  ${materials.map(m=>`<div class="card" style="margin-bottom:.8rem"><span class="badge">${esc(m.kind)}</span>
-  <strong>${esc(m.title)}</strong>${pendingBadge(m)} <span class="muted small">por ${userLink(m)}${m.book_title?' · '+icon('club','icon icon-sm')+' '+esc(m.book_title):''}</span>
+  <strong>${esc(m.title)}</strong>${pendingBadge(m)} <span class="muted small">por <span class="name-with-badges">${userLink(m)}${profileBadgesHtml(m)}</span>${m.book_title?' · '+icon('club','icon icon-sm')+' '+esc(m.book_title):''}</span>
   <p>${esc(m.description)}</p>${m.url?`<a class="btn small secondary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Acessar material ↗</a>`:''}</div>`).join('')
   ||'<div class="empty">Nenhum material extra ainda.</div>'}
  ${canPost?`<div class="card"><h2 style="margin-top:0">Adicionar material</h2><form id="matForm">

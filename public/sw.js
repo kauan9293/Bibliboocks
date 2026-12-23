@@ -1,5 +1,5 @@
 'use strict';
-/* Biblibooks — service worker (PWA) · assets v73
+/* Biblibooks — service worker (PWA) · assets v74
    Estratégia rápida sem prender o usuário numa versão velha:
    - Shell e assets versionados (?v=): CACHE-FIRST — abre na hora do
      aparelho, sem esperar o servidor acordar. Versão nova é detectada
@@ -15,7 +15,7 @@
    - API: nunca cacheada aqui (dados da conta). Livros baixados para
      ler offline ficam no IndexedDB do aparelho, fora destes caches,
      então atualizar o site nunca apaga um download. */
-const VERSION = 'v73';
+const VERSION = 'v74';
 const SHELL_CACHE = 'bb-shell-' + VERSION;
 const RUNTIME_CACHE = 'bb-runtime-' + VERSION;
 const KEEP_CACHES = [SHELL_CACHE, RUNTIME_CACHE];

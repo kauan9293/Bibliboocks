@@ -2484,3 +2484,78 @@ html[data-theme="dark"] .scan-confirm{background:rgba(56,189,248,.1)}
 }
 .scan-manual-btn{width:100%;margin-top:.7rem}
 .scan-manual-btn[hidden]{display:none}
+
+/* ---------- selos de perfil (v74) ----------
+   Referência do Kauan: selos circulares coloridos com brilho ao
+   lado do nome. Exceção pedida à regra monocromática, só aqui. */
+.name-with-badges{display:inline-flex;align-items:center;gap:.38rem;min-width:0;max-width:100%;vertical-align:middle}
+.name-with-badges strong,.name-with-badges>a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.profile-badges{display:inline-flex;align-items:center;gap:.3rem;flex:none;vertical-align:middle}
+.profile-badge{--badge-c:#7dd3fc;--badge-bg:rgba(56,189,248,.16);
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:26px;height:26px;padding:0;border-radius:50%;cursor:pointer;
+  color:var(--badge-c);background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--badge-c) 38%,transparent),var(--badge-bg) 68%);
+  border:1.5px solid var(--badge-c);
+  box-shadow:0 0 8px color-mix(in srgb,var(--badge-c) 55%,transparent),inset 0 0 6px color-mix(in srgb,var(--badge-c) 35%,transparent);
+  font:inherit;line-height:1}
+.profile-badge svg{width:16px;height:16px;display:block}
+button.profile-badge:hover{filter:brightness(1.18)}
+button.profile-badge:focus-visible{outline:none;box-shadow:var(--ring),0 0 10px color-mix(in srgb,var(--badge-c) 65%,transparent)}
+.profile-badges-lg .profile-badge{width:34px;height:34px}
+.profile-badges-lg .profile-badge svg{width:21px;height:21px}
+.profile-badge-xl{width:84px;height:84px;border-width:2.5px;cursor:default}
+.profile-badge-xl svg{width:54px;height:54px}
+.profile-badge-fundador{--badge-c:#f5b921;--badge-bg:rgba(245,185,33,.16)}
+.profile-badge-verificado{--badge-c:#38bdf8;--badge-bg:rgba(56,189,248,.16)}
+.profile-badge-oficial{--badge-c:#c084fc;--badge-bg:rgba(192,132,252,.16)}
+.profile-badge-autor{--badge-c:#22d3ee;--badge-bg:rgba(34,211,238,.15)}
+.profile-badge-influenciador{--badge-c:#f472b6;--badge-bg:rgba(244,114,182,.16)}
+.profile-badge-parceiro{--badge-c:#4ade80;--badge-bg:rgba(74,222,128,.15)}
+html:not([data-theme="dark"]) .profile-badge-fundador{--badge-c:#b45309}
+html:not([data-theme="dark"]) .profile-badge-verificado{--badge-c:#0284c7}
+html:not([data-theme="dark"]) .profile-badge-oficial{--badge-c:#9333ea}
+html:not([data-theme="dark"]) .profile-badge-autor{--badge-c:#0891b2}
+html:not([data-theme="dark"]) .profile-badge-influenciador{--badge-c:#db2777}
+html:not([data-theme="dark"]) .profile-badge-parceiro{--badge-c:#16a34a}
+.profile-head-main{min-width:0;flex:1}
+.profile-name{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}
+.profile-name-text{min-width:0;overflow-wrap:break-word}
+.post-head-main{min-width:0;flex:1}
+.follow-row-main .profile-badges{flex:none}
+.chat-item-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-thread-who{min-width:0;flex:1}
+.profile-badge-overlay{position:fixed;inset:0;z-index:140;display:flex;align-items:center;justify-content:center;
+  padding:1rem;background:rgba(3,10,28,.74)}
+.profile-badge-card{position:relative;width:min(380px,100%);text-align:center;padding:1.6rem 1.4rem 1.4rem;
+  display:flex;flex-direction:column;align-items:center;gap:.55rem}
+.profile-badge-card h2{margin:.3rem 0 0}
+.profile-badge-card p{margin:0}
+.profile-badge-origin{color:var(--muted);font-weight:650;font-size:.92rem}
+.profile-badge-card .btn{margin-top:.6rem;min-width:160px}
+.profile-badge-close{position:absolute;top:.7rem;right:.7rem}
+.badge-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8rem;margin-top:.8rem}
+.badge-legend-item{display:flex;flex-direction:column;align-items:flex-start;gap:.35rem;
+  border:1px solid var(--border);border-radius:var(--r-lg);padding:.9rem;background:var(--surface-2);min-width:0}
+.badge-legend-origin{color:var(--muted);font-size:.82rem;font-weight:650}
+.admin-badge-row{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;
+  padding:.65rem 0;border-bottom:1px solid var(--border)}
+.admin-badge-row:last-child{border-bottom:0}
+.admin-badge-main{display:flex;flex-direction:column;min-width:0;flex:1 1 200px}
+.admin-badge-row .btn{flex:none;white-space:nowrap}
+@media(max-width:560px){
+  .profile-badges-lg .profile-badge{width:31px;height:31px}
+  .profile-badges-lg .profile-badge svg{width:19px;height:19px}
+  .badge-legend{grid-template-columns:1fr 1fr}
+  .admin-badge-row .btn{flex:1 1 100%}
+  .profile-badge-overlay{padding:.6rem;align-items:flex-end}
+  .profile-badge-card{width:100%}
+}
+@media(max-width:380px){
+  .badge-legend{grid-template-columns:1fr}
+}
+.profile-handle{overflow-wrap:anywhere}
+.danger-zone{margin:.8rem 0;border-color:color-mix(in srgb,var(--danger) 45%,var(--border))}
+.synopsis-edit{margin:.5rem 0}
+.synopsis-edit summary{cursor:pointer;font-weight:650;color:var(--muted)}
+.synopsis-edit textarea{width:100%;margin-top:.5rem}
+.badge-legend-item strong,.badge-legend-item span{overflow-wrap:anywhere;hyphens:auto}
