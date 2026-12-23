@@ -109,6 +109,7 @@ const ICON_PATHS = {
   share:'<path d="M12 15V4M7.5 8 12 3.5 16.5 8"/><path d="M5 13v7h14v-7"/>',
   phone:'<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
   ebook:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7.5h6M9 11h6M11 17.5h2"/>',
+  barcode:'<path d="M4 5v14M7.5 5v14M11 5v14M14 5v14M17.5 5v14M20 5v14"/><path d="M3 3.5h3M18 3.5h3M3 20.5h3M18 20.5h3"/>',
   'face-sleepy':'<circle cx="12" cy="12" r="9"/><path d="M7.5 10.5c.8.8 1.8.8 2.6 0M13.9 10.5c.8.8 1.8.8 2.6 0"/><circle cx="12" cy="15.5" r="1.3"/><path d="M17 4.5h3l-3 3h3"/>',
   paw:'<circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.9"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11c3.2 0 5.8 2.4 5.8 5.1 0 2-1.5 3.4-3.6 3.4-1.4 0-2.9-.5-4.4 0C7.7 20 6.2 18.1 6.2 16.1 6.2 13.4 8.8 11 12 11Z"/>',
   bird:'<path d="M4 15c5 .5 9-1 11-5l4-3-1 4c1.5 1 2.5 2.5 2.5 4.5C20.5 19 17 21 13 21c-3.5 0-6.5-1.5-8-4l-2 1 1.5-3.5C4 14.8 4 14.9 4 15Z"/><circle cx="15.5" cy="9.5" r=".8"/><path d="M8 15c2.5.5 5-.5 6.5-2.5"/>',
@@ -1032,6 +1033,249 @@ const formatSelectHtml = (name = 'format') => `<select name="${name}" aria-label
   <option value="físico" selected>Físico</option><option value="e-book">E-book</option></select>`;
 const asinLinkHtml = asin => asin
   ? `<a href="https://www.amazon.com.br/dp/${esc(asin)}" target="_blank" rel="noopener noreferrer">ASIN ${esc(asin)} ↗</a>` : '';
+
+/* ---------- escanear ou digitar o código (v73) ----------
+   Pedido do Kauan: ao escanear, também dá para colocar o código
+   por escrito. A tela abre com as DUAS opções visíveis desde o
+   início — câmera (permissão só ao tocar em ativar) e o campo
+   "Digitar o código" sempre na tela, aceitando ISBN com ou sem
+   hífens, ASIN ou link da Amazon. Sem BarcodeDetector ou sem
+   câmera, o campo escrito continua funcionando (nada de tela
+   morta, sem biblioteca externa pesada). Código lido/digitado
+   passa por confirmação antes de importar e reaproveita a
+   importação existente (ISBN/Open Library, ASIN/Amazon,
+   deduplicação no servidor). */
+const scanBtnHtml = (cls = 'btn secondary') =>
+  `<button type="button" class="${cls}" data-scan-code>${icon('barcode','icon icon-sm')} Escanear código</button>`;
+function parseBookCode(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { error: 'Digite ou escaneie um código primeiro.' };
+  const link = text.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Za-z0-9]{10})(?:[/?#]|$)/);
+  const compact = (link ? link[1] : text).toUpperCase().replace(/[\s-]/g, '');
+  if (/^B[0-9A-Z]{9}$/.test(compact))
+    return { kind: 'asin', code: compact, label: 'ASIN (e-book Kindle)', format: 'e-book' };
+  if (/^\d{13}$/.test(compact)) {
+    if (!/^(978|979)/.test(compact))
+      return { error: 'Esse código de barras não parece ISBN de livro (ISBN começa com 978 ou 979). Confira e tente de novo.' };
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += (+compact[i]) * (i % 2 ? 3 : 1);
+    if ((10 - (sum % 10)) % 10 !== +compact[12])
+      return { error: 'Esse ISBN não confere (dígito verificador). Confira os números e tente de novo.' };
+    return { kind: 'isbn', code: compact, label: 'ISBN', format: 'físico' };
+  }
+  if (/^\d{9}[\dX]$/.test(compact)) {
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += (+compact[i]) * (10 - i);
+    const check = (11 - (sum % 11)) % 11;
+    if ((check === 10 ? 'X' : String(check)) !== compact[9])
+      return { error: 'Esse ISBN não confere (dígito verificador). Confira os números e tente de novo.' };
+    return { kind: 'isbn', code: compact, label: 'ISBN', format: 'físico' };
+  }
+  return { error: 'Código não reconhecido. Digite o ISBN (com ou sem hífens), o ASIN do Kindle ou cole o link da Amazon.' };
+}
+function openCodeScanner() {
+  if (!me) { toast('Entre na sua conta para adicionar um livro pelo código.'); return; }
+  document.getElementById('scanOverlay')?.remove();
+  const supported = 'BarcodeDetector' in window
+    && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  document.body.insertAdjacentHTML('beforeend', `
+  <div class="scan-overlay" id="scanOverlay" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+    <div class="card scan-card">
+      <div class="scan-head"><h2 id="scanTitle">${icon('barcode','icon icon-sm')} Adicionar pelo código</h2>
+        <button type="button" class="btn small secondary scan-close" data-scan-close aria-label="Fechar">Fechar</button></div>
+      <p class="muted small scan-intro">Escaneie o código de barras do livro <strong>ou digite o código por escrito</strong> — os dois jeitos estão aqui.</p>
+      <section class="scan-option" aria-label="Escanear com a câmera">
+        <h3>${icon('camera','icon icon-sm')} Escanear com a câmera</h3>
+        <div class="scan-stage" id="scanStage">
+          <video id="scanVideo" playsinline muted hidden></video>
+          <div class="scan-frame" aria-hidden="true"></div>
+          <p class="scan-stage-msg" id="scanStageMsg">${supported
+            ? 'Aponte para o código de barras da contracapa.'
+            : 'Este navegador não escaneia código de barras. Sem problema: digite o código abaixo.'}</p>
+        </div>
+        <button type="button" class="btn secondary scan-cam-btn" id="scanCamBtn" ${supported ? '' : 'disabled'}>
+          ${icon('camera','icon icon-sm')} Ativar câmera</button>
+        <p class="muted small" id="scanCamStatus" role="status"></p>
+      </section>
+      <div class="scan-or" aria-hidden="true"><span>ou</span></div>
+      <form id="scanTypedForm" class="scan-option" aria-label="Digitar o código">
+        <h3>${icon('pen','icon icon-sm')} Digitar o código</h3>
+        <div class="field"><label for="scanTypedInput">ISBN, ASIN ou link da Amazon</label>
+          <input id="scanTypedInput" name="code" inputmode="text" autocomplete="off"
+            placeholder="978… ou B0… ou link da Amazon"></div>
+        <button class="btn scan-typed-btn">Conferir código</button>
+      </form>
+      <section class="scan-confirm" id="scanConfirm" hidden aria-label="Confirmar código">
+        <h3>${icon('check','icon icon-sm')} Confira o código</h3>
+        <p class="scan-code-read"><span id="scanCodeKind"></span><strong id="scanCodeValue"></strong></p>
+        <div class="field"><label for="scanFormat">Formato</label>
+          <select id="scanFormat"><option value="físico">Físico</option><option value="e-book">E-book</option></select></div>
+        <div class="scan-confirm-actions">
+          <button type="button" class="btn" id="scanImportBtn">Importar livro</button>
+          <button type="button" class="btn secondary" id="scanFixBtn">Corrigir código</button>
+        </div>
+      </section>
+      <p class="scan-msg" id="scanMsg" role="alert" hidden></p>
+      <button type="button" class="btn secondary scan-manual-btn" id="scanManualBtn" hidden>
+        Cadastrar manualmente com este código</button>
+    </div>
+  </div>`);
+  const overlay = document.getElementById('scanOverlay');
+  const video = overlay.querySelector('#scanVideo');
+  const stageMsg = overlay.querySelector('#scanStageMsg');
+  const camBtn = overlay.querySelector('#scanCamBtn');
+  const camStatus = overlay.querySelector('#scanCamStatus');
+  const typedForm = overlay.querySelector('#scanTypedForm');
+  const typedInput = overlay.querySelector('#scanTypedInput');
+  const confirmBox = overlay.querySelector('#scanConfirm');
+  const formatSel = overlay.querySelector('#scanFormat');
+  const importBtn = overlay.querySelector('#scanImportBtn');
+  const msg = overlay.querySelector('#scanMsg');
+  const manualBtn = overlay.querySelector('#scanManualBtn');
+  let stream = null, raf = 0, busy = false, current = null, closed = false;
+  const showMsg = text => { msg.textContent = text || ''; msg.hidden = !text;
+    if (!text) manualBtn.hidden = true; };
+  const stopCamera = () => {
+    cancelAnimationFrame(raf); raf = 0;
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    video.srcObject = null; video.hidden = true;
+    if (supported && !closed) camBtn.disabled = false;
+  };
+  const close = () => { closed = true; stopCamera(); overlay.remove();
+    document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape' && !busy) close(); };
+  document.addEventListener('keydown', onKey);
+  overlay.addEventListener('pointerdown', e => { if (e.target === overlay && !busy) close(); });
+  overlay.querySelector('[data-scan-close]').onclick = () => { if (!busy) close(); };
+  const offerCode = parsed => {
+    current = parsed;
+    showMsg('');
+    overlay.querySelector('#scanCodeKind').textContent = parsed.label;
+    overlay.querySelector('#scanCodeValue').textContent = parsed.code;
+    formatSel.value = parsed.format;
+    formatSel.disabled = parsed.kind === 'asin';
+    confirmBox.hidden = false;
+    confirmBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    importBtn.focus();
+  };
+  typedForm.onsubmit = e => {
+    e.preventDefault();
+    if (busy) return;
+    const parsed = parseBookCode(typedInput.value);
+    if (parsed.error) { confirmBox.hidden = true; current = null; showMsg(parsed.error); typedInput.focus(); return; }
+    offerCode(parsed);
+  };
+  overlay.querySelector('#scanFixBtn').onclick = () => {
+    if (busy) return;
+    confirmBox.hidden = true; current = null; showMsg('');
+    typedInput.focus(); typedInput.select();
+  };
+  importBtn.onclick = async () => {
+    if (busy || !current) return;
+    busy = true;
+    importBtn.disabled = true;
+    const old = importBtn.textContent;
+    importBtn.textContent = 'Importando…';
+    overlay.querySelectorAll('button, input, select').forEach(el => {
+      if (el !== importBtn) el.disabled = true;
+    });
+    showMsg('');
+    try {
+      const body = current.kind === 'asin'
+        ? { asin: current.code, format: 'e-book' }
+        : { isbn: current.code, format: formatSel.value };
+      const r = await api('/catalog/import-isbn', { method: 'POST', body });
+      close();
+      if (r.pending && !r.book) { toast(r.note || 'Livro enviado para aprovação.'); render(); }
+      else {
+        toast(r.note || (r.already ? 'Esse livro já está no catálogo.' : 'Livro importado!'));
+        if (r.book) location.hash = '#/livro/' + r.book.id; else render();
+      }
+    } catch (err) {
+      busy = false;
+      importBtn.disabled = false;
+      importBtn.textContent = old;
+      overlay.querySelectorAll('button, input, select').forEach(el => { el.disabled = false; });
+      if (!supported) camBtn.disabled = true;
+      if (current && current.kind === 'asin') formatSel.disabled = true;
+      showMsg(err.message + ' Você pode corrigir o código, tentar de novo ou cadastrar manualmente.');
+      manualBtn.hidden = false;
+    }
+  };
+  manualBtn.onclick = () => {
+    if (busy || !current) return;
+    const code = current;
+    close();
+    const fill = () => {
+      const form = document.getElementById('newBook');
+      if (!form) return false;
+      if (code.kind === 'asin') { form.asin.value = code.code; form.format.value = 'e-book'; }
+      else { form.isbn.value = code.code; form.format.value = formatSel.value; }
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      form.title.focus();
+      toast('Código preenchido. Complete título e autor para cadastrar.');
+      return true;
+    };
+    if (location.hash.startsWith('#/explorar') && fill()) return;
+    location.hash = '#/explorar';
+    let tries = 0;
+    const iv = setInterval(() => { if (fill() || ++tries > 20) clearInterval(iv); }, 300);
+  };
+  camBtn.onclick = async () => {
+    if (busy || stream) return;
+    camBtn.disabled = true;
+    camStatus.textContent = 'Pedindo permissão da câmera…';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } }, audio: false });
+    } catch (err) {
+      camBtn.disabled = false;
+      camStatus.textContent = err && err.name === 'NotAllowedError'
+        ? 'Câmera não autorizada. Sem problema: digite o código por escrito abaixo.'
+        : 'Não consegui abrir a câmera neste aparelho. Digite o código por escrito abaixo.';
+      typedInput.focus();
+      return;
+    }
+    if (closed) { stopCamera(); return; }
+    video.srcObject = stream;
+    video.hidden = false;
+    stageMsg.textContent = 'Procurando o código de barras…';
+    camStatus.textContent = 'Câmera ligada. Aponte para o código de barras da contracapa.';
+    try { await video.play(); } catch {}
+    let detector;
+    try {
+      const formats = await window.BarcodeDetector.getSupportedFormats().catch(() => []);
+      const wanted = ['ean_13', 'ean_8', 'upc_a', 'upc_e'].filter(f => !formats.length || formats.includes(f));
+      detector = new window.BarcodeDetector(wanted.length ? { formats: wanted } : undefined);
+    } catch { detector = new window.BarcodeDetector(); }
+    let lastTry = 0;
+    const tick = async now => {
+      if (closed || !stream) return;
+      if (now - lastTry > 220 && video.readyState >= 2) {
+        lastTry = now;
+        try {
+          const codes = await detector.detect(video);
+          for (const c of codes || []) {
+            const parsed = parseBookCode(c.rawValue);
+            if (!parsed.error) {
+              typedInput.value = parsed.code;
+              camStatus.textContent = 'Código lido. Confira abaixo antes de importar.';
+              stopCamera();
+              offerCode(parsed);
+              return;
+            }
+          }
+        } catch { /* quadro ruim: continua tentando */ }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  };
+  typedInput.focus();
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-scan-code]')) openCodeScanner();
+});
 const pdBadge = b => b.public_domain
   ? `<div><span class="badge pd-badge">${icon('book','icon icon-sm')} Ler agora · domínio público${b.text_lang && b.text_lang !== 'pt' ? ' · ' + esc(b.text_lang_label) : ''}</span></div>` : '';
 function bookCard(b) {
@@ -1483,6 +1727,8 @@ async function viewExplore(params) {
     ${moodPickerHtml()}
     <div class="grid">${books.map(bookCard).join('') || '<div class="empty">Nenhum livro encontrado.</div>'}</div>
     ${me ? `<div class="card"><h2>${icon('plus','icon icon-sm')} Cadastrar livro no catálogo</h2>
+      <div class="scan-entry">${scanBtnHtml()}
+        <p class="muted small">Escaneie o código de barras ou digite o ISBN/ASIN por escrito — a gente busca os dados e a capa.</p></div>
       <form id="newBook"><div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
       <div class="field"><label>Autor(a)*</label><input name="author" required></div></div>
       <div class="row"><div class="field"><label>Gênero</label><input name="genre"></div>
@@ -2897,6 +3143,8 @@ async function viewLibrary() {
   const filterLabel = filter === 'todas' ? 'todos os status'
     : filter === 'favoritos' ? 'Favoritos' : STATUS[filter];
   app.innerHTML = `<h1>${icon('shelf','icon icon-sm')} Minha Biblioteca</h1>
+    <div class="scan-entry scan-entry-lib">${scanBtnHtml('btn')}
+      <p class="muted small">Adicione um livro escaneando o código de barras ou digitando o ISBN/ASIN.</p></div>
     <div class="lib-filters" role="group" aria-label="Filtrar livros por status">
       <p class="lib-filters-label">${icon('bookmark','icon icon-sm')} Filtrar por status</p>
       <div class="lib-filter-btns">${filters.map(([k, v, ic]) =>
@@ -5850,6 +6098,8 @@ async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.spli
    <div class="field"><label>Texto</label><textarea name="body"></textarea></div>
    <button class="btn">Publicar verbete</button></form></div>
   <div class="card"><h2 style="margin-top:0">${icon('inbox','icon icon-sm')} Catálogo colaborativo</h2>
+   <div class="scan-entry">${scanBtnHtml()}
+     <p class="muted small">Escaneie o código de barras ou digite o ISBN/ASIN por escrito.</p></div>
    <form id="isbnForm"><div class="field"><label>Importar livro por ISBN ou ASIN</label>
    <input name="isbn" placeholder="ISBN 978… (físico ou e-book)"></div>
    <div class="field"><label>ASIN (Kindle)</label>
