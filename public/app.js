@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v78';
+const APP_VERSION = 'v79';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -1898,7 +1898,7 @@ async function bindTermPicker(el, selectedIds = [], onChange) {
     const list = terms.filter(t => !q || normSearch(t.name + ' ' + t.description).includes(q));
     optBox.innerHTML = list.length ? list.map(t =>
       `<label class="term-option"><input type="checkbox" value="${t.id}" ${selected.has(t.id) ? 'checked' : ''}>
-        <span class="term-option-main"><strong>${esc(t.name)}</strong><small>${esc(t.description)}</small></span>
+        <span class="term-option-main"><strong>${esc(t.name)}</strong><small class="term-desc">${esc(t.description)}</small></span>
         <span class="badge" title="Livros no catálogo">${t.book_count}</span></label>`).join('')
       : '<p class="muted small">Nada no catálogo com esse nome.</p>';
     optBox.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.onchange = () => {
@@ -2009,7 +2009,7 @@ async function viewTermsIndex() {
     <h3><a href="${termHref(t)}">${esc(t.name)}</a>
       ${t.is_favorite ? `<span class="fav-ic" title="Você acompanha esta trope">${icon('heart','icon icon-sm')}</span>` : ''}
       ${t.is_hidden ? `<span class="badge gold" title="Oculto nas suas preferências">${icon('ban','icon icon-sm')} oculto p/ você</span>` : ''}</h3>
-    <p class="muted small">${esc(t.description)}</p>
+    <p class="muted small term-desc">${esc(t.description)}</p>
     <p class="small"><strong>${t.book_count}</strong> ${t.book_count === 1 ? 'livro' : 'livros'} no catálogo</p>
   </article>`;
   app.innerHTML = `<h1 class="page-title">${icon('heart','icon title-ic')} Tropes e gatilhos</h1>
@@ -2039,7 +2039,7 @@ async function viewTermPage(kind, slug, params) {
   const hasFilters = !!(d.filters.genre || d.filters.pages || d.filters.rating);
   app.innerHTML = `<p><a class="btn small secondary" href="#/tropes">${icon('back','icon icon-sm')} Tropes e gatilhos</a></p>
     <h1 class="page-title">${icon(isTrope ? 'heart' : 'warning','icon title-ic')} ${esc(t.name)}</h1>
-    <p>${esc(t.description)}</p>
+    <p class="term-desc">${esc(t.description)}</p>
     <p class="muted"><strong>${t.book_count}</strong> ${t.book_count === 1 ? 'livro' : 'livros'} no catálogo
       ${isTrope ? 'com esta trope' : 'com este aviso de conteúdo'}.</p>
     <div class="actions">
@@ -2289,7 +2289,7 @@ async function viewBook(id) {
         nas suas <a href="#/configuracoes">preferências</a>. Os detalhes estão logo abaixo, só porque você pediu para ver.</span></p>` : ''}
       ${(b.gatilhos || []).map(t => `<p class="small"><a class="term-chip term-chip-link term-chip-warning"
           href="${termHref(t)}">${icon('warning','icon icon-sm')} ${esc(t.name)}</a>
-          <span class="muted">${esc(t.description)}</span></p>`).join('')}
+          <span class="muted term-desc">${esc(t.description)}</span></p>`).join('')}
       ${b.triggers ? `<p class="small"><span class="badge gold">Outros avisos (texto livre antigo):</span> ${esc(b.triggers)}</p>` : ''}
     </details>` : ''}
     <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
@@ -6341,6 +6341,115 @@ async function paintAdminRadar(container) {
   });
   load();
 }
+/* ---------- tropes e gatilhos no painel ADM (v79) ----------
+   Lista pesquisável dos dois catálogos com Editar em cada termo:
+   admin muda nome e descrição e vale na hora em todo o site.
+   O endereço (slug) não muda ao renomear. Cliques e envio por
+   delegação no contêiner: sobrevive à repintura da lista. */
+async function paintAdminTerms(box) {
+  if (!box) return;
+  let catalog = { trope: [], gatilho: [] };
+  let kind = 'trope', editingId = null;
+  box.innerHTML = '<p class="muted">Carregando tropes e gatilhos…</p>';
+  try {
+    const [t, g] = await Promise.all([api('/terms?kind=trope'), api('/terms?kind=gatilho')]);
+    catalog = { trope: t.terms, gatilho: g.terms };
+  } catch (e) {
+    box.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    return;
+  }
+  const kindLabel = () => kind === 'trope' ? 'trope' : 'gatilho';
+  const paint = () => {
+    const q = normSearch((box._termQuery || '').trim());
+    const list = catalog[kind].filter(t => !q
+      || normSearch(t.name + ' ' + t.description).includes(q));
+    box.innerHTML = `
+      <div class="chips admin-term-tabs" role="group" aria-label="Catálogo">
+        <button type="button" class="chip${kind === 'trope' ? ' active' : ''}" data-admin-term-kind="trope">${icon('heart','icon icon-sm')} Tropes (${catalog.trope.length})</button>
+        <button type="button" class="chip${kind === 'gatilho' ? ' active' : ''}" data-admin-term-kind="gatilho">${icon('warning','icon icon-sm')} Gatilhos (${catalog.gatilho.length})</button>
+      </div>
+      <div class="field" style="margin-top:.7rem">
+        <input data-admin-term-search type="search" autocomplete="off"
+          placeholder="Buscar ${kind === 'trope' ? 'trope' : 'gatilho'} pelo nome ou pela descrição…"
+          aria-label="Buscar no catálogo" value="${esc(box._termQuery || '')}">
+      </div>
+      <div class="admin-term-list">${list.length ? list.map(t => `
+        <div class="admin-term-row" data-admin-term-row="${t.id}">
+          <div class="admin-term-main">
+            <strong>${esc(t.name)}</strong>
+            <span class="badge">${t.book_count} ${t.book_count === 1 ? 'livro' : 'livros'}</span>
+            <span class="muted small term-desc">${esc(t.description) || 'Sem descrição.'}</span>
+          </div>
+          ${editingId === t.id ? `
+          <form class="admin-term-edit" data-admin-term-edit="${t.id}">
+            <div class="field"><label>Nome da ${kindLabel()}</label>
+              <input name="name" required minlength="2" maxlength="60" value="${esc(t.name)}"></div>
+            <div class="field"><label>Descrição</label>
+              <textarea name="description" rows="5" maxlength="2000"
+                placeholder="Explique a ${kindLabel()} em poucas linhas…">${esc(t.description)}</textarea></div>
+            <p class="muted small">O endereço da página continua o mesmo
+              (<code>#/${kind}/${esc(t.slug)}</code>), mesmo se você mudar o nome —
+              links já compartilhados não quebram.</p>
+            <p class="admin-term-error" role="alert" hidden></p>
+            <div class="actions">
+              <button type="submit" class="btn small">${icon('check','icon icon-sm')} Salvar</button>
+              <button type="button" class="btn small secondary" data-admin-term-cancel>Cancelar</button>
+            </div>
+          </form>` : `
+          <button type="button" class="btn small secondary" data-admin-term-open="${t.id}">${icon('pen','icon icon-sm')} Editar</button>`}
+        </div>`).join('')
+        : `<p class="muted small">Nada no catálogo com esse nome.</p>`}
+      </div>`;
+    const search = box.querySelector('[data-admin-term-search]');
+    search.oninput = () => {
+      box._termQuery = search.value;
+      const pos = search.selectionStart;
+      paint();
+      const again = box.querySelector('[data-admin-term-search]');
+      again.focus();
+      try { again.setSelectionRange(pos, pos); } catch {}
+    };
+    box.querySelector('[data-admin-term-edit] input[name="name"]')?.focus();
+  };
+  box.addEventListener('click', e => {
+    const tab = e.target.closest('[data-admin-term-kind]');
+    if (tab) { kind = tab.dataset.adminTermKind; editingId = null; box._termQuery = ''; paint(); return; }
+    const open = e.target.closest('[data-admin-term-open]');
+    if (open) { editingId = +open.dataset.adminTermOpen; paint(); return; }
+    if (e.target.closest('[data-admin-term-cancel]')) { editingId = null; paint(); }
+  });
+  box.addEventListener('submit', async e => {
+    const form = e.target.closest('[data-admin-term-edit]');
+    if (!form) return;
+    e.preventDefault();
+    const id = +form.dataset.adminTermEdit;
+    const btn = form.querySelector('button[type="submit"]');
+    const errBox = form.querySelector('.admin-term-error');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const old = btn.innerHTML;
+    btn.textContent = 'Salvando…';
+    errBox.hidden = true;
+    try {
+      const r = await api('/admin/terms/' + id, { method: 'PUT',
+        body: { name: form.name.value, description: form.description.value } });
+      const item = catalog[kind].find(t => t.id === id);
+      if (item) Object.assign(item, r.term);
+      delete termCatalogCache.trope;
+      delete termCatalogCache.gatilho;
+      editingId = null;
+      toast(r.note || 'Termo atualizado em todo o site.');
+      paint();
+    } catch (err) {
+      /* erro sem perder o que foi digitado */
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+      btn.disabled = false;
+      btn.innerHTML = old;
+    }
+  });
+  paint();
+}
 async function viewAdmin() {
   if (!me) return viewAuth();
   try {
@@ -6386,6 +6495,14 @@ async function viewAdmin() {
         <h3 style="margin:1.1rem 0 .3rem">Usuários recentes</h3>
         <div>${d.users.map(adminBadgeRowHtml).join('') || '<p class="muted">Nenhum usuário.</p>'}</div>
       </div>
+      <h2 class="section">${icon('heart','icon icon-sm')} Tropes e gatilhos</h2>
+      <div class="card">
+        <p class="muted small" style="margin-top:0">Edite o <strong>nome</strong> e a
+          <strong>descrição</strong> de qualquer trope ou gatilho do catálogo — a mudança
+          vale na hora em todo o site. <strong>Só administradores editam.</strong>
+          Sugestões de termos novos continuam chegando na fila de aprovação abaixo.</p>
+        <div id="adminTerms"><p class="muted">Carregando tropes e gatilhos…</p></div>
+      </div>
       <h2 class="section">${icon('shield','icon icon-sm')} Aguardando aprovação
         ${mod.pending ? `<span class="badge gold">${mod.pending}</span>` : ''}</h2>
       ${mod.pending ? `<div class="actions" style="margin-bottom:.8rem">
@@ -6425,6 +6542,7 @@ async function viewAdmin() {
           <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
     paintAdminRadar(document.getElementById('adminRadar'));
+    paintAdminTerms(document.getElementById('adminTerms'));
     /* Aprovar/Recusar: clique tratado por delegação no documento
        (ver data-mod-decide no topo) — ligar aqui morria no
        app.innerHTML += logo abaixo. */
@@ -6496,7 +6614,7 @@ async function viewSearch(q) {
   const termRows = (items, kind) => (items || []).length ? items.map(t =>
     `<div class="reader-row"><p><a href="${termHref({ ...t, kind })}"><strong>${esc(t.name)}</strong></a>
       <span class="badge">${t.book_count} ${t.book_count === 1 ? 'livro' : 'livros'}</span>
-      <br><span class="muted small">${esc(t.description)}</span></p></div>`).join('')
+      <br><span class="muted small term-desc">${esc(t.description)}</span></p></div>`).join('')
     : '<p class="muted">Nada encontrado.</p>';
   app.innerHTML = `<h1 class="page-title">${icon('search','icon title-ic')} Busca por “${esc(q)}”</h1>
     <div class="actions"><a class="btn secondary" href="#/descobrir">${icon('search','icon icon-sm')} Encontre sua próxima leitura (pesquisa combinada)</a>

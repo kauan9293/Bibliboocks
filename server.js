@@ -1752,15 +1752,16 @@ async function migrateTermsV75() {
     CREATE INDEX IF NOT EXISTS idx_book_triggers_trigger ON book_triggers(trigger_id);
     CREATE INDEX IF NOT EXISTS idx_catalog_terms_kind_status ON catalog_terms(kind, status);
     CREATE INDEX IF NOT EXISTS idx_fav_tropes_trope ON user_favorite_tropes(trope_id);`);
-  /* seed idempotente: um upsert só com os dois catálogos */
+  /* seed idempotente: só insere o que ainda não existe (v79).
+     DO NOTHING de propósito: nome/descrição editados pelo admin
+     no painel NÃO podem voltar ao texto original a cada reboot. */
   const seedRows = [
     ...TROPE_SEED.map(([name, description]) => ['trope', slugifyTerm(name), name, description]),
     ...TRIGGER_SEED.map(([name, description]) => ['gatilho', slugifyTerm(name), name, description]),
   ];
   const values = seedRows.map(() => "(?,?,?,?,'aprovada')").join(',');
   await dbRun(`INSERT INTO catalog_terms(kind,slug,name,description,status) VALUES ${values}
-    ON CONFLICT(kind,slug) DO UPDATE SET name=excluded.name,
-      description=excluded.description, status='aprovada'`,
+    ON CONFLICT(kind,slug) DO NOTHING`,
     ...seedRows.flat());
   /* nacionalidade conhecida do catálogo inicial (só onde vazio) */
   const natEntries = Object.entries(SEED_NATIONALITIES);
@@ -4486,6 +4487,41 @@ async function api(req, res, url) {
       termId, name);
     return send(res, 201, { ok: true, pending: true,
       note: 'Sugestão enviada para aprovação. Ela só entra no catálogo (e só pode ser vinculada a livros) depois que a equipe aprovar; você será avisado.' });
+  }
+  /* Editar nome/descrição de trope ou gatilho (v79): só admin.
+     O slug NÃO muda ao renomear, para não quebrar links já
+     compartilhados; vínculos, favoritos e ocultações ficam
+     intactos porque apontam para o id do termo. */
+  const termEditMatch = route.match(/^admin\/terms\/(\d+)$/);
+  if (termEditMatch && method === 'PUT') {
+    if (needAuth()) return;
+    if (!user.is_admin)
+      return send(res, 403, { error: 'Só administradores podem editar tropes e gatilhos.' });
+    const term = await dbGet('SELECT * FROM catalog_terms WHERE id=?', +termEditMatch[1]);
+    if (!term || term.status !== 'aprovada')
+      return send(res, 404, { error: 'Trope ou gatilho não encontrado no catálogo.' });
+    const kindLabel = term.kind === 'trope' ? 'trope' : 'gatilho';
+    const name = esc(body.name).replace(/\s+/g, ' ').trim();
+    const description = esc(body.description).replace(/\r\n?/g, '\n').trim();
+    if (name.length < 2)
+      return send(res, 400, { error: `Informe o nome da ${kindLabel} (mínimo 2 caracteres).` });
+    if (name.length > 60)
+      return send(res, 400, { error: `O nome da ${kindLabel} pode ter no máximo 60 caracteres.` });
+    if (description.length > 2000)
+      return send(res, 400, { error: 'A descrição pode ter no máximo 2.000 caracteres.' });
+    const others = await dbAll(
+      'SELECT id,name,slug FROM catalog_terms WHERE kind=? AND id<>?', term.kind, term.id);
+    const normName = normText(name).replace(/\s+/g, ' ').trim();
+    const dup = others.find(o => normText(o.name).replace(/\s+/g, ' ').trim() === normName
+      || slugifyTerm(o.name) === slugifyTerm(name));
+    if (dup)
+      return send(res, 409, { error: `Já existe ${term.kind === 'trope' ? 'uma trope' : 'um gatilho'} com o nome “${dup.name}”. Escolha outro nome.` });
+    await dbRun('UPDATE catalog_terms SET name=?,description=? WHERE id=?',
+      name, description, term.id);
+    const updated = await dbGet(
+      'SELECT id,kind,slug,name,description FROM catalog_terms WHERE id=?', term.id);
+    return send(res, 200, { ok: true, term: updated,
+      note: `${term.kind === 'trope' ? 'Trope' : 'Gatilho'} “${name}” atualizada em todo o site.` });
   }
   /* preferências de conteúdo: privadas, só da própria pessoa */
   if (route === 'me/content-prefs' && method === 'GET') {

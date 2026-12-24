@@ -14,6 +14,18 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Editar tropes e gatilhos no painel ADM (v79)
+
+Em **Administração → Tropes e gatilhos**, administradores editam o **nome** e a
+**descrição** de qualquer trope ou gatilho do catálogo (lista pesquisável, com
+contagem de livros e botão **Editar** em cada um). A mudança vale na hora em
+todo o site — cartões de seleção, página da trope/gatilho, página do livro,
+busca e pesquisa combinada. O **endereço (slug) não muda** ao renomear, para
+não quebrar links já compartilhados, e vínculos com livros, favoritos e
+preferências de ocultação ficam intactos. Só admin edita (regra no servidor);
+nome duplicado no mesmo catálogo é recusado sem diferenciar maiúsculas/acentos,
+e reiniciar o servidor não reverte o texto editado ao original do seed.
+
 ## Clubes de Leitura completos (v78)
 
 Cada clube (`#/clubes`, página interna em `#/clubes/<id>`) tem abas de **Visão
