@@ -8887,6 +8887,102 @@ async function render() {
   }
   nav(); paintBadges(); window.scrollTo(0, 0); showBirthdateGate();
 }
+
+/* ---------- mensagem animada de Natal 2026 (v80) ----------
+   Arte aprovada pelo Kauan: Yumi de gorro e cachecol sobre um livro
+   gigante na biblioteca natalina. Aparece uma única vez por pessoa
+   ao abrir o site em 24 e 25/12/2026 (data de São Paulo); fechar
+   guarda no aparelho e, logado, também nas prefs da conta.
+   ?natal=1 força a prévia para o Kauan conferir a qualquer momento. */
+const NATAL_KEY = 'bb-natal-2026-visto';
+function natalPreviewForced() {
+  try {
+    if (new URLSearchParams(location.search).get('natal') === '1') return true;
+    const q = location.hash.split('?')[1] || '';
+    return new URLSearchParams(q).get('natal') === '1';
+  } catch { return false; }
+}
+function natalIsChristmas(now = new Date()) {
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(now).map(p => [p.type, p.value]));
+    return parts.year === '2026' && parts.month === '12'
+      && (parts.day === '24' || parts.day === '25');
+  } catch {
+    return now.getFullYear() === 2026 && now.getMonth() === 11
+      && (now.getDate() === 24 || now.getDate() === 25);
+  }
+}
+function natalAlreadySeen() {
+  try { if (localStorage.getItem(NATAL_KEY)) return true; } catch {}
+  if (me && myPrefs().natal2026Seen) return true;
+  try {
+    const snap = lastUserSnapshot();
+    if (snap && JSON.parse(snap.prefs || '{}').natal2026Seen) return true;
+  } catch {}
+  return false;
+}
+function maybeShowNatal() {
+  if (document.getElementById('natalOverlay')) return;
+  const forced = natalPreviewForced();
+  if (!forced && (!natalIsChristmas() || natalAlreadySeen())) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const overlay = document.createElement('div');
+  overlay.id = 'natalOverlay';
+  overlay.className = 'natal-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'natalTitle');
+  let snow = '', sparkles = '';
+  if (!reduced) {
+    for (let i = 0; i < 70; i++) {
+      const size = (2 + Math.random() * 4).toFixed(1);
+      snow += `<i style="left:${(Math.random() * 100).toFixed(1)}%;width:${size}px;height:${size}px;animation-duration:${(4.5 + Math.random() * 5).toFixed(1)}s;animation-delay:${(-Math.random() * 7).toFixed(1)}s;opacity:${(0.35 + Math.random() * 0.6).toFixed(2)}"></i>`;
+    }
+    const cores = ['#ffd76e', '#ff5a5a', '#78ffaa', '#8cc8ff'];
+    for (let i = 0; i < 34; i++) {
+      sparkles += `<i style="left:${(Math.random() * 100).toFixed(1)}%;top:${(Math.random() * 68).toFixed(1)}%;color:${cores[i % 4]};animation-delay:${(-Math.random() * 2).toFixed(1)}s">✦</i>`;
+    }
+  }
+  overlay.innerHTML = `
+    <div class="natal-card">
+      <img class="natal-art" src="/natal-2026.webp?v=80" alt="Yumi, a raposinha do Biblibooks, de gorro de Papai Noel e cachecol, sentada sobre um livro gigante numa biblioteca decorada para o Natal">
+      <div class="natal-shade" aria-hidden="true"></div>
+      <div class="natal-snow" aria-hidden="true">${snow}</div>
+      <div class="natal-sparkles" aria-hidden="true">${sparkles}</div>
+      <button type="button" class="natal-close" id="natalClose" aria-label="Fechar mensagem de Natal">×</button>
+      <div class="natal-text">
+        <h1 id="natalTitle">Feliz Natal, Raposas!</h1>
+        <p>Obrigado por fazerem parte do Biblibooks desde o começo. Boas histórias, boas leituras e gente boa por perto.</p>
+        <button type="button" class="natal-btn" id="natalGo">Começar a ler</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  document.body.classList.add('natal-open');
+  const previouslyFocused = document.activeElement;
+  const close = () => {
+    try { localStorage.setItem(NATAL_KEY, '1'); } catch {}
+    if (me && !myPrefs().natal2026Seen) {
+      me.prefs = JSON.stringify({ ...myPrefs(), natal2026Seen: true });
+      api('/me/prefs', { method: 'PUT', body: { natal2026Seen: true } }).catch(() => {});
+    }
+    overlay.classList.add('natal-leaving');
+    document.removeEventListener('keydown', onKey);
+    setTimeout(() => {
+      overlay.remove();
+      document.body.classList.remove('natal-open');
+      if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus();
+    }, reduced ? 0 : 420);
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  overlay.querySelector('#natalGo').addEventListener('click', close);
+  overlay.querySelector('#natalClose').addEventListener('click', close);
+  overlay.querySelector('#natalGo').focus();
+}
+
+maybeShowNatal();
 registerServiceWorker();
 if (isIosDevice()) setTimeout(maybeShowInstallBanner, 3500);
 (async () => {
@@ -8899,4 +8995,8 @@ if (isIosDevice()) setTimeout(maybeShowInstallBanner, 3500);
     me = e.network ? lastUserSnapshot() : null;
     if (me) adoptAccountAppearance(me);
   }
-  window.addEventListener('hashchange', render); render(); })();
+  window.addEventListener('hashchange', render); await render();
+  if (me && myPrefs().natal2026Seen && !natalPreviewForced()) {
+    document.getElementById('natalOverlay')?.remove();
+    document.body.classList.remove('natal-open');
+  } else maybeShowNatal(); })();

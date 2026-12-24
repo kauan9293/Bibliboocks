@@ -14,6 +14,19 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Mensagem animada de Natal (v80)
+
+Em **24 e 25 de dezembro de 2026** (data de São Paulo), ao abrir o site aparece
+uma vez por pessoa a tela natalina aprovada pelo Kauan: a Yumi de gorro e
+cachecol sobre um livro gigante na biblioteca decorada, neve caindo, brilhos
+piscando e o botão **“Começar a ler”** fechando (também fecha no X e no Esc).
+Fechar guarda no aparelho e, logado, nas preferências da conta — não reaparece
+para a mesma pessoa. Fora dessas datas nunca aparece sozinha; o parâmetro
+`?natal=1` força a prévia para conferir a qualquer momento. Quem prefere menos
+movimento (`prefers-reduced-motion`) vê a mensagem sem neve nem zoom. A arte
+otimizada (`public/natal-2026.webp`, ~135 KB) viaja no repositório em base64
+(`.b64`), como os demais binários, e é servida pelo próprio site.
+
 ## Editar tropes e gatilhos no painel ADM (v79)
 
 Em **Administração → Tropes e gatilhos**, administradores editam o **nome** e a

@@ -6235,6 +6235,15 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'public, max-age=604800' });
       return res.end(req.method === 'HEAD' ? undefined : img);
     }
+    /* Arte da mensagem de Natal 2026 (aprovada pelo Kauan): mesmo
+       esquema base64 dos demais binários do repositório. */
+    if (url.pathname === '/natal-2026.webp') {
+      const img = glbFile('natal-2026.webp');
+      if (!img) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Imagem não encontrada.'); }
+      res.writeHead(200, { 'Content-Type': MIME['.webp'], 'Content-Length': img.length,
+        'Cache-Control': 'public, max-age=31536000, immutable' });
+      return res.end(req.method === 'HEAD' ? undefined : img);
+    }
     const modelMatch = url.pathname.match(/^\/models\/([a-z0-9-]+)\.glb$/);
     if (url.pathname === '/yumi.glb' || modelMatch) {
       const glb = modelMatch ? glbFile(path.join('models', modelMatch[1] + '.glb')) : yumiGlb();
