@@ -2258,7 +2258,8 @@ async function viewExplore(params) {
   }
 }
 async function viewBook(id) {
-  const { book: b, reviews, similar } = await api('/books/' + id);
+  const { book: b, reviews, similar, gallery: fanGallery = [], gallery_total: fanGalleryTotal = 0 } = await api('/books/' + id);
+  registerGalleryItems(fanGallery);
   const [{links:buyLinks},{editions},{history},contentPrefs] = await Promise.all([
     api(`/books/${id}/purchase-links`).catch(()=>({links:[]})),
     api(`/books/${id}/editions`).catch(()=>({editions:[]})),
@@ -2322,6 +2323,11 @@ async function viewBook(id) {
       <button type="button" class="btn secondary" id="kindleBtn">${icon('diary','icon icon-sm')} Ler no modo Kindle</button>
       ${offlineBoxHtml(b, true)}</div>` : ''}
     ${b.isbn || b.asin ? `<p class="muted small">${b.isbn ? 'ISBN ' + esc(b.isbn) : ''}${b.isbn && b.asin ? ' · ' : ''}${asinLinkHtml(b.asin)}</p>` : ''}
+    <h2 class="section">${icon('palette','icon icon-sm')} Ilustrações de fãs${fanGalleryTotal ? ` (${fanGalleryTotal})` : ''}</h2>
+    ${fanGallery.length ? `<div class="fan-gallery-grid">${fanGallery.map(g => galleryThumbHtml(g)).join('')}</div>
+      <p class="small"><a href="#/galeria">${icon('palette','icon icon-sm')} Ver a galeria completa</a>${fanGalleryTotal > fanGallery.length ? ` <span class="muted">· mostrando ${fanGallery.length} de ${fanGalleryTotal}</span>` : ''}</p>`
+      : `<p class="muted small">Ainda não há ilustrações de fãs aprovadas para este livro.
+        <a href="#/galeria">Enviar uma ilustração na galeria</a> — ela aparece aqui automaticamente depois da aprovação.</p>`}
     <h2 class="section">${icon('message','icon icon-sm')} Resenhas dos leitores</h2>
     ${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:.7rem">
       <div class="post-head">${avatarHtml(r, 38)}<div class="post-head-main"><span class="name-with-badges"><strong>${userLink(r)}</strong>${profileBadgesHtml(r)}</span> <span class="muted">@${esc(r.username)}</span>${pendingBadge(r)}
@@ -6822,33 +6828,180 @@ async function viewEncyclopedia(){const q=new URLSearchParams(location.hash.spli
   const box=document.getElementById('myRequests');
   if(box&&requests.length)box.innerHTML='<h3>Minhas solicitações</h3>'+requests.map(r=>
    `<p class="small">${esc(r.title)} — <span class="badge">${esc(r.status)}</span></p>`).join('');}}
-async function viewGallery(){const [{items},{books}]=await Promise.all([api('/gallery'),api('/books')]);
- app.innerHTML=`<h1>${icon('palette','icon icon-sm')} Galeria Literária e de Fãs</h1>${subnav()}
- ${items.length?`<div class="grid">${items.map(g=>`<div class="card">
-  ${g.image_url?`<img src="${esc(g.image_url)}" alt="${esc(g.title)}" style="width:100%;border-radius:10px" onerror="this.remove()">`:`<div class="gallery-placeholder">${icon('palette','icon')}</div>`}
-  <h3 style="margin:.4rem 0">${esc(g.title)}</h3>
-  <div class="muted small">por <span class="name-with-badges">${userLink(g)}${profileBadgesHtml(g)}</span> @${esc(g.username)}${g.book_title?' · '+icon('club','icon icon-sm')+' '+esc(g.book_title):''}
-  ${g.status==='pendente'?pendingBadge(g):g.status!=='aprovada'?' · <span class="badge gold">'+esc(g.status)+'</span>':''}</div>
-  <p class="small">${esc(g.description)}</p><p class="muted small">Créditos: ${esc(g.credit)}</p>
-  ${me&&me.is_admin&&g.status==='pendente'?`<div class="actions">
-   <button class="btn small" data-mod="${g.id}:aprovada">Aprovar</button>
-   <button class="btn small danger" data-mod="${g.id}:recusada">Recusar</button></div>`:''}
-  </div>`).join('')}</div>`:`<div class="empty">A galeria está vazia. Envie sua ilustração! ${icon('palette','icon icon-sm')}</div>`}
- ${me?`<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">${icon('image','icon icon-sm')} Enviar ilustração</h2><form id="galForm">
-  <div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
-  <div class="field"><label>Livro</label><select name="book_id"><option value="">—</option>
-  ${books.map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div></div>
-  <div class="field"><label>URL da imagem</label><input name="image_url" placeholder="https://…"></div>
-  <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
-  <div class="field"><label>Créditos (quem fez)</label><input name="credit" placeholder="Seu nome ou @"></div>
-  <button class="btn">Enviar para análise</button>
-  <p class="muted small">Toda ilustração passa pela análise da equipe antes de aparecer publicamente.</p></form></div>`:''}`;
- app.querySelectorAll('[data-mod]').forEach(b=>b.onclick=async()=>{const [id,status]=b.dataset.mod.split(':');
-  await api(`/gallery/${id}/moderate`,{method:'POST',body:{status}});render();});
- const f=document.getElementById('galForm');if(f)f.onsubmit=async e=>{e.preventDefault();
-  const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
-  try{const r=await api('/gallery',{method:'POST',body});toast(r.note||'Ilustração publicada!');render();}
-  catch(err){toast(err.message);}};}
+/* ---------- galeria literária e de fãs integrada (v76) ----------
+   Grade sem o nome de quem publicou: título do livro, autor (com
+   selos quando o autor tem perfil), créditos do ilustrador.
+   Clicar amplia com sinopse, tropes, gênero e link do livro. */
+const galleryRegistry = new Map();
+function registerGalleryItems(items) {
+  for (const g of items || []) galleryRegistry.set(Number(g.id), g);
+}
+const galleryCreditHtml = g =>
+  `${icon('pen','icon icon-sm')} Ilustração: <strong>${esc(g.credit || 'créditos não informados')}</strong>`;
+const galleryBookLineHtml = g => g.book
+  ? `<span class="name-with-badges">${icon('club','icon icon-sm')} <strong>${esc(g.book.title)}</strong></span>
+     <span class="muted">de ${esc(g.book.author)}</span>${profileBadgesHtml(g.book.author_badges)}`
+  : `<span class="muted">${icon('club','icon icon-sm')} Ilustração sem livro vinculado</span>`;
+const galleryStatusHtml = g => g.status === 'pendente' ? pendingBadge(g)
+  : g.status && g.status !== 'aprovada'
+    ? ` <span class="badge gold">${esc(g.status)}</span>` : '';
+function galleryThumbHtml(g) {
+  return `<figure class="fan-gallery-item">
+    <button type="button" class="gallery-open-btn" data-gallery-open="${g.id}"
+      aria-label="Ampliar ilustração ${esc(g.title)}${g.book ? ' do livro ' + esc(g.book.title) : ''}">
+      ${g.image_url
+        ? `<img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" onerror="this.onerror=null;this.src='/logo.png'">`
+        : `<span class="gallery-placeholder">${icon('palette','icon')}</span>`}
+    </button>
+    <figcaption class="small"><strong>${esc(g.title)}</strong>${galleryStatusHtml(g)}<br>
+      <span class="muted">${galleryCreditHtml(g)}</span></figcaption>
+  </figure>`;
+}
+function galleryCardHtml(g) {
+  return `<article class="card gallery-card">
+    <button type="button" class="gallery-open-btn gallery-card-img" data-gallery-open="${g.id}"
+      aria-label="Ampliar ilustração ${esc(g.title)}${g.book ? ' do livro ' + esc(g.book.title) : ''}">
+      ${g.image_url
+        ? `<img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" onerror="this.onerror=null;this.src='/logo.png'">`
+        : `<span class="gallery-placeholder">${icon('palette','icon')}</span>`}
+    </button>
+    <h3 class="gallery-card-title"><button type="button" class="gallery-title-btn"
+      data-gallery-open="${g.id}">${esc(g.title)}</button>${galleryStatusHtml(g)}</h3>
+    <p class="small gallery-book-line">${galleryBookLineHtml(g)}</p>
+    <p class="muted small">${galleryCreditHtml(g)}</p>
+    ${g.description ? `<p class="small">${esc(g.description)}</p>` : ''}
+    ${me && me.is_admin && g.status === 'pendente' ? `<div class="actions">
+      <button type="button" class="btn small" data-mod="${g.id}:aprovada">Aprovar</button>
+      <button type="button" class="btn small danger" data-mod="${g.id}:recusada">Recusar</button></div>` : ''}
+  </article>`;
+}
+let galleryReturnFocus = null;
+function closeGalleryItem() {
+  document.getElementById('galleryOverlay')?.remove();
+  document.removeEventListener('keydown', galleryKeysHandler, true);
+  galleryReturnFocus?.focus?.();
+  galleryReturnFocus = null;
+}
+function galleryKeysHandler(e) {
+  if (e.key === 'Escape') { e.preventDefault(); closeGalleryItem(); }
+  if (e.key === 'Tab') {
+    const box = document.getElementById('galleryOverlay');
+    const focusables = box ? [...box.querySelectorAll('button, a[href]')] : [];
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+}
+function openGalleryItem(g, trigger) {
+  if (!g) return;
+  closeGalleryItem();
+  galleryReturnFocus = trigger || document.activeElement;
+  const b = g.book;
+  const meta = b ? [b.genre, b.year || '', b.pages ? b.pages + ' páginas' : '',
+    b.age_rating ? 'Classificação: ' + b.age_rating : ''].filter(Boolean).join(' · ') : '';
+  const overlay = document.createElement('div');
+  overlay.id = 'galleryOverlay';
+  overlay.className = 'gallery-overlay';
+  overlay.innerHTML = `<div class="card gallery-lightbox" role="dialog" aria-modal="true"
+      aria-label="Ilustração ${esc(g.title)}">
+    <button type="button" class="icon-btn gallery-close" data-gallery-close
+      aria-label="Fechar visualização ampliada">${icon('x')}</button>
+    <div class="gallery-lightbox-media">
+      ${g.image_url
+        ? `<img src="${esc(g.image_url)}" alt="${esc(g.title)}" onerror="this.onerror=null;this.src='/logo.png'">`
+        : `<div class="gallery-placeholder">${icon('palette','icon')}</div>`}
+    </div>
+    <div class="gallery-lightbox-info">
+      <h2>${esc(g.title)}${galleryStatusHtml(g)}</h2>
+      <p class="gallery-book-line">${galleryBookLineHtml(g)}</p>
+      <p class="muted">${galleryCreditHtml(g)}</p>
+      ${g.description ? `<p>${esc(g.description)}</p>` : ''}
+      ${b ? `${meta ? `<p class="muted small">${esc(meta)}</p>` : ''}
+        ${(b.tropes || []).length ? `<div class="book-terms"><strong>${icon('heart','icon icon-sm')} Tropes:</strong>
+          <span class="term-chip-row">${b.tropes.map(t =>
+            `<a class="term-chip term-chip-link" href="${termHref(t)}" data-gallery-close>${esc(t.name)}</a>`).join('')}</span></div>` : ''}
+        <p>${esc(b.synopsis || 'Sem sinopse cadastrada.')}</p>
+        <div class="actions"><a class="btn small" href="#/livro/${b.id}" data-gallery-close>
+          ${icon('book','icon icon-sm')} Ver a página do livro</a></div>`
+        : '<p class="muted small">Esta ilustração antiga não está vinculada a um livro do catálogo.</p>'}
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  overlay.addEventListener('click', e => {
+    if (e.target === overlay || e.target.closest('[data-gallery-close]')) closeGalleryItem();
+  });
+  document.addEventListener('keydown', galleryKeysHandler, true);
+  overlay.querySelector('[data-gallery-close]')?.focus();
+}
+/* Delegação no documento: grade da galeria e miniaturas da página
+   do livro abrem a mesma ampliação, mesmo após re-renderizar. */
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-gallery-open]');
+  if (!btn || e.target.closest('[data-profile-badge]')) return;
+  openGalleryItem(galleryRegistry.get(Number(btn.dataset.galleryOpen)), btn);
+});
+async function viewGallery() {
+  const [{ items }, { books }] = await Promise.all([api('/gallery'), api('/books')]);
+  registerGalleryItems(items);
+  app.innerHTML = `<h1>${icon('palette','icon icon-sm')} Galeria Literária e de Fãs</h1>${subnav()}
+  <p class="muted">Ilustrações dos leitores vinculadas aos livros do catálogo — a mesma
+    ilustração aparece aqui e na seção “Ilustrações de fãs” da página do livro.
+    Toque numa ilustração para ampliar e ver as informações do livro.</p>
+  ${items.length ? `<div class="grid gallery-grid">${items.map(galleryCardHtml).join('')}</div>`
+    : `<div class="empty">A galeria está vazia. Envie sua ilustração! ${icon('palette','icon icon-sm')}</div>`}
+  ${me ? `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">${icon('image','icon icon-sm')} Enviar ilustração</h2>
+   <form id="galForm">
+    <div class="row"><div class="field"><label>Título da ilustração*</label>
+      <input name="title" required maxlength="160"></div>
+    <div class="field"><label>Créditos do ilustrador/artista*</label>
+      <input name="credit" required maxlength="160" placeholder="Nome ou @ de quem fez a arte"></div></div>
+    <div class="field"><label>Livro do catálogo*</label>
+      <input id="galBookSearch" type="search" placeholder="Buscar livro pelo título ou autor…"
+        aria-label="Buscar livro para vincular">
+      <select name="book_id" id="galBookSelect" required>
+        <option value="">— selecione o livro —</option>
+        ${books.map(b => `<option value="${b.id}">${esc(b.title)} — ${esc(b.author)}</option>`).join('')}
+      </select>
+      <p class="muted small">A ilustração aprovada aparece na galeria e na página desse livro, sem cadastrar duas vezes.</p></div>
+    <div class="field"><label>URL da imagem</label>
+      <input name="image_url" type="url" placeholder="https://…"></div>
+    <div class="field"><label>Descrição</label><textarea name="description" maxlength="2000"></textarea></div>
+    <button class="btn" id="galSubmit">Enviar para análise</button>
+    <p class="muted small">Toda ilustração passa pela análise da equipe antes de aparecer publicamente.
+      Na galeria aparecem o livro, o autor e os créditos do ilustrador — não o nome de quem enviou.</p>
+   </form></div>` : '<p class="muted">Entre na sua conta para enviar uma ilustração.</p>'}`;
+  app.querySelectorAll('[data-mod]').forEach(btn => btn.onclick = async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const [id, status] = btn.dataset.mod.split(':');
+    try { await api(`/gallery/${id}/moderate`, { method: 'POST', body: { status } }); render(); }
+    catch (err) { toast(err.message); btn.disabled = false; } });
+  const search = document.getElementById('galBookSearch');
+  const select = document.getElementById('galBookSelect');
+  if (search && select) search.oninput = () => {
+    const q = search.value.trim().toLowerCase();
+    for (const opt of select.options)
+      opt.hidden = !!opt.value && q !== '' && !opt.textContent.toLowerCase().includes(q)
+        && opt.value !== select.value;
+  };
+  const f = document.getElementById('galForm');
+  if (f) f.onsubmit = async e => {
+    e.preventDefault();
+    const submitBtn = document.getElementById('galSubmit');
+    if (submitBtn?.disabled) return;
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Enviando…'; }
+    const body = Object.fromEntries(new FormData(f));
+    body.book_id = +body.book_id || null;
+    try {
+      const r = await api('/gallery', { method: 'POST', body });
+      toast(r.note || 'Ilustração enviada!');
+      render();
+    } catch (err) {
+      toast(err.message);
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Enviar para análise'; }
+    } };
+}
 async function viewHighlights(){const [{highlights},{books}]=await Promise.all([api('/highlights'),api('/books')]);
  const canPost=me&&(['autor','editora','influenciador'].includes(me.role)||me.is_admin);
  app.innerHTML=`<h1>${icon('megaphone','icon icon-sm')} Central de Divulgação e Destaques</h1>${subnav()}

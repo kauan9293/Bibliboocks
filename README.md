@@ -14,6 +14,23 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Galeria Literária e de Fãs integrada ao livro (v76)
+
+A galeria (`#/galeria`) mostra a grade de ilustrações **sem o nome de quem
+publicou**: ficam o título do livro, o autor (com os selos do autor quando ele
+tem perfil de autor/editora/influenciador/parceiro com o mesmo nome) e os
+**créditos obrigatórios do ilustrador/artista**. Ao enviar, a pessoa vincula a
+ilustração a um livro existente do catálogo (busca + seletor, validado no
+servidor) e informa os créditos; ilustrações antigas sem vínculo continuam na
+galeria geral. A ilustração aprovada aparece automaticamente na galeria **e**
+na seção “Ilustrações de fãs” da página daquele livro, sem cadastrar duas
+vezes. Tocar numa ilustração (na galeria ou no livro) abre a visualização
+ampliada com imagem, livro, autor, créditos, sinopse, gênero e tropes, com
+link para a página do livro; fecha no toque, no X e no Esc. A moderação segue
+valendo no servidor: pendente/recusada só aparece para quem enviou e para
+admin — nem pela API — e o payload público da galeria e do livro não leva
+quem publicou.
+
 ## Tropes, gatilhos, busca inteligente e pesquisa combinada (v75)
 
 Catálogo padronizado de **tropes** (Enemies to Lovers, Fake Dating, Slow Burn,

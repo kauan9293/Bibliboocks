@@ -1225,6 +1225,8 @@ CREATE INDEX IF NOT EXISTS idx_chapter_reads_user ON chapter_reads(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_companions_user ON user_companions(user_id);
 CREATE INDEX IF NOT EXISTS idx_reading_positions_user ON reading_positions(user_id);
 CREATE INDEX IF NOT EXISTS idx_books_mod ON books(mod_status);
+CREATE INDEX IF NOT EXISTS idx_gallery_book_status ON gallery(book_id, status);
+CREATE INDEX IF NOT EXISTS idx_gallery_status ON gallery(status, id);
 `;
 /* Admins-chefe (v67): Kauan (@kauanls) e Yana (@bibliverso) são os
    chefes permanentes — ninguém tira o admin deles, nem outro chefe,
@@ -2164,6 +2166,78 @@ async function bookWithStats(b, userId) {
   if (!b) return null;
   return (await mapBooks([b], userId))[0];
 }
+/* ---------- galeria integrada ao livro (v76) ----------
+   Uma consulta principal + tropes e selos do autor em lote (3 no
+   total, sem N+1). O payload público NUNCA leva quem publicou
+   (sem user_id/nome/@/avatar do publicador): só a ilustração, os
+   créditos do ilustrador e os dados do livro vinculado, com os
+   selos do autor quando o autor do livro tem perfil de autor/
+   editora/influenciador/parceiro com o mesmo nome. Moderação no
+   servidor: pendente/recusada só aparece para quem enviou e admin.
+   Ilustração antiga sem livro continua na galeria geral. */
+async function galleryItems(user, { bookId = null, limit = 100 } = {}) {
+  const uid = user?.id || 0, isAdmin = user?.is_admin ? 1 : 0;
+  const minor = user && ageOf(user) < 18;
+  const where = `(g.status='aprovada' OR g.user_id=? OR ?=1)
+    AND (g.book_id IS NULL OR b.id IS NULL OR b.mod_status='aprovado' OR g.user_id=? OR ?=1)
+    ${minor ? "AND (b.id IS NULL OR b.age_rating NOT IN ('18','Adulto'))" : ''}
+    ${bookId ? 'AND g.book_id=?' : ''}`;
+  const whereParams = [uid, isAdmin, uid, isAdmin, ...(bookId ? [bookId] : [])];
+  const [rows, countRow] = await Promise.all([
+    dbAll(`SELECT g.id,g.book_id,g.title,g.image_url,g.description,g.credit,g.status,g.created_at,
+        (g.user_id=?) AS mine,
+        b.title AS book_title,b.author AS book_author,b.genre AS book_genre,
+        b.synopsis AS book_synopsis,b.cover_url AS book_cover_url,
+        b.year AS book_year,b.pages AS book_pages,b.age_rating AS book_age_rating
+      FROM gallery g LEFT JOIN books b ON b.id=g.book_id
+      WHERE ${where} ORDER BY g.id DESC LIMIT ${Math.max(1, Math.min(200, limit | 0))}`,
+      uid, ...whereParams),
+    bookId ? dbGet(`SELECT COUNT(*) c FROM gallery g LEFT JOIN books b ON b.id=g.book_id
+      WHERE ${where}`, ...whereParams) : Promise.resolve(null),
+  ]);
+  const bookIds = [...new Set(rows.map(r => r.book_id).filter(Boolean))];
+  const authorNames = [...new Set(rows.map(r => r.book_author).filter(Boolean))];
+  const [tropeRows, badgeRows] = await Promise.all([
+    bookIds.length ? dbAll(`SELECT bt.book_id,t.id,t.kind,t.slug,t.name
+        FROM book_tropes bt JOIN catalog_terms t ON t.id=bt.trope_id AND t.status='aprovada'
+        WHERE bt.book_id IN (${bookIds.map(() => '?').join(',')}) ORDER BY t.name`, ...bookIds)
+      : Promise.resolve([]),
+    authorNames.length ? dbAll(`SELECT name,role,is_founder,is_verified FROM users
+        WHERE role IN ('autor','editora','influenciador','parceiro')
+          AND (name IN (${authorNames.map(() => '?').join(',')})
+            OR lower(name) IN (${authorNames.map(() => '?').join(',')})) ORDER BY id`,
+        ...authorNames, ...authorNames.map(n => n.toLowerCase()))
+      : Promise.resolve([]),
+  ]);
+  const tropesByBook = new Map();
+  for (const r of tropeRows) {
+    if (!tropesByBook.has(r.book_id)) tropesByBook.set(r.book_id, []);
+    tropesByBook.get(r.book_id).push({ id: r.id, kind: r.kind, slug: r.slug, name: r.name });
+  }
+  const badgesByAuthor = new Map();
+  for (const r of badgeRows) {
+    const key = String(r.name).toLowerCase();
+    if (!badgesByAuthor.has(key))
+      badgesByAuthor.set(key, { role: r.role, is_founder: r.is_founder || 0,
+        is_verified: r.is_verified || 0 });
+  }
+  const items = rows.map(r => ({
+    id: r.id, book_id: r.book_id || null, title: r.title,
+    image_url: r.image_url || '', description: r.description || '',
+    credit: r.credit || '', status: r.status, created_at: r.created_at,
+    mine: !!r.mine && r.mine !== 'f',
+    book_title: r.book_title || null,
+    book: r.book_id && r.book_title ? {
+      id: r.book_id, title: r.book_title, author: r.book_author || '',
+      genre: r.book_genre || '', synopsis: r.book_synopsis || '',
+      cover_url: r.book_cover_url || '', year: r.book_year || 0,
+      pages: r.book_pages || 0, age_rating: r.book_age_rating || 'Livre',
+      tropes: tropesByBook.get(r.book_id) || [],
+      author_badges: badgesByAuthor.get(String(r.book_author || '').toLowerCase()) || null,
+    } : null,
+  }));
+  return { items, total: countRow ? countRow.c : items.length };
+}
 async function mapPosts(rows, userId) {
   if (!rows.length) return [];
   const ids = rows.map(p => p.id);
@@ -2725,11 +2799,16 @@ async function api(req, res, url) {
     const b = (await dbGet('SELECT * FROM books WHERE id=?', +bookMatch[1]));
     if (!bookVisible(b, user)) return send(res, 404, { error: 'Livro não encontrado.' });
     if (user && ageOf(user) < 18 && isAdultBook(b)) return send(res, 403, { error: 'Este livro é apenas para maiores de 18 anos.' });
-    const reviews = (await dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM diary d
-      JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>''
-      AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 50`, b.id, user?.id || 0, user?.is_admin ? 1 : 0));
-    const similar = await mapBooks((await dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)}${hiddenTriggerFilter(user)} LIMIT 6`, b.genre, b.id)), user?.id);
-    return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar });
+    const [reviews, similarRows, fanGallery] = await Promise.all([
+      dbAll(`SELECT d.rating,d.review,d.review_status,d.created_at,d.user_id,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM diary d
+        JOIN users u ON u.id=d.user_id ${AVATAR_JOIN} WHERE d.book_id=? AND d.review<>''
+        AND (d.review_status='aprovado' OR d.user_id=? OR ?=1) ORDER BY d.id DESC LIMIT 50`, b.id, user?.id || 0, user?.is_admin ? 1 : 0),
+      dbAll(`SELECT * FROM books WHERE genre=? AND id<>? AND mod_status='aprovado'${adultBookFilter(user)}${hiddenTriggerFilter(user)} LIMIT 6`, b.genre, b.id),
+      galleryItems(user, { bookId: b.id, limit: 24 }),
+    ]);
+    const similar = await mapBooks(similarRows, user?.id);
+    return send(res, 200, { book: await bookWithStats(b, user?.id), reviews, similar,
+      gallery: fanGallery.items, gallery_total: fanGallery.total });
   }
   if (bookMatch && method === 'PUT') { // editar livro (quem cadastrou ou admin; servidor impõe)
     if (needAuth()) return;
@@ -4147,15 +4226,37 @@ async function api(req, res, url) {
     if(l)await dbRun('UPDATE purchase_links SET clicks=clicks+1 WHERE id=?', +m[1]);
     send(res,200,{url:l?.url||''});}))return;
 
-  // galeria de fãs com moderação
-  if(route==='gallery'&&method==='GET'){const rows=(await dbAll(`SELECT g.*,u.name,u.username, ${BADGE_COLS}, ${AVATAR_COLS},b.title book_title FROM gallery g
-    JOIN users u ON u.id=g.user_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=g.book_id
-    WHERE g.status='aprovada' OR g.user_id=? OR ?=1 ORDER BY g.id DESC LIMIT 100`, user?.id||0,user?.is_admin?1:0));
-    return send(res,200,{items:rows});}
-  if(route==='gallery'&&method==='POST'){if(needAuth())return;const title=esc(body.title).trim();if(!title)return send(res,400,{error:'Dê um título à ilustração.'});
-    const info=(await dbRun('INSERT INTO gallery(user_id,book_id,title,image_url,description,credit,status) VALUES(?,?,?,?,?,?,?)', user.id,+body.book_id||null,title,esc(body.image_url),esc(body.description),esc(body.credit)||user.name,modStatusFor(user,'gallery')));
+  // galeria literária e de fãs integrada ao livro (v76), com moderação.
+  // Payload público sem quem publicou; vínculo e créditos obrigatórios
+  // nos envios novos (as antigas sem vínculo seguem na galeria geral).
+  if(route==='gallery'&&method==='GET'){
+    const bookId=+url.searchParams.get('book_id')||null;
+    const {items,total}=await galleryItems(user,{bookId,limit:100});
+    return send(res,200,{items,total});}
+  if(route==='gallery'&&method==='POST'){if(needAuth())return;
+    const title=esc(body.title).trim().slice(0,160);
+    if(!title)return send(res,400,{error:'Dê um título à ilustração.'});
+    const credit=esc(body.credit).trim().slice(0,160);
+    if(!credit)return send(res,400,{error:'Informe os créditos do ilustrador/artista.'});
+    const bookId=+body.book_id||0;
+    if(!bookId)return send(res,400,{error:'Vincule a ilustração a um livro do catálogo.'});
+    const linkedBook=await dbGet('SELECT id,mod_status,created_by FROM books WHERE id=?',bookId);
+    if(!linkedBook||(linkedBook.mod_status!=='aprovado'&&!user.is_admin&&linkedBook.created_by!==user.id))
+      return send(res,400,{error:'Livro não encontrado no catálogo. Escolha um livro existente.'});
+    const imageUrl=esc(body.image_url).trim();
+    if(imageUrl&&!/^https?:\/\//.test(imageUrl)&&!/^data:image\/(png|jpe?g|webp);base64,/.test(imageUrl))
+      return send(res,400,{error:'Informe uma URL de imagem válida (https://…).'});
+    const description=esc(body.description).trim().slice(0,2000);
+    // envio duplicado (clique repetido/retry) não cria duas ilustrações
+    const dup=await dbGet(`SELECT id,status,created_at FROM gallery
+      WHERE user_id=? AND book_id=? AND title=? AND image_url=? AND credit=?
+      ORDER BY id DESC LIMIT 1`,user.id,bookId,title,imageUrl,credit);
+    if(dup&&Date.now()-Date.parse(String(dup.created_at).replace(' ','T')+'Z')<120000)
+      return send(res,200,{ok:true,duplicate:true,pending:dup.status==='pendente',
+        note:dup.status==='pendente'?PENDING_NOTE:'Ilustração já enviada.'});
+    const info=(await dbRun('INSERT INTO gallery(user_id,book_id,title,image_url,description,credit,status) VALUES(?,?,?,?,?,?,?)', user.id,bookId,title,imageUrl,description,credit,modStatusFor(user,'gallery')));
     const pending=await submitForApproval(user,'gallery',Number(info.lastInsertRowid),title);
-    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:'Ilustração publicada.'});}
+    return send(res,201,{ok:true,pending,note:pending?PENDING_NOTE:'Ilustração publicada na galeria e na página do livro.'});}
   if(await R(/^gallery\/(\d+)\/moderate$/,async m=>{if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
     const r=await decideModeration('gallery',+m[1],body.status==='aprovada'?'aprovado':'recusado',user);
     if(r.error)return send(res,400,{error:r.error});
