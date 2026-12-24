@@ -14,6 +14,35 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Radar Literário em calendário com aprovação (v77)
+
+O Radar (`#/radar`) virou um **calendário mensal clicável**: mês anterior/próximo,
+voltar para hoje, dias com itens marcados (pontinhos + quantidade) e toque no dia
+para ver os itens dele, com filtro por categoria — **lançamento, pré-venda,
+e-book gratuito, lançamento futuro e evento literário** (ícones monocromáticos).
+
+**Ninguém publica direto** (nem admin): autores, editoras e influenciadores
+(regra que já valia; admin sempre pode enviar) preenchem o formulário completo —
+nome do livro/evento, capa por URL ou enviada do aparelho, autor/organizador,
+editora/assessoria opcional, categoria, data, sinopse, link de compra/acesso e
+material de divulgação opcional — e o envio nasce **aguardando aprovação**.
+A equipe aprova/recusa no painel (aba do Radar ou fila geral, inclusive
+“Aprovar tudo”), o responsável recebe o retorno por notificação interna (com
+motivo opcional) e o item aprovado entra no calendário na data. Quem enviou vê
+os próprios envios e o estado de cada um em “Meus envios ao Radar”.
+
+No **painel administrativo**, a área do Radar tem abas de pendentes, aprovadas
+(agrupadas por mês, a lista de publicações do calendário), recusadas e
+canceladas, com editar, cancelar item aprovado (sai do calendário sem apagar o
+histórico), excluir e o **histórico de decisões** (quem aprovou/recusou/editou/
+cancelou e quando, tabela `radar_history`). O servidor impõe a visibilidade:
+pendente/recusado/cancelado não aparece para usuário comum nem visitante, nem
+pela API do calendário; o mês inteiro vem numa consulta só.
+
+Itens antigos do Radar foram migrados sem apagar nada: categoria fora da lista
+(ex.: “promoção” ou vazia) virou “lançamento”, “evento” virou “evento
+literário” e data vazia/inválida virou a data de criação do item.
+
 ## Galeria Literária e de Fãs integrada ao livro (v76)
 
 A galeria (`#/galeria`) mostra a grade de ilustrações **sem o nome de quem
@@ -369,7 +398,7 @@ biblibooks-app/
 - Comunidade: publicações, resenhas, quotes, galeria de fãs, links clicáveis, curtidas,
   comentários, repostagens, itens salvos e denúncias
 - Clubes de leitura (com o Clube dos Encalhados oficial), conversa interna e cronograma
-- Radar literário: lançamentos, pré-vendas e e-books gratuitos
+- Radar literário em calendário mensal clicável: lançamento, pré-venda, e-book gratuito, lançamento futuro e evento literário, com envio completo e aprovação da equipe (ninguém publica direto)
 - Universo: conquistas/passaporte, estatísticas e resumo do mapa emocional
 - Escritório do autor: ideias, projetos, tarefas e cronogramas
 - Notificações, busca geral, backup da biblioteca (JSON), painel administrativo com moderação

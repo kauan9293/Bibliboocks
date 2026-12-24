@@ -3910,33 +3910,260 @@ async function viewClubs() {
     catch (err) { toast(err.message); } };
 }
 
-async function viewRadar() {
-  const { releases } = await api('/radar');
-  const canPost = me && (['autor','editora','influenciador'].includes(me.role) || me.is_admin);
-  app.innerHTML = `<h1>${icon('radar','icon icon-sm')} Radar Literário</h1>
-    <p class="muted">Lançamentos, pré-vendas e e-books gratuitos em um só lugar.</p>
-    ${releases.map(r => `<div class="card" style="margin-bottom:.8rem">
-      <span class="badge">${esc(r.kind)}</span> <strong>${esc(r.title)}</strong>${pendingBadge(r)}
-      ${r.creator_name ? `<span class="muted small">· por ${userLink({ id: r.created_by, name: r.creator_name, username: r.creator_username })}</span>` : ''}
-      ${r.author ? `<span class="muted">— ${esc(r.author)}</span>` : ''}
-      ${r.release_date ? `<span class="muted small">· ${esc(r.release_date)}</span>` : ''}
+/* ---------- Radar Literário em calendário (v77) ----------
+   Calendário mensal clicável com categorias e filtro; envio com
+   formulário completo que nasce aguardando aprovação (ninguém
+   publica direto). Ícones monocromáticos, sem emoji. */
+const RADAR_CATEGORIES = [
+  ['lançamento', 'sparkle'], ['pré-venda', 'cart'], ['e-book gratuito', 'gift'],
+  ['lançamento futuro', 'calendar'], ['evento literário', 'users']];
+const radarCatIcon = k => (RADAR_CATEGORIES.find(([n]) => n === k) || [])[1] || 'radar';
+const radarStatusBadge = r => r.mod_status === 'pendente' ? pendingBadge(r)
+  : r.mod_status === 'recusado' ? ` <span class="badge off">${icon('ban','icon icon-sm')} Recusado</span>`
+  : r.mod_status === 'cancelado' ? ` <span class="badge off">${icon('ban','icon icon-sm')} Cancelado</span>` : '';
+const radarDateLabel = iso => {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  return y ? new Date(y, m - 1, d).toLocaleDateString('pt-BR',
+    { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+};
+const radarLinkLabel = kind => kind === 'evento literário' ? 'Acessar evento'
+  : kind === 'e-book gratuito' ? 'Acessar e-book gratuito'
+  : kind === 'pré-venda' ? 'Garantir na pré-venda' : 'Comprar / acessar';
+function radarItemCard(r) {
+  return `<article class="card radar-item">
+    ${r.cover_url
+      ? `<img class="radar-cover" src="${esc(r.cover_url)}" alt="Capa de ${esc(r.title)}" loading="lazy" onerror="this.outerHTML='<div class=&quot;radar-cover radar-cover-fallback&quot;>${icon(radarCatIcon(r.kind))}</div>'">`
+      : `<div class="radar-cover radar-cover-fallback">${icon(radarCatIcon(r.kind))}</div>`}
+    <div class="radar-item-main">
+      <div><span class="badge">${icon(radarCatIcon(r.kind),'icon icon-sm')} ${esc(r.kind)}</span>${radarStatusBadge(r)}</div>
+      <h3>${esc(r.title)}</h3>
+      <p class="muted small">${esc(r.author)}${r.publisher ? ' · ' + esc(r.publisher) : ''}
+        · ${icon('calendar','icon icon-sm')} ${esc(radarDateLabel(r.release_date))}</p>
       <p>${esc(r.description)}</p>
-      ${r.link ? `<a class="btn small secondary" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">Abrir link ↗</a>` : ''}
-      </div>`).join('')}
-    ${canPost ? `<div class="card"><h2 style="margin-top:0">${icon('megaphone','icon icon-sm')} Divulgar no Radar</h2><form id="radarForm">
-      <div class="row"><div class="field"><label>Título*</label><input name="title" required></div>
-      <div class="field"><label>Autor(a)</label><input name="author"></div></div>
-      <div class="row"><div class="field"><label>Tipo</label><select name="kind">
-        <option>lançamento</option><option>pré-venda</option><option>e-book gratuito</option><option>promoção</option><option>evento</option></select></div>
-      <div class="field"><label>Data</label><input name="release_date" type="date"></div>
-      <div class="field"><label>Link</label><input name="link" placeholder="https://…"></div></div>
-      <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
-      <button class="btn">Publicar no Radar</button></form></div>`
-    : '<p class="muted small">Autores, editoras e influenciadores podem divulgar lançamentos aqui (mude seu tipo de perfil nas configurações).</p>'}`;
+      ${r.promo_material ? `<p class="small"><strong>Material de divulgação:</strong> ${linkify(r.promo_material)}</p>` : ''}
+      ${r.creator_name ? `<p class="muted small">Divulgado por <span class="name-with-badges">${userLink({ id: r.created_by, name: r.creator_name, username: r.creator_username })}</span></p>` : ''}
+      <div class="actions">
+        ${r.link ? `<a class="btn small" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">${esc(radarLinkLabel(r.kind))} ↗</a>` : ''}
+        ${shareBtnHtml(location.origin + '/#/radar', r.title,
+          `${r.kind} no Radar Literário do Biblibooks: ${r.title} — ${r.author} (${radarDateLabel(r.release_date)})`)}
+      </div>
+    </div></article>`;
+}
+async function viewRadar() {
+  const now = new Date();
+  const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayIso = isoOf(now);
+  let cursor = todayIso.slice(0, 7);
+  let selected = todayIso;
+  let filter = '';
+  let data = await api('/radar?month=' + cursor);
+  const canPost = data.can_submit;
+  app.innerHTML = `<div id="radarRoot">
+    <h1>${icon('radar','icon icon-sm')} Radar Literário</h1>
+    <p class="muted">Calendário de lançamentos, pré-vendas, e-books gratuitos,
+      lançamentos futuros e eventos literários. Toque num dia para ver o que tem nele.</p>
+    <div class="chips radar-filters" role="group" aria-label="Filtrar por categoria">
+      <button type="button" class="chip active" data-radar-filter="">${icon('radar','icon icon-sm')} Todas</button>
+      ${RADAR_CATEGORIES.map(([name, ic]) =>
+        `<button type="button" class="chip" data-radar-filter="${esc(name)}">${icon(ic,'icon icon-sm')} ${esc(name)}</button>`).join('')}
+    </div>
+    <div class="card radar-cal-card">
+      <div class="radar-cal-head">
+        <button type="button" class="btn small secondary" data-radar-nav="-1" aria-label="Mês anterior">${icon('back','icon icon-sm')}</button>
+        <h2 id="radarMonthLabel"></h2>
+        <button type="button" class="btn small secondary" data-radar-today>Hoje</button>
+        <button type="button" class="btn small secondary" data-radar-nav="1" aria-label="Próximo mês"><span class="radar-next-ic">${icon('back','icon icon-sm')}</span></button>
+      </div>
+      <div class="radar-cal-week" aria-hidden="true">
+        <span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span>
+      </div>
+      <div class="radar-cal" id="radarCal"></div>
+      <p class="muted small radar-cal-legend">${icon('sparkle','icon icon-sm')} O pontinho e o número
+        marcam os dias com itens${me && me.is_admin ? ' (como admin, você também vê os pendentes)' : ''}.</p>
+    </div>
+    <div id="radarDay"></div>
+    <div id="radarMonthList"></div>
+    <div id="radarMine"></div>
+    ${canPost ? `<div class="card" style="margin-top:1.2rem">
+      <h2 style="margin-top:0">${icon('megaphone','icon icon-sm')} Divulgar no Radar</h2>
+      <p class="muted small">Ninguém publica direto: o envio fica <strong>aguardando aprovação</strong>
+        da equipe e, aprovado, entra no calendário na data escolhida. Você recebe o retorno
+        por notificação aqui no Biblibooks.</p>
+      <form id="radarForm">
+        <div class="row"><div class="field"><label>Nome do livro (ou do evento)*</label>
+          <input name="title" required maxlength="200"></div>
+        <div class="field"><label>Autor(a) (ou organizador)*</label>
+          <input name="author" required maxlength="160"></div></div>
+        <div class="row"><div class="field"><label>Categoria*</label><select name="kind" required>
+          ${RADAR_CATEGORIES.map(([name]) => `<option>${esc(name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Data do lançamento / início da pré-venda / evento*</label>
+          <input name="release_date" type="date" required></div>
+        <div class="field"><label>Editora / assessoria (opcional)</label>
+          <input name="publisher" maxlength="160"></div></div>
+        <div class="row"><div class="field"><label>Capa por URL (opcional)</label>
+          <input name="cover_url" type="url" placeholder="https://…"></div>
+        <div class="field"><label>Ou enviar a capa do aparelho</label>
+          <input id="radarCoverFile" type="file" accept="image/*">
+          <img id="radarCoverPreview" class="radar-cover-preview" alt="" hidden>
+          <p class="muted small" id="radarCoverNote" hidden>A capa enviada do aparelho será usada.</p></div></div>
+        <div class="field"><label>Sinopse (ou descrição do evento)*</label>
+          <textarea name="description" required maxlength="3000"></textarea></div>
+        <div class="row"><div class="field"><label>Link de compra / acesso</label>
+          <input name="link" type="url" placeholder="https://…"></div>
+        <div class="field"><label>Material de divulgação (opcional)</label>
+          <textarea name="promo_material" maxlength="2000" style="min-height:52px"
+            placeholder="Link do press kit, banner, vídeo de divulgação…"></textarea></div></div>
+        <button class="btn" id="radarSubmit">${icon('send','icon icon-sm')} Enviar para aprovação</button>
+      </form></div>`
+    : me
+      ? '<p class="muted small">Autores, editoras e influenciadores podem divulgar no Radar (mude seu tipo de perfil nas configurações). Todo envio passa pela aprovação da equipe antes de entrar no calendário.</p>'
+      : '<p class="muted small"><a href="#/entrar">Entre na sua conta</a> — autores, editoras e influenciadores divulgam lançamentos e eventos aqui, com aprovação da equipe.</p>'}
+  </div>`;
+  const root = document.getElementById('radarRoot');
+  const filtered = () => data.releases.filter(r => !filter || r.kind === filter);
+  function paintCalendar() {
+    const [y, m] = cursor.split('-').map(Number);
+    const label = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    document.getElementById('radarMonthLabel').textContent =
+      label.charAt(0).toUpperCase() + label.slice(1);
+    const byDay = new Map();
+    for (const r of filtered()) {
+      if (!byDay.has(r.release_date)) byDay.set(r.release_date, []);
+      byDay.get(r.release_date).push(r);
+    }
+    const first = new Date(y, m - 1, 1);
+    const start = new Date(y, m - 1, 1 - first.getDay());
+    const daysInMonth = new Date(y, m, 0).getDate();
+    const totalCells = Math.ceil((first.getDay() + daysInMonth) / 7) * 7;
+    const cells = [];
+    for (let i = 0; i < totalCells; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const iso = isoOf(d);
+      const inMonth = d.getMonth() === m - 1;
+      const items = byDay.get(iso) || [];
+      const cats = [...new Set(items.map(r => r.kind))];
+      cells.push(`<button type="button" data-radar-day="${iso}"
+        class="radar-day${inMonth ? '' : ' other-month'}${iso === todayIso ? ' today' : ''}${iso === selected ? ' selected' : ''}${items.length ? ' has-items' : ''}"
+        aria-label="${esc(radarDateLabel(iso))}${items.length ? `, ${items.length} ${items.length === 1 ? 'item' : 'itens'}` : ''}"
+        aria-pressed="${iso === selected}">
+        <span class="radar-day-num">${d.getDate()}</span>
+        ${items.length ? `<span class="radar-day-dots">${cats.slice(0, 5).map(() => '<i></i>').join('')}</span>
+          <span class="radar-day-count">${items.length}</span>` : ''}
+      </button>`);
+    }
+    document.getElementById('radarCal').innerHTML = cells.join('');
+  }
+  function paintDay() {
+    const items = filtered().filter(r => r.release_date === selected);
+    document.getElementById('radarDay').innerHTML = `
+      <h2 class="section">${icon('calendar','icon icon-sm')} ${esc(radarDateLabel(selected))}
+        ${items.length ? `<span class="lib-count">${items.length} ${items.length === 1 ? 'item' : 'itens'}</span>` : ''}</h2>
+      ${items.length ? items.map(radarItemCard).join('')
+        : `<div class="empty">Nada ${filter ? 'de “' + esc(filter) + '” ' : ''}neste dia.
+            Toque em outro dia do calendário${filter ? ' ou limpe o filtro' : ''}.</div>`}`;
+  }
+  function paintMonthList() {
+    const items = filtered();
+    document.getElementById('radarMonthList').innerHTML = items.length ? `
+      <h2 class="section">${icon('radar','icon icon-sm')} Neste mês no Radar</h2>
+      <div class="card radar-month-list">${items.map(r => `
+        <button type="button" class="radar-month-row" data-radar-day="${r.release_date}">
+          <span class="badge">${icon(radarCatIcon(r.kind),'icon icon-sm')} ${esc(r.kind)}</span>
+          <span class="radar-month-row-main"><strong>${esc(r.title)}</strong>
+            <span class="muted small">— ${esc(r.author)}</span>${radarStatusBadge(r)}</span>
+          <span class="muted small radar-month-row-date">${esc(r.release_date.slice(8, 10))}/${esc(r.release_date.slice(5, 7))}</span>
+        </button>`).join('')}</div>` : '';
+  }
+  function paintMine() {
+    const box = document.getElementById('radarMine');
+    if (!me || !data.my_items || !data.my_items.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<h2 class="section">${icon('inbox','icon icon-sm')} Meus envios ao Radar</h2>
+      ${data.my_items.map(r => `<div class="card radar-mine-row">
+        <span class="badge">${icon(radarCatIcon(r.kind),'icon icon-sm')} ${esc(r.kind)}</span>
+        <span class="radar-month-row-main"><strong>${esc(r.title)}</strong>
+          <span class="muted small">· ${esc(radarDateLabel(r.release_date))}</span>${radarStatusBadge(r)}
+          ${r.mod_status === 'aprovado' ? ` <span class="badge">${icon('check','icon icon-sm')} No calendário</span>` : ''}
+          ${r.decision_note && r.mod_status !== 'aprovado'
+            ? `<br><span class="muted small">Retorno da equipe: ${esc(r.decision_note)}</span>` : ''}
+        </span></div>`).join('')}`;
+  }
+  function paintAll() { paintCalendar(); paintDay(); paintMonthList(); paintMine(); }
+  async function loadMonth(month) {
+    cursor = month;
+    data = await api('/radar?month=' + cursor);
+    paintAll();
+  }
+  root.addEventListener('click', async e => {
+    const filterBtn = e.target.closest('[data-radar-filter]');
+    if (filterBtn) {
+      filter = filterBtn.dataset.radarFilter;
+      root.querySelectorAll('[data-radar-filter]').forEach(b =>
+        b.classList.toggle('active', b === filterBtn));
+      paintAll();
+      return;
+    }
+    const navBtn = e.target.closest('[data-radar-nav]');
+    if (navBtn) {
+      const [y, m] = cursor.split('-').map(Number);
+      const d = new Date(y, m - 1 + Number(navBtn.dataset.radarNav), 1);
+      const month = isoOf(d).slice(0, 7);
+      selected = month === todayIso.slice(0, 7) ? todayIso : month + '-01';
+      try { await loadMonth(month); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (e.target.closest('[data-radar-today]')) {
+      selected = todayIso;
+      try { await loadMonth(todayIso.slice(0, 7)); } catch (err) { toast(err.message); }
+      return;
+    }
+    const dayBtn = e.target.closest('[data-radar-day]');
+    if (dayBtn) {
+      selected = dayBtn.dataset.radarDay;
+      if (selected.slice(0, 7) !== cursor) {
+        try { await loadMonth(selected.slice(0, 7)); } catch (err) { toast(err.message); }
+      } else paintAll();
+      document.getElementById('radarDay')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+  let coverDataUrl = '';
+  const coverFile = document.getElementById('radarCoverFile');
+  if (coverFile) coverFile.onchange = async () => {
+    const file = coverFile.files && coverFile.files[0];
+    if (!file) return;
+    try {
+      const bmp = await createImageBitmap(file);
+      const scale = Math.min(1, 600 / bmp.width, 900 / bmp.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      coverDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const preview = document.getElementById('radarCoverPreview');
+      preview.src = coverDataUrl; preview.hidden = false;
+      document.getElementById('radarCoverNote').hidden = false;
+    } catch { toast('Não consegui ler essa imagem. Tente outra ou cole a URL da capa.'); }
+  };
   const form = document.getElementById('radarForm');
-  if (form) form.onsubmit = async e => { e.preventDefault();
-    try { const r = await api('/radar', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
-      toast(r.note || 'Divulgado no Radar!'); render(); } catch (err) { toast(err.message); } };
+  if (form) form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById('radarSubmit');
+    if (btn.disabled) return;
+    const body = Object.fromEntries(new FormData(form));
+    if (coverDataUrl) body.cover_url = coverDataUrl;
+    btn.disabled = true; const old = btn.innerHTML; btn.textContent = 'Enviando…';
+    try {
+      const r = await api('/radar', { method: 'POST', body });
+      toast(r.note || 'Enviado para aprovação!');
+      form.reset(); coverDataUrl = '';
+      const preview = document.getElementById('radarCoverPreview');
+      if (preview) preview.hidden = true;
+      selected = body.release_date;
+      await loadMonth(String(body.release_date).slice(0, 7));
+      document.getElementById('radarDay')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; btn.innerHTML = old; }
+  };
+  paintAll();
 }
 async function viewUniverso() {
   if (!me) return viewAuth();
@@ -4764,6 +4991,183 @@ function bindAdminBadgeButtons(root) {
     } catch (e) { toast(e.message); b.disabled = false; }
   });
 }
+/* ---------- área administrativa do Radar (v77) ----------
+   Abas pendentes/aprovadas/recusadas/canceladas + histórico.
+   Aprovadas agrupadas por mês (lista de publicações do calendário).
+   Cliques por delegação no contêiner: sobrevive à repintura da lista. */
+async function paintAdminRadar(container) {
+  if (!container) return;
+  let tab = 'pendente';
+  let counts = { pendente: 0, aprovado: 0, recusado: 0, cancelado: 0 };
+  let items = [];
+  let history = [];
+  const TABS = [['pendente', 'Pendentes', 'clock'], ['aprovado', 'Aprovadas', 'check'],
+    ['recusado', 'Recusadas', 'ban'], ['cancelado', 'Canceladas', 'x'],
+    ['historico', 'Histórico', 'diary']];
+  const actionLabel = { enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado',
+    cancelado: 'Cancelado', editado: 'Editado', 'excluído': 'Excluído' };
+  function itemHtml(r) {
+    return `<article class="card radar-admin-item" data-radar-item="${r.id}">
+      ${r.cover_url ? `<img class="radar-cover" src="${esc(r.cover_url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+      <div class="radar-item-main">
+        <div><span class="badge">${icon(radarCatIcon(r.kind),'icon icon-sm')} ${esc(r.kind)}</span>${radarStatusBadge(r)}
+          ${r.mod_status === 'aprovado' ? ` <span class="badge">${icon('check','icon icon-sm')} No calendário</span>` : ''}</div>
+        <h3>${esc(r.title)}</h3>
+        <p class="muted small">${esc(r.author)}${r.publisher ? ' · ' + esc(r.publisher) : ''}
+          · ${icon('calendar','icon icon-sm')} ${esc(radarDateLabel(r.release_date))}
+          · enviado por ${r.creator_name ? esc(r.creator_name) + ' @' + esc(r.creator_username || '') : 'equipe'}
+          em ${esc(String(r.created_at || '').slice(0, 16))}
+          ${r.decided_by_name ? `<br>Decisão de ${esc(r.decided_by_name)} em ${esc(String(r.decided_at || '').slice(0, 16))}` : ''}
+          ${r.decision_note ? `<br>Retorno registrado: ${esc(r.decision_note)}` : ''}</p>
+        <p>${esc(r.description)}</p>
+        ${r.promo_material ? `<p class="small"><strong>Material de divulgação:</strong> ${linkify(r.promo_material)}</p>` : ''}
+        ${r.link ? `<p class="small"><a href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">${esc(r.link)}</a></p>` : ''}
+        <div class="field radar-note-field"><label>Retorno ao responsável (opcional, vai na notificação)</label>
+          <input data-radar-note="${r.id}" maxlength="500" placeholder="Ex.: capa ilegível, reenvie com outra imagem"></div>
+        <div class="actions">
+          ${r.mod_status === 'pendente' ? `
+            <button type="button" class="btn small" data-admin-radar-action="approve:${r.id}">${icon('check','icon icon-sm')} Aprovar</button>
+            <button type="button" class="btn small danger" data-admin-radar-action="reject:${r.id}">Recusar</button>` : ''}
+          ${r.mod_status === 'aprovado' ? `
+            <button type="button" class="btn small danger" data-admin-radar-action="cancel:${r.id}">${icon('ban','icon icon-sm')} Cancelar (tirar do calendário)</button>` : ''}
+          <button type="button" class="btn small secondary" data-admin-radar-action="edit:${r.id}">${icon('pen','icon icon-sm')} Editar</button>
+          <button type="button" class="btn small danger" data-admin-radar-action="delete:${r.id}">${icon('trash','icon icon-sm')} Excluir</button>
+        </div>
+        <form class="radar-edit-form" data-radar-edit="${r.id}" hidden>
+          <div class="row"><div class="field"><label>Nome do livro (ou do evento)*</label>
+            <input name="title" required maxlength="200" value="${esc(r.title)}"></div>
+          <div class="field"><label>Autor(a) (ou organizador)*</label>
+            <input name="author" required maxlength="160" value="${esc(r.author)}"></div></div>
+          <div class="row"><div class="field"><label>Categoria*</label><select name="kind" required>
+            ${RADAR_CATEGORIES.map(([name]) => `<option${name === r.kind ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></div>
+          <div class="field"><label>Data*</label>
+            <input name="release_date" type="date" required value="${esc(r.release_date)}"></div>
+          <div class="field"><label>Editora / assessoria</label>
+            <input name="publisher" maxlength="160" value="${esc(r.publisher || '')}"></div></div>
+          <div class="row"><div class="field"><label>Capa (URL; imagem enviada fica como está se não mexer)</label>
+            <input name="cover_url" value="${esc(String(r.cover_url || '').startsWith('data:') ? '' : r.cover_url || '')}"
+              placeholder="${String(r.cover_url || '').startsWith('data:') ? 'Capa enviada do aparelho (cole uma URL para trocar)' : 'https://…'}"></div>
+          <div class="field"><label>Link de compra / acesso</label>
+            <input name="link" type="url" value="${esc(r.link || '')}" placeholder="https://…"></div></div>
+          <div class="field"><label>Sinopse (ou descrição do evento)*</label>
+            <textarea name="description" required maxlength="3000">${esc(r.description)}</textarea></div>
+          <div class="field"><label>Material de divulgação</label>
+            <textarea name="promo_material" maxlength="2000" style="min-height:52px">${esc(r.promo_material || '')}</textarea></div>
+          <div class="actions">
+            <button class="btn small">${icon('save','icon icon-sm')} Salvar edição</button>
+            <button type="button" class="btn small secondary" data-admin-radar-action="edit-cancel:${r.id}">Fechar</button>
+          </div>
+        </form>
+      </div></article>`;
+  }
+  function paint() {
+    let body = '';
+    if (tab === 'historico') {
+      body = history.length ? `<div class="card radar-history">${history.map(h => `
+        <div class="radar-history-row">
+          <span class="badge">${esc(actionLabel[h.action] || h.action)}</span>
+          <span class="radar-month-row-main"><strong>${esc(h.release_title || '(item excluído)')}</strong>
+            ${h.release_kind ? `<span class="muted small">· ${esc(h.release_kind)} · ${esc(radarDateLabel(h.release_date))}</span>` : ''}
+            <br><span class="muted small">por ${h.actor_name ? esc(h.actor_name) + ' @' + esc(h.actor_username || '') : 'equipe'}
+            em ${esc(String(h.created_at || '').slice(0, 16))}${h.note ? ' · ' + esc(h.note) : ''}</span></span>
+        </div>`).join('')}</div>`
+        : '<div class="empty">Nenhuma decisão registrada ainda no Radar.</div>';
+    } else if (!items.length) {
+      body = `<div class="empty">Nada ${tab === 'pendente' ? 'aguardando aprovação' : 'nesta aba'} no Radar. ${icon('check','icon icon-sm')}</div>`;
+    } else if (tab === 'aprovado') {
+      let lastMonth = '';
+      body = items.map(r => {
+        const month = String(r.release_date).slice(0, 7);
+        let head = '';
+        if (month !== lastMonth) {
+          lastMonth = month;
+          const [y, m] = month.split('-').map(Number);
+          const label = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+          head = `<h3 class="radar-admin-month">${icon('calendar','icon icon-sm')} ${esc(label.charAt(0).toUpperCase() + label.slice(1))}</h3>`;
+        }
+        return head + itemHtml(r);
+      }).join('');
+    } else body = items.map(itemHtml).join('');
+    container.innerHTML = `
+      <p class="muted small">Calendário público em <a href="#/radar">#/radar</a>. Ninguém publica
+        direto: aprovar aqui (ou na fila geral acima, inclusive no “Aprovar tudo”) coloca o item
+        no calendário na data; recusar/cancelar avisa o responsável por notificação.</p>
+      <div class="chips radar-admin-tabs" role="group" aria-label="Abas do Radar">
+        ${TABS.map(([name, label, ic]) => `<button type="button"
+          class="chip${tab === name ? ' active' : ''}" data-admin-radar-tab="${name}">
+          ${icon(ic,'icon icon-sm')} ${label}${counts[name] !== undefined ? ` (${counts[name]})` : ''}</button>`).join('')}
+      </div>${body}`;
+  }
+  async function load() {
+    container.innerHTML = '<p class="muted">Carregando o Radar…</p>';
+    try {
+      if (tab === 'historico') {
+        const [h, c] = await Promise.all([api('/admin/radar/history'),
+          api('/admin/radar?status=pendente')]);
+        history = h.history; counts = c.counts;
+      } else {
+        const d = await api('/admin/radar?status=' + tab);
+        items = d.items; counts = d.counts;
+      }
+      paint();
+    } catch (err) {
+      container.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    }
+  }
+  container.addEventListener('click', async e => {
+    const tabBtn = e.target.closest('[data-admin-radar-tab]');
+    if (tabBtn) { tab = tabBtn.dataset.adminRadarTab; load(); return; }
+    const btn = e.target.closest('[data-admin-radar-action]');
+    if (!btn || btn.disabled) return;
+    const [action, idText] = btn.dataset.adminRadarAction.split(':');
+    const id = +idText;
+    if (action === 'edit' || action === 'edit-cancel') {
+      const form = container.querySelector(`[data-radar-edit="${id}"]`);
+      if (form) form.hidden = action === 'edit-cancel' ? true : !form.hidden;
+      return;
+    }
+    const note = container.querySelector(`[data-radar-note="${id}"]`)?.value.trim() || '';
+    if (action === 'delete' && !confirm('Excluir este item do Radar de vez? O histórico da decisão fica registrado.')) return;
+    if (action === 'cancel' && !confirm('Cancelar este item? Ele sai do calendário e o responsável é avisado.')) return;
+    btn.disabled = true;
+    try {
+      if (action === 'approve' || action === 'reject') {
+        const r = await api(`/admin/radar/${id}/decide`, { method: 'POST',
+          body: { decision: action === 'approve' ? 'aprovado' : 'recusado', note } });
+        setBadges(undefined, undefined, r.pending);
+        document.getElementById('mod-radar-' + id)?.remove();
+        toast(action === 'approve' ? 'Aprovado! Já está no calendário do Radar.' : 'Recusado. O responsável foi avisado.');
+      } else if (action === 'cancel') {
+        await api(`/admin/radar/${id}/cancel`, { method: 'POST', body: { note } });
+        toast('Item cancelado e fora do calendário. O responsável foi avisado.');
+      } else if (action === 'delete') {
+        await api(`/admin/radar/${id}`, { method: 'DELETE' });
+        document.getElementById('mod-radar-' + id)?.remove();
+        toast('Item do Radar excluído.');
+      }
+      load();
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  });
+  container.addEventListener('submit', async e => {
+    const form = e.target.closest('[data-radar-edit]');
+    if (!form) return;
+    e.preventDefault();
+    const id = +form.dataset.radarEdit;
+    const body = Object.fromEntries(new FormData(form));
+    const original = items.find(r => r.id === id);
+    /* capa enviada do aparelho (data URL) não vai no campo: manter a atual */
+    if (!body.cover_url && String(original?.cover_url || '').startsWith('data:'))
+      body.cover_url = original.cover_url;
+    const btn = form.querySelector('button.btn');
+    if (btn) btn.disabled = true;
+    try {
+      await api(`/admin/radar/${id}`, { method: 'PUT', body });
+      toast('Item do Radar atualizado. O responsável foi avisado.');
+      load();
+    } catch (err) { toast(err.message); if (btn) btn.disabled = false; }
+  });
+  load();
+}
 async function viewAdmin() {
   if (!me) return viewAuth();
   try {
@@ -4833,6 +5237,8 @@ async function viewAdmin() {
             <button type="button" class="btn small danger" data-mod-decide="${i.kind}:${i.id}:recusado">Recusar</button>
           </div></article>`).join('')}</div>`
       : `<div class="empty">Nada aguardando aprovação. ${icon('check','icon icon-sm')}</div>`}
+      <h2 class="section">${icon('radar','icon icon-sm')} Radar Literário</h2>
+      <div id="adminRadar"><p class="muted">Carregando o Radar…</p></div>
       <h2 class="section">${icon('flag','icon icon-sm')} Denúncias</h2>
       ${d.reports.length ? `<div class="card"><table><tr><th>Tipo</th><th>Alvo</th><th>Motivo</th><th>Por</th><th>Status</th><th></th></tr>
         ${d.reports.map(r => `<tr><td>${esc(r.target_kind)}</td><td>${r.target_id}</td><td>${esc(r.reason)}</td>
@@ -4845,6 +5251,7 @@ async function viewAdmin() {
           <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
           <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
+    paintAdminRadar(document.getElementById('adminRadar'));
     /* Aprovar/Recusar: clique tratado por delegação no documento
        (ver data-mod-decide no topo) — ligar aqui morria no
        app.innerHTML += logo abaixo. */

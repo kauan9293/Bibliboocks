@@ -27,7 +27,7 @@ const ID_TABLES = new Set(['users','books','shelves','diary','posts','comments',
   'notifications','reports','releases','author_workspace','conversations','messages','rooms','room_posts',
   'polls','poll_options','companions','map_pins','encyclopedia','catalog_requests','catalog_history',
   'editions','highlights','purchase_links','gallery','moods','support_tickets','announcements',
-  'opportunities','extra_materials','verification_requests','activity_log','password_resets','catalog_terms']);
+  'opportunities','extra_materials','verification_requests','activity_log','password_resets','catalog_terms','radar_history']);
 const NOW_PG = "to_char(now() AT TIME ZONE 'utc','YYYY-MM-DD HH24:MI:SS')";
 function pgSql(sql) {
   let s = String(sql);
@@ -1201,6 +1201,109 @@ async function migrateModeration() {
     PRIMARY KEY(message_id,user_id))`);
 }
 
+/* ---------- Radar Literário em calendário (v77) ----------
+   Categorias fixas do calendário; ninguém publica direto — todo
+   envio (inclusive de admin) nasce 'pendente' e só aparece no
+   calendário depois da aprovação no painel. Quem pode enviar:
+   perfis autor/editora/influenciador (regra que já valia) e admin.
+   Estados: pendente/aprovado/recusado/cancelado (cancelado = item
+   aprovado retirado do ar pelo admin, sem apagar o histórico).
+   radar_history guarda quem aprovou/recusou/editou/cancelou e
+   quando (não existia admin_logs; activity_log é genérico).
+   Migração idempotente dos itens antigos: categoria fora da lista
+   (ex.: 'promoção', vazia) vira 'lançamento', 'evento' vira
+   'evento literário' e data vazia/inválida vira a data de criação
+   do item. Nada é apagado. */
+const RADAR_KINDS = ['lançamento', 'pré-venda', 'e-book gratuito', 'lançamento futuro', 'evento literário'];
+const RADAR_ROLES = ['autor', 'editora', 'influenciador'];
+function normRadarKind(v) {
+  const k = String(v || '').trim().toLowerCase();
+  if (k === 'evento') return 'evento literário';
+  return RADAR_KINDS.includes(k) ? k : null;
+}
+function validRadarDate(v, minYear = 2000) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  if (y < minYear || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return (dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d) ? m[0] : null;
+}
+function validHttpUrl(v, max = 500) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  if (s.length > max) return null;
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? s : null;
+  } catch { return null; }
+}
+/* Validação completa do formulário do Radar (servidor impõe).
+   Obrigatórios: título, autor/organizador, categoria, data e
+   sinopse/descrição. Capa (URL http(s) ou upload em data URL
+   reduzido no aparelho), editora/assessoria, link e material de
+   divulgação são opcionais; link/capa, quando vêm, precisam ser
+   http(s) válidos. */
+function validateRadarPayload(body) {
+  const title = esc(body.title).trim().slice(0, 200);
+  if (!title) return { error: 'Informe o nome do livro (ou do evento).' };
+  const author = esc(body.author).trim().slice(0, 160);
+  if (!author) return { error: 'Informe o autor (ou o organizador do evento).' };
+  const kind = normRadarKind(body.kind);
+  if (!kind) return { error: 'Escolha uma categoria válida do Radar.' };
+  const release_date = validRadarDate(body.release_date);
+  if (!release_date) return { error: 'Informe uma data válida (lançamento, início da pré-venda ou do evento).' };
+  const description = esc(body.description).trim().slice(0, 3000);
+  if (!description) return { error: 'Escreva a sinopse (ou a descrição do evento).' };
+  const link = validHttpUrl(body.link);
+  if (link === null) return { error: 'O link de compra/acesso precisa começar com http:// ou https://.' };
+  const publisher = esc(body.publisher).trim().slice(0, 160);
+  const promo_material = esc(body.promo_material).trim().slice(0, 2000);
+  let cover_url = String(body.cover_url || '').trim();
+  if (cover_url) {
+    if (/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(cover_url)) {
+      if (cover_url.length > 800000)
+        return { error: 'A capa enviada ficou grande demais. Tente uma imagem menor.' };
+    } else {
+      const u = validHttpUrl(cover_url);
+      if (u === null) return { error: 'A capa precisa ser uma URL http(s) válida ou uma imagem enviada do aparelho.' };
+      cover_url = u;
+    }
+  }
+  return { fields: { title, author, kind, release_date, description, link, publisher, promo_material, cover_url } };
+}
+async function recordRadarHistory(releaseId, actorId, action, note = '') {
+  try {
+    await dbRun('INSERT INTO radar_history(release_id,actor_id,action,note) VALUES(?,?,?,?)',
+      releaseId, actorId || null, action, String(note || '').slice(0, 500));
+  } catch (e) { console.error('radar_history:', e.message); }
+}
+async function migrateRadarV77() {
+  for (const col of ["cover_url TEXT DEFAULT ''", "publisher TEXT DEFAULT ''",
+                     "promo_material TEXT DEFAULT ''", 'decided_by INTEGER',
+                     "decided_at TEXT DEFAULT ''", "decision_note TEXT DEFAULT ''"]) {
+    try { await dbRun(`ALTER TABLE releases ADD COLUMN ${col}`); } catch {}
+  }
+  await dbExec(`CREATE TABLE IF NOT EXISTS radar_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+    release_id INTEGER, actor_id INTEGER, action TEXT NOT NULL, note TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now')))`);
+  try { await dbRun('CREATE INDEX IF NOT EXISTS idx_releases_radar ON releases(mod_status, release_date)'); } catch {}
+  try { await dbRun('CREATE INDEX IF NOT EXISTS idx_radar_history_release ON radar_history(release_id, id)'); } catch {}
+  const rows = await dbAll('SELECT id,kind,release_date,created_at FROM releases');
+  let fixed = 0;
+  for (const r of rows) {
+    const kind = normRadarKind(r.kind) || 'lançamento';
+    let date = validRadarDate(r.release_date, 1900);
+    if (!date) date = validRadarDate(String(r.created_at || '').slice(0, 10), 1900)
+      || new Date().toISOString().slice(0, 10);
+    if (kind !== r.kind || date !== r.release_date) {
+      await dbRun('UPDATE releases SET kind=?,release_date=? WHERE id=?', kind, date, r.id);
+      fixed++;
+    }
+  }
+  if (fixed) console.log(`Radar v77: ${fixed} item(ns) antigo(s) normalizado(s) (categoria/data padrão, sem apagar nada).`);
+}
+
 /* Índices das consultas quentes (v66): sem eles, cada tela varria as
    tabelas inteiras no Postgres. IF NOT EXISTS = seguro a cada boot. */
 const INDEXES_SQL = `
@@ -1730,6 +1833,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
   await seed();
   await migrateNewClassics();
   await migrateTermsV75();
+  await migrateRadarV77();
 }
 
 /* ---------- utilidades ---------- */
@@ -1952,7 +2056,9 @@ async function pendingModerationItems(onlyAuthorId = null) {
   }));
   for (const [kind, cfg, rows] of perKind) {
     for (const r of rows) {
-      const { title, preview } = modTitlePreview(kind, r);
+      const { title, preview: rawPreview } = modTitlePreview(kind, r);
+      const preview = kind === 'radar'
+        ? `${r.kind} · ${r.release_date}${rawPreview ? ' — ' + rawPreview : ''}` : rawPreview;
       items.push({ kind, label: cfg.label, id: r.id, title, preview,
         author_id: r[cfg.author], author_name: r.author_name, author_username: r.author_username,
         avatar_kind: r.avatar_kind, avatar_biblo_key: r.avatar_biblo_key,
@@ -1973,6 +2079,12 @@ async function decideModeration(kind, id, decision, admin, opts = {}) {
   if (row[cfg.status] !== cfg.pending) return { error: 'Este item já foi decidido.' };
   await dbRun(`UPDATE ${cfg.table} SET ${cfg.status}=? WHERE id=?`, target, id);
   const { title } = modTitlePreview(kind, row);
+  if (kind === 'radar') {
+    await dbRun(`UPDATE releases SET decided_by=?, decided_at=datetime('now'), decision_note=? WHERE id=?`,
+      admin.id, String(opts.note || '').slice(0, 500), id);
+    await recordRadarHistory(id, admin.id,
+      decision === 'aprovado' ? 'aprovado' : 'recusado', opts.note || '');
+  }
   if (kind === 'catalog' && decision === 'aprovado' && row.kind === 'inclusao'
       && !(await dbGet('SELECT 1 FROM books WHERE title=?', row.title))) {
     const info = await dbRun(`INSERT INTO books(title,author,synopsis,isbn,cover_url,created_by,mod_status)
@@ -1982,13 +2094,19 @@ async function decideModeration(kind, id, decision, admin, opts = {}) {
       Number(info.lastInsertRowid), admin.id, 'inclusão aprovada', row.title);
   }
   const authorId = row[cfg.author];
-  if (authorId && authorId !== admin.id && !opts.quietAuthor)
-    await notify(authorId, decision === 'aprovado'
-      ? `Seu conteúdo foi aprovado e já está no ar: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}.`
-      : `Seu conteúdo não foi aprovado desta vez: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}. Ele não aparece para os outros leitores.`,
-      cfg.link, 'moderacao', { actor_id: admin.id,
-        push_title: decision === 'aprovado' ? 'Conteúdo aprovado' : 'Conteúdo não aprovado',
-        push_body: `${cfg.label}${title ? ': ' + title : ''}` });
+  if (authorId && authorId !== admin.id && !opts.quietAuthor) {
+    const noteText = opts.note ? ` Motivo: ${String(opts.note).slice(0, 300)}` : '';
+    const text = kind === 'radar'
+      ? (decision === 'aprovado'
+        ? `Sua divulgação no Radar foi aprovada e já está no calendário: “${title}” (${row.kind}, ${row.release_date}).`
+        : `Sua divulgação no Radar não foi aprovada desta vez: “${title}”. Ela não aparece para os outros leitores.${noteText}`)
+      : (decision === 'aprovado'
+        ? `Seu conteúdo foi aprovado e já está no ar: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}.`
+        : `Seu conteúdo não foi aprovado desta vez: ${cfg.label.toLowerCase()}${title ? ` “${title}”` : ''}. Ele não aparece para os outros leitores.`);
+    await notify(authorId, text, cfg.link, 'moderacao', { actor_id: admin.id,
+      push_title: decision === 'aprovado' ? 'Conteúdo aprovado' : 'Conteúdo não aprovado',
+      push_body: `${cfg.label}${title ? ': ' + title : ''}` });
+  }
   if (kind === 'book' && decision === 'aprovado') {
     const book = await dbGet('SELECT * FROM books WHERE id=?', id);
     const tropeIds = (await dbAll('SELECT trope_id FROM book_tropes WHERE book_id=?', id))
@@ -3454,20 +3572,61 @@ async function api(req, res, url) {
   }
 
   /* radar, busca geral, notificações, salvos, denúncias */
+  /* Radar em calendário (v77): o mês inteiro numa consulta só.
+     Servidor impõe a visibilidade: aprovado para todo mundo;
+     pendente/recusado/cancelado só para quem enviou e para admin —
+     nunca vaza para usuário comum nem visitante, nem pela API.
+     my_items traz os envios da própria pessoa (qualquer estado). */
   if (route === 'radar' && method === 'GET') {
-    return send(res, 200, { releases: (await dbAll(`SELECT r.*, u.name AS creator_name, u.username AS creator_username, ${AVATAR_COLS}
-      FROM releases r LEFT JOIN users u ON u.id=r.created_by ${AVATAR_JOIN}
-      WHERE r.mod_status='aprovado' OR r.created_by=? OR ?=1 ORDER BY r.id DESC`,
-      user?.id || 0, user?.is_admin ? 1 : 0)) });
+    const monthParam = String(url.searchParams.get('month') || '');
+    const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam) ? monthParam
+      : new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo',
+          year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    const kindParam = normRadarKind(url.searchParams.get('kind'));
+    const uid = user?.id || 0, isAdmin = user?.is_admin ? 1 : 0;
+    const cols = `r.id,r.title,r.author,r.release_date,r.kind,r.description,r.link,
+      r.cover_url,r.publisher,r.promo_material,r.mod_status,r.created_by,r.created_at,
+      u.name AS creator_name, u.username AS creator_username, ${AVATAR_COLS}`;
+    const [monthRows, myRows] = await Promise.all([
+      dbAll(`SELECT ${cols} FROM releases r LEFT JOIN users u ON u.id=r.created_by ${AVATAR_JOIN}
+        WHERE substr(r.release_date,1,7)=?
+          AND (r.mod_status='aprovado' OR r.created_by=? OR ?=1)
+          ${kindParam ? 'AND r.kind=?' : ''} ORDER BY r.release_date, r.id`,
+        ...(kindParam ? [month, uid, isAdmin, kindParam] : [month, uid, isAdmin])),
+      user ? dbAll(`SELECT ${cols}, r.decision_note, r.decided_at
+        FROM releases r LEFT JOIN users u ON u.id=r.created_by ${AVATAR_JOIN}
+        WHERE r.created_by=? ORDER BY r.id DESC LIMIT 50`, uid)
+        : Promise.resolve([]),
+    ]);
+    return send(res, 200, { month, categories: RADAR_KINDS,
+      can_submit: !!user && (RADAR_ROLES.includes(user.role) || !!user.is_admin),
+      releases: monthRows, my_items: myRows });
   }
+  /* Envio ao Radar: NINGUÉM publica direto (nem admin). Nasce
+     'pendente', os admins são avisados e o responsável recebe o
+     retorno por notificação interna ao aprovar/recusar. */
   if (route === 'radar' && method === 'POST') {
     if (needAuth()) return;
-    if (!['autor','editora','influenciador'].includes(user.role) && !user.is_admin)
-      return send(res, 403, { error: 'Apenas autores, editoras e influenciadores divulgam no Radar.' });
-    const title = esc(body.title).trim(); if (!title) return send(res, 400, { error: 'Informe o título.' });
-    const info = (await dbRun('INSERT INTO releases(title,author,release_date,kind,description,link,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?)', title, esc(body.author), esc(body.release_date), esc(body.kind) || 'lançamento', esc(body.description), esc(body.link), user.id, modStatusFor(user, 'radar')));
-    const pending = await submitForApproval(user, 'radar', Number(info.lastInsertRowid), title);
-    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
+    if (!RADAR_ROLES.includes(user.role) && !user.is_admin)
+      return send(res, 403, { error: 'Apenas autores, editoras e influenciadores divulgam no Radar. Mude seu tipo de perfil nas configurações.' });
+    const { fields, error } = validateRadarPayload(body);
+    if (error) return send(res, 400, { error });
+    /* envio duplicado (clique repetido/retry) não cria dois itens */
+    const dup = await dbGet(`SELECT id,mod_status,created_at FROM releases
+      WHERE created_by=? AND title=? AND kind=? AND release_date=?
+      ORDER BY id DESC LIMIT 1`, user.id, fields.title, fields.kind, fields.release_date);
+    if (dup && Date.now() - Date.parse(String(dup.created_at).replace(' ', 'T') + 'Z') < 120000)
+      return send(res, 200, { ok: true, duplicate: true, id: dup.id, pending: true,
+        note: 'Esse envio já foi registrado e aguarda aprovação do administrador.' });
+    const info = await dbRun(`INSERT INTO releases(title,author,release_date,kind,description,link,
+      cover_url,publisher,promo_material,created_by,mod_status) VALUES(?,?,?,?,?,?,?,?,?,?,'pendente')`,
+      fields.title, fields.author, fields.release_date, fields.kind, fields.description,
+      fields.link, fields.cover_url, fields.publisher, fields.promo_material, user.id);
+    const id = Number(info.lastInsertRowid);
+    await recordRadarHistory(id, user.id, 'enviado');
+    await notifyAdmins(user, 'Divulgação no Radar', fields.title, `#/admin?mod=radar:${id}`);
+    return send(res, 201, { ok: true, id, pending: true,
+      note: 'Enviado para aprovação! Você será avisado quando entrar no calendário.' });
   }
   if (route === 'search' && method === 'GET') {
     const rawQ = esc(url.searchParams.get('q') || '').trim();
@@ -3680,6 +3839,104 @@ async function api(req, res, url) {
   if (route === 'me/pending' && method === 'GET') {
     if (needAuth()) return;
     return send(res, 200, { items: await pendingModerationItems(user.id) });
+  }
+
+  /* Área administrativa do Radar (v77): pendentes/aprovadas/
+     recusadas/canceladas, editar, cancelar item aprovado, excluir
+     e histórico de decisões. Aprovar/recusar aqui usa a mesma
+     decideModeration da fila geral (e do "Aprovar tudo"), então o
+     histórico é registrado em qualquer caminho. */
+  if (route === 'admin/radar' && method === 'GET') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const statusParam = String(url.searchParams.get('status') || 'pendente');
+    const status = ['pendente', 'aprovado', 'recusado', 'cancelado'].includes(statusParam)
+      ? statusParam : null; /* null = todos */
+    const [countsRow, items] = await Promise.all([
+      dbGet(`SELECT
+        SUM(CASE WHEN mod_status='pendente' THEN 1 ELSE 0 END) AS pendente,
+        SUM(CASE WHEN mod_status='aprovado' THEN 1 ELSE 0 END) AS aprovado,
+        SUM(CASE WHEN mod_status='recusado' THEN 1 ELSE 0 END) AS recusado,
+        SUM(CASE WHEN mod_status='cancelado' THEN 1 ELSE 0 END) AS cancelado
+        FROM releases`),
+      dbAll(`SELECT r.*, u.name AS creator_name, u.username AS creator_username,
+          d.name AS decided_by_name, ${AVATAR_COLS}
+        FROM releases r LEFT JOIN users u ON u.id=r.created_by
+        LEFT JOIN users d ON d.id=r.decided_by ${AVATAR_JOIN}
+        ${status ? 'WHERE r.mod_status=?' : ''}
+        ORDER BY r.release_date DESC, r.id DESC LIMIT 200`,
+        ...(status ? [status] : [])),
+    ]);
+    const counts = { pendente: countsRow.pendente || 0, aprovado: countsRow.aprovado || 0,
+      recusado: countsRow.recusado || 0, cancelado: countsRow.cancelado || 0 };
+    return send(res, 200, { counts, status: status || 'todos', categories: RADAR_KINDS, items });
+  }
+  if (route === 'admin/radar/history' && method === 'GET') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const history = await dbAll(`SELECT h.id,h.release_id,h.action,h.note,h.created_at,
+        u.name AS actor_name, u.username AS actor_username,
+        r.title AS release_title, r.kind AS release_kind, r.release_date
+      FROM radar_history h LEFT JOIN users u ON u.id=h.actor_id
+      LEFT JOIN releases r ON r.id=h.release_id
+      ORDER BY h.id DESC LIMIT 100`);
+    return send(res, 200, { history });
+  }
+  const adminRadarMatch = route.match(/^admin\/radar\/(\d+)(?:\/(decide|cancel))?$/);
+  if (adminRadarMatch) {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    const radarId = +adminRadarMatch[1], action = adminRadarMatch[2] || '';
+    const item = await dbGet('SELECT * FROM releases WHERE id=?', radarId);
+    if (!item) return send(res, 404, { error: 'Item do Radar não encontrado.' });
+    if (action === 'decide' && method === 'POST') {
+      const decision = body.decision === 'aprovado' ? 'aprovado' : 'recusado';
+      const r = await decideModeration('radar', radarId, decision, user,
+        { note: esc(body.note).trim().slice(0, 500) });
+      if (r.error) return send(res, 400, { error: r.error });
+      return send(res, 200, { ok: true, already: !!r.already,
+        pending: (await pendingModerationCount()) });
+    }
+    if (action === 'cancel' && method === 'POST') {
+      if (item.mod_status !== 'aprovado')
+        return send(res, 400, { error: 'Só item aprovado (no ar) pode ser cancelado. Pendente se recusa na fila.' });
+      const note = esc(body.note).trim().slice(0, 500);
+      await dbRun(`UPDATE releases SET mod_status='cancelado', decided_by=?,
+        decided_at=datetime('now'), decision_note=? WHERE id=?`, user.id, note, radarId);
+      await recordRadarHistory(radarId, user.id, 'cancelado', note);
+      if (item.created_by && item.created_by !== user.id)
+        await notify(item.created_by,
+          `Sua divulgação no Radar foi retirada do calendário: “${item.title}” (${item.kind}, ${item.release_date}).${note ? ' Motivo: ' + note : ''}`,
+          '#/radar', 'moderacao', { actor_id: user.id,
+            push_title: 'Divulgação retirada do Radar', push_body: item.title });
+      return send(res, 200, { ok: true, status: 'cancelado' });
+    }
+    if (!action && method === 'PUT') {
+      const { fields, error } = validateRadarPayload(body);
+      if (error) return send(res, 400, { error });
+      await dbRun(`UPDATE releases SET title=?,author=?,release_date=?,kind=?,description=?,
+        link=?,cover_url=?,publisher=?,promo_material=? WHERE id=?`,
+        fields.title, fields.author, fields.release_date, fields.kind, fields.description,
+        fields.link, fields.cover_url, fields.publisher, fields.promo_material, radarId);
+      await recordRadarHistory(radarId, user.id, 'editado');
+      if (item.created_by && item.created_by !== user.id)
+        await notify(item.created_by,
+          `A equipe ajustou sua divulgação no Radar: “${fields.title}” (${fields.kind}, ${fields.release_date}).`,
+          '#/radar', 'moderacao', { actor_id: user.id,
+            push_title: 'Divulgação ajustada', push_body: fields.title });
+      return send(res, 200, { ok: true });
+    }
+    if (!action && method === 'DELETE') {
+      await recordRadarHistory(radarId, user.id, 'excluído', item.title);
+      await dbRun('DELETE FROM releases WHERE id=?', radarId);
+      if (item.created_by && item.created_by !== user.id)
+        await notify(item.created_by,
+          `Sua divulgação no Radar foi removida pela equipe: “${item.title}”.`,
+          '#/radar', 'moderacao', { actor_id: user.id,
+            push_title: 'Divulgação removida', push_body: item.title });
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 405, { error: 'Método não suportado.' });
   }
 
   /* painel administrativo */
@@ -4293,7 +4550,7 @@ async function api(req, res, url) {
     const diary=(await dbAll(`SELECT d.finished_at date,'leitura concluída' kind,b.title FROM diary d JOIN books b ON b.id=d.book_id WHERE d.user_id=? AND d.finished_at<>''`, user.id));
     const posts=(await dbAll(`SELECT substr(created_at,1,10) date,'publicação' kind,substr(text,1,60) title FROM posts WHERE user_id=?`, user.id));
     const moods=(await dbAll(`SELECT substr(created_at,1,10) date,'humor' kind,mood title FROM moods WHERE user_id=?`, user.id));
-    const releases=(await dbAll(`SELECT release_date date,'lançamento' kind,title FROM releases WHERE release_date<>''`));
+    const releases=(await dbAll(`SELECT release_date date,kind,title FROM releases WHERE release_date<>'' AND (mod_status='aprovado' OR created_by=? OR ?=1)`, user.id, user.is_admin?1:0));
     return send(res,200,{events:[...diary,...posts,...moods,...releases].filter(e=>e.date).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,200)});}
   if(route==='saved'&&method==='GET'){if(needAuth())return;
     const items=(await dbAll('SELECT * FROM saved_items WHERE user_id=?', user.id));
