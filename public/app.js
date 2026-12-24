@@ -366,7 +366,7 @@ document.addEventListener('click', async e => {
    servidor de novo. 45s, só leitura, fora chat/notificações/sessão/admin;
    qualquer escrita limpa (menos ações pequenas que não mudam listas). */
 const apiCache = new Map(), apiInflight = new Map();
-const API_NO_CACHE = /^\/(notifications|conversations|me|admin|push)\b|after_id|\/messages|\/leitura\//;
+const API_NO_CACHE = /^\/(notifications|conversations|me|admin|push|clubs)\b|after_id|\/messages|\/leitura\//;
 const API_KEEP_CACHE = /\/(like|follow|read|posicao|prefs|react)/;
 async function api(path, opts = {}) {
   const method = opts.method || 'GET';
@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v67';
+const APP_VERSION = 'v78';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -3868,46 +3868,1219 @@ async function viewCommunity() {
     catch (err) { toast(err.message); } };
   app.querySelectorAll('[data-follow]').forEach(btn => btn.onclick = () => toggleFollow(btn));
 }
+/* ---------- Clubes de Leitura completos (v78) ----------
+   Página interna em abas: Visão geral, Conversa, Leituras,
+   Participantes, Cronograma e Votações. Chat só de texto e só
+   para membros, com polling curto (5s) deduplicando por id e
+   client_msg_id idempotente no servidor (mesmo padrão do chat
+   privado). Regras de voto: um voto por membro, pode trocar
+   enquanto a votação estiver aberta e o resultado parcial fica
+   visível para quem pode ver as votações. */
+let clubState = null;
+function stopClubPolling() {
+  if (clubState?.timer) clearInterval(clubState.timer);
+  clubState = null;
+}
+const CLUB_TABS = [
+  ['geral', 'club', 'Visão geral'], ['conversa', 'message', 'Conversa'],
+  ['leituras', 'shelf', 'Leituras'], ['participantes', 'users', 'Participantes'],
+  ['cronograma', 'calendar', 'Cronograma'], ['votacoes', 'target', 'Votações'],
+];
+const CLUB_ROLE_LABEL = { criador: 'Criador(a)', admin: 'Admin do clube',
+  moderador: 'Moderador(a)', membro: 'Membro' };
+const CLUB_BOOK_STATUS_LABEL = { atual: 'Leitura atual', proxima: 'Próxima leitura',
+  lido: 'Já lido' };
+const CLUB_GOAL_LABEL = { meta: 'Meta', discussao: 'Discussão',
+  encontro: 'Encontro virtual', final: 'Discussão final', outro: 'Cronograma' };
+const clubRoleBadge = role => role
+  ? ` <span class="badge club-role-badge club-role-${esc(role)}">${icon(role === 'membro' ? 'user' : 'shield', 'icon icon-sm')} ${esc(CLUB_ROLE_LABEL[role] || role)}</span>` : '';
+const clubPrivacyBadge = c => c.privacy === 'privado'
+  ? `<span class="badge club-privacy-badge">${icon('lock', 'icon icon-sm')} Privado</span>`
+  : `<span class="badge club-privacy-badge">${icon('users', 'icon icon-sm')} Público</span>`;
+const clubDateLabel = iso => {
+  if (!iso) return '';
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return esc(iso);
+  return new Date(y, m - 1, d).toLocaleDateString('pt-BR',
+    { day: '2-digit', month: 'short', year: 'numeric' });
+};
+const clubDateTimeLabel = iso => {
+  if (!iso) return '';
+  const [date, time] = String(iso).split('T');
+  return clubDateLabel(date) + (time ? ' às ' + time.slice(0, 5) : '');
+};
+const clubPersonHtml = p => `<span class="name-with-badges club-person">
+  <strong>${userLink(p)}</strong>${profileBadgesHtml(p)}${clubRoleBadge(p.club_role)}
+  ${p.is_admin ? adminBadge(p) : ''}</span>
+  <span class="muted small club-username">@${esc(p.username || '')}</span>`;
+function clubBookPickerHtml(id, label) {
+  return `<div class="field club-book-picker" data-book-picker="${id}">
+    <label>${esc(label)}</label>
+    <div class="chat-search">${icon('search', 'icon icon-sm')}
+      <input type="search" data-picker-search placeholder="Buscar no catálogo por título ou autor…"
+        aria-label="Buscar livro no catálogo"></div>
+    <div data-picker-selected class="club-picker-selected" hidden></div>
+    <div data-picker-results class="club-picker-results"></div>
+  </div>`;
+}
+function bindClubBookPicker(root, id, onPick) {
+  const box = root.querySelector(`[data-book-picker="${id}"]`);
+  if (!box) return { get: () => null, clear: () => {} };
+  const input = box.querySelector('[data-picker-search]');
+  const results = box.querySelector('[data-picker-results]');
+  const selectedBox = box.querySelector('[data-picker-selected]');
+  let selected = null, timer = null;
+  const paintSelected = () => {
+    selectedBox.hidden = !selected;
+    selectedBox.innerHTML = selected ? `${coverImg(selected, 'club-picker-cover')}
+      <span class="club-picker-main"><strong>${esc(selected.title)}</strong>
+      <span class="muted small">${esc(selected.author || '')}</span></span>
+      <button type="button" class="btn small secondary" data-picker-clear>Trocar</button>` : '';
+    selectedBox.querySelector('[data-picker-clear]')?.addEventListener('click', () => {
+      selected = null; paintSelected(); input.focus(); onPick?.(null);
+    });
+  };
+  const search = async () => {
+    const q = input.value.trim();
+    if (q.length < 2) { results.innerHTML = ''; return; }
+    try {
+      const { books } = await api('/books?q=' + encodeURIComponent(q));
+      if (input.value.trim() !== q) return;
+      results.innerHTML = books.slice(0, 8).map(b => `
+        <button type="button" class="club-picker-item" data-picker-book="${b.id}">
+          ${coverImg(b, 'club-picker-cover')}
+          <span class="club-picker-main"><strong>${esc(b.title)}</strong>
+          <span class="muted small">${esc(b.author || '')}${b.pages ? ' · ' + b.pages + ' páginas' : ''}</span></span>
+        </button>`).join('')
+        || '<p class="muted small">Nenhum livro do catálogo com esse nome.</p>';
+      results.querySelectorAll('[data-picker-book]').forEach(btn => {
+        btn.onclick = () => {
+          selected = books.find(b => b.id === +btn.dataset.pickerBook) || null;
+          results.innerHTML = ''; input.value = '';
+          paintSelected(); onPick?.(selected);
+        };
+      });
+    } catch (e) { results.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 300); });
+  return { get: () => selected,
+    clear: () => { selected = null; paintSelected(); },
+    set: book => { selected = book; paintSelected(); } };
+}
+async function clubJoinAction(club, btn) {
+  if (!me) { location.hash = '#/entrar'; return; }
+  if (btn) btn.disabled = true;
+  try {
+    if (club.joined) {
+      if (!confirm(`Sair do clube “${club.name}”?`)) { if (btn) btn.disabled = false; return; }
+      await api(`/clubs/${club.id}/leave`, { method: 'POST', body: {} });
+      toast('Você saiu do clube.');
+    } else {
+      const r = await api(`/clubs/${club.id}/join`, { method: 'POST', body: {} });
+      toast(r.note || 'Você entrou no clube!');
+    }
+    render();
+  } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
+}
+const clubJoinBtnHtml = c => !me
+  ? `<a class="btn small" href="#/entrar">Entrar para participar</a>`
+  : c.joined
+    ? (c.is_creator ? '' : `<button type="button" class="btn small secondary" data-club-join="${c.id}">Sair do clube</button>`)
+    : c.request_status === 'pendente'
+      ? `<span class="badge gold">${icon('clock', 'icon icon-sm')} Solicitação enviada</span>`
+      : `<button type="button" class="btn small" data-club-join="${c.id}">${
+          c.privacy === 'privado' ? 'Solicitar entrada' : 'Entrar no clube'}</button>`;
+
 async function viewClubs() {
-  const [{ clubs }, { books }] = await Promise.all([api('/clubs'), api('/books')]);
-  app.innerHTML = `<h1>${icon('users','icon icon-sm')} Clubes de Leitura</h1>
-    ${clubs.length ? `<div class="clubs-grid">${clubs.map(c => `<div class="card">
-      <strong>${esc(c.name)}</strong> ${c.is_official ? `<span class="badge gold">${icon('star','icon icon-sm')} Clube oficial</span>` : ''}${pendingBadge(c)}
-      <span class="muted small">· ${c.members} membros · criado por ${userLink({ id: c.owner_id, name: c.owner_name, username: c.owner_username })}</span>
-      <p>${esc(c.description)}</p>
-      ${c.book_title ? `<p class="small">${icon('club','icon icon-sm')} Leitura atual: <strong>${esc(c.book_title)}</strong></p>` : ''}
-      ${c.schedule ? `<p class="small muted">${icon('calendar','icon icon-sm')} ${esc(c.schedule)}</p>` : ''}
-      <div class="actions">${me ? `<button class="btn small ${c.joined ? 'secondary' : ''}" data-join="${c.id}">
-        ${c.joined ? 'Sair do clube' : 'Entrar no clube'}</button>` : ''}
-      <button class="btn small secondary" data-club-talk="${c.id}">${icon('message','icon icon-sm')} Conversa do clube</button></div>
-      <div id="club-talk-${c.id}"></div></div>`).join('')}</div>`
+  const { clubs } = await api('/clubs');
+  app.innerHTML = `<h1>${icon('users', 'icon icon-sm')} Clubes de Leitura</h1>
+    <p class="muted">Leia junto com outras pessoas: conversa só de texto, biblioteca
+      coletiva, progresso, cronograma e votação do próximo livro.</p>
+    ${clubs.length ? `<div class="clubs-grid">${clubs.map(c => `<div class="card club-card">
+      <div class="club-card-head"><strong class="club-card-name">${esc(c.name)}</strong>
+        ${c.is_official ? `<span class="badge gold">${icon('star', 'icon icon-sm')} Clube oficial</span>` : ''}
+        ${clubPrivacyBadge(c)}${pendingBadge(c)}</div>
+      <span class="muted small">${c.members} ${c.members === 1 ? 'membro' : 'membros'} ·
+        criado por <span class="name-with-badges">${userLink({ id: c.owner_id, name: c.owner_name, username: c.owner_username, role: c.owner_role, is_founder: c.owner_is_founder, is_verified: c.owner_is_verified })}${profileBadgesHtml({ role: c.owner_role, is_founder: c.owner_is_founder, is_verified: c.owner_is_verified })}</span></span>
+      ${c.joined ? `<span class="badge">${icon('check', 'icon icon-sm')} Você participa${c.my_role ? ' · ' + esc(CLUB_ROLE_LABEL[c.my_role] || c.my_role) : ''}</span>` : ''}
+      <p class="club-card-desc">${esc(c.description)}</p>
+      ${c.current_book ? `<p class="small club-current-line">${icon('club', 'icon icon-sm')}
+        Leitura atual: <strong>${esc(c.current_book.title)}</strong>
+        ${c.current_book.author ? `<span class="muted">de ${esc(c.current_book.author)}</span>` : ''}</p>` : ''}
+      <div class="actions">
+        <a class="btn small ${c.joined ? '' : 'secondary'}" href="#/clubes/${c.id}">${icon('club', 'icon icon-sm')} Abrir clube</a>
+        ${clubJoinBtnHtml(c)}
+      </div></div>`).join('')}</div>`
     : '<div class="empty"><img class="logo-img empty-logo" alt="">Nenhum clube ainda. Crie o primeiro!</div>'}
-    ${me ? `<div class="card"><h2 style="margin-top:0">${icon('plus','icon icon-sm')} Criar clube</h2><form id="clubForm">
-      <div class="field"><label>Nome*</label><input name="name" required></div>
-      <div class="field"><label>Descrição</label><textarea name="description"></textarea></div>
-      <div class="row"><div class="field"><label>Livro atual</label><select name="current_book_id"><option value="">—</option>
-        ${books.map(b => `<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></div>
-      <div class="field"><label>Cronograma</label><input name="schedule" placeholder="ex.: 2 capítulos por semana"></div></div>
-      <button class="btn">Criar clube</button></form></div>` : ''}`;
-  app.querySelectorAll('[data-join]').forEach(btn => btn.onclick = async () => {
-    await api(`/clubs/${btn.dataset.join}/join`, { method: 'POST' }); render(); });
-  app.querySelectorAll('[data-club-talk]').forEach(btn => btn.onclick = async () => {
-    const box = document.getElementById('club-talk-' + btn.dataset.clubTalk);
-    const { posts } = await api(`/clubs/${btn.dataset.clubTalk}/posts`);
-    box.innerHTML = posts.map(p => `<div class="comment-row">${avatarHtml(p, 30)}<p class="small"><span class="name-with-badges"><strong>${userLink(p)}</strong>${profileBadgesHtml(p)}</span> <span class="muted">@${esc(p.username)}</span>${pendingBadge(p)}<br>${linkify(p.text)}</p></div>`).join('')
-      + (me ? `<form data-club-form="${btn.dataset.clubTalk}" class="row" style="margin-top:.5rem">
-          <input name="text" placeholder="Mensagem para o clube…" required>
-          <button class="btn small" style="flex:none">Enviar</button></form>` : '');
-    const form = box.querySelector('form');
-    if (form) form.onsubmit = async e => { e.preventDefault();
-      try { const r = await api(`/clubs/${btn.dataset.clubTalk}/posts`, { method: 'POST', body: { text: form.text.value } });
-        if (r.note) toast(r.note); render(); }
-      catch (err) { toast(err.message); } }; });
+    ${me ? `<div class="card"><h2 style="margin-top:0">${icon('plus', 'icon icon-sm')} Criar clube</h2>
+      <form id="clubForm">
+      <div class="field"><label>Nome*</label><input name="name" required maxlength="120"></div>
+      <div class="field"><label>Descrição</label><textarea name="description" maxlength="2000"
+        placeholder="Sobre o que é o clube, que tipo de leitura vocês fazem…"></textarea></div>
+      <div class="field"><label>Regras do clube</label><textarea name="rules" maxlength="3000"
+        placeholder="Ex.: sem spoiler sem aviso, respeito nas discussões, metas semanais…"></textarea></div>
+      <div class="row">
+        <div class="field"><label>Privacidade</label><select name="privacy">
+          <option value="publico">Público — qualquer pessoa entra direto</option>
+          <option value="privado">Privado — entrada só com aprovação</option></select></div>
+        <div class="field"><label>Cronograma geral (opcional)</label>
+          <input name="schedule" maxlength="500" placeholder="ex.: um livro por mês"></div>
+      </div>
+      ${clubBookPickerHtml('clubCreateBook', 'Leitura atual (opcional, do catálogo)')}
+      <button class="btn">Criar clube</button></form></div>`
+    : '<div class="empty"><a href="#/entrar">Entre</a> para criar um clube ou participar de um.</div>'}`;
+  const byId = new Map(clubs.map(c => [c.id, c]));
+  app.querySelectorAll('[data-club-join]').forEach(btn => {
+    btn.onclick = () => clubJoinAction(byId.get(+btn.dataset.clubJoin), btn);
+  });
   const form = document.getElementById('clubForm');
-  if (form) form.onsubmit = async e => { e.preventDefault();
-    const body = Object.fromEntries(new FormData(form)); body.current_book_id = +body.current_book_id || null;
-    try { const r = await api('/clubs', { method: 'POST', body }); toast(r.note || 'Clube criado!'); render(); }
-    catch (err) { toast(err.message); } };
+  if (form) {
+    const picker = bindClubBookPicker(form, 'clubCreateBook');
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button[type="submit"], button.btn');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      body.current_book_id = picker.get()?.id || null;
+      try {
+        const r = await api('/clubs', { method: 'POST', body });
+        toast(r.note || 'Clube criado!');
+        location.hash = '#/clubes/' + r.id;
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  }
+}
+
+async function viewClubDetail(id, params) {
+  const detail = await api('/clubs/' + id);
+  const club = detail.club;
+  const tabParam = params?.get('aba') || 'geral';
+  clubState = { id: +id, detail, club,
+    tab: CLUB_TABS.some(([k]) => k === tabParam) ? tabParam : 'geral',
+    timer: null, sending: false, replyTo: null, shareBook: null,
+    spoilerRevealed: new Set(), messages: [], pinned: [], chatSignature: '' };
+  app.innerHTML = `
+    <p class="small"><a href="#/clubes">${icon('back', 'icon icon-sm')} Todos os clubes</a></p>
+    <div class="card club-hero">
+      <div class="club-card-head"><h1 class="club-hero-name">${esc(club.name)}</h1>
+        ${club.is_official ? `<span class="badge gold">${icon('star', 'icon icon-sm')} Clube oficial</span>` : ''}
+        ${clubPrivacyBadge(club)}${pendingBadge(club)}
+        ${club.joined ? clubRoleBadge(club.my_role) : ''}</div>
+      <p class="muted small">${club.members} ${club.members === 1 ? 'membro' : 'membros'} ·
+        criado por <span class="name-with-badges">${userLink({ id: club.owner_id, name: club.owner_name, username: club.owner_username, role: club.owner_role, is_founder: club.owner_is_founder, is_verified: club.owner_is_verified })}${profileBadgesHtml({ role: club.owner_role, is_founder: club.owner_is_founder, is_verified: club.owner_is_verified })}</span>
+        <span class="club-username">@${esc(club.owner_username)}</span></p>
+      ${club.description ? `<p>${esc(club.description)}</p>` : ''}
+      <div class="actions" id="clubHeroActions">${clubJoinBtnHtml(club)}</div>
+    </div>
+    <nav class="club-tabs" role="tablist" aria-label="Áreas do clube">
+      ${CLUB_TABS.map(([key, ic, label]) => `
+        <button type="button" role="tab" class="club-tab${clubState.tab === key ? ' active' : ''}"
+          data-club-tab="${key}" aria-selected="${clubState.tab === key}">
+          ${icon(ic, 'icon icon-sm')} ${label}${
+            key === 'participantes' && detail.requests_pending
+              ? ` <span class="club-tab-count">${detail.requests_pending}</span>` : ''}</button>`).join('')}
+    </nav>
+    <section id="clubTabContent" class="club-tab-content" aria-live="polite">
+      <div class="loading"><div class="skeleton" style="height:140px"></div></div>
+    </section>`;
+  document.getElementById('clubHeroActions')
+    ?.querySelector('[data-club-join]')?.addEventListener('click', e =>
+      clubJoinAction(club, e.currentTarget));
+  app.querySelectorAll('[data-club-tab]').forEach(btn => {
+    btn.onclick = () => {
+      if (!clubState || clubState.tab === btn.dataset.clubTab) return;
+      clubState.tab = btn.dataset.clubTab;
+      app.querySelectorAll('[data-club-tab]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+      try { history.replaceState(null, '',
+        `#/clubes/${clubState.id}?aba=${clubState.tab}`); } catch {}
+      loadClubTab();
+    };
+  });
+  await loadClubTab();
+}
+async function loadClubTab() {
+  const box = document.getElementById('clubTabContent');
+  if (!box || !clubState) return;
+  if (clubState.timer) { clearInterval(clubState.timer); clubState.timer = null; }
+  box.innerHTML = '<div class="loading"><div class="skeleton" style="height:140px"></div></div>';
+  try {
+    if (clubState.tab === 'geral') await clubTabOverview(box);
+    else if (clubState.tab === 'conversa') await clubTabChat(box);
+    else if (clubState.tab === 'leituras') await clubTabBooks(box);
+    else if (clubState.tab === 'participantes') await clubTabMembers(box);
+    else if (clubState.tab === 'cronograma') await clubTabSchedule(box);
+    else if (clubState.tab === 'votacoes') await clubTabPolls(box);
+  } catch (e) {
+    box.innerHTML = `<div class="empty">${icon('lock', 'icon icon-sm')} ${esc(e.message)}</div>`;
+  }
+}
+const clubLockedHtml = (club, what) => `<div class="empty">
+  ${icon('lock', 'icon icon-sm')}
+  <p><strong>${esc(what)} ${club.privacy === 'privado' ? 'de um clube privado' : 'deste clube'}
+    só aparece para quem participa.</strong></p>
+  <p class="muted small">${club.privacy === 'privado'
+    ? 'Solicite entrada e aguarde a aprovação de um admin do clube.'
+    : 'Entre no clube para participar.'}</p>
+  <div class="actions" style="justify-content:center">${clubJoinBtnHtml(club)}</div></div>`;
+function bindClubLocked(box) {
+  box.querySelector('[data-club-join]')?.addEventListener('click', e =>
+    clubJoinAction(clubState.club, e.currentTarget));
+}
+async function clubTabOverview(box) {
+  const { club, current_reading: current, pinned, requests_pending: requests } =
+    clubState.detail;
+  box.innerHTML = `
+    ${pinned?.length ? `<div class="card club-announcements">
+      <h2>${icon('megaphone', 'icon icon-sm')} Comunicados e fixadas</h2>
+      ${pinned.map(m => `<div class="club-pinned-item">
+        <span class="name-with-badges"><strong>${userLink(m)}</strong>${profileBadgesHtml(m)}${clubRoleBadge(m.club_role)}</span>
+        ${m.kind === 'comunicado' ? `<span class="badge gold">${icon('megaphone', 'icon icon-sm')} Comunicado oficial</span>` : ''}
+        <p>${m.is_spoiler && !clubState.spoilerRevealed.has(m.id)
+          ? `<button type="button" class="btn small secondary" data-club-spoiler="${m.id}">${icon('warning', 'icon icon-sm')} Spoiler — tocar para revelar</button>`
+          : linkify(m.text)}</p></div>`).join('')}
+    </div>` : ''}
+    <div class="club-overview-grid">
+      <div class="card">
+        <h2>${icon('club', 'icon icon-sm')} Sobre o clube</h2>
+        <p>${esc(club.description || 'Sem descrição ainda.')}</p>
+        ${club.schedule ? `<p class="small muted">${icon('calendar', 'icon icon-sm')} ${esc(club.schedule)}</p>` : ''}
+        <h3>${icon('shield', 'icon icon-sm')} Regras</h3>
+        <p class="club-rules">${esc(club.rules || 'Nenhuma regra registrada ainda.')}</p>
+        ${club.can_manage && requests ? `<p class="small"><strong>${requests}</strong>
+          ${requests === 1 ? 'solicitação de entrada aguardando' : 'solicitações de entrada aguardando'}
+          na aba Participantes.</p>` : ''}
+      </div>
+      <div class="card">
+        <h2>${icon('book', 'icon icon-sm')} Leitura atual</h2>
+        ${current ? `<div class="club-current-book">
+            ${coverImg(current.book, 'club-current-cover')}
+            <div class="club-picker-main">
+              <strong>${esc(current.book.title)}</strong>
+              <span class="muted small">${esc(current.book.author || '')}</span>
+              ${current.start_date || current.end_date ? `<span class="small muted">
+                ${current.start_date ? 'Início: ' + clubDateLabel(current.start_date) : ''}
+                ${current.end_date ? ' · Prazo: ' + clubDateLabel(current.end_date) : ''}</span>` : ''}
+              <span class="small">${current.participants} participando ·
+                média de ${current.avg_percent}% · ${current.completed} concluíram</span>
+              ${current.my_progress ? `<span class="small">Seu progresso: ${current.my_progress.percent}%</span>` : ''}
+              <div class="actions">
+                <a class="btn small secondary" href="#/livro/${current.book.id}">Ver livro</a>
+                <button type="button" class="btn small" data-club-goto="leituras">Abrir leituras</button>
+              </div>
+            </div></div>`
+          : club.current_book ? `<div class="club-current-book">
+              ${coverImg(club.current_book, 'club-current-cover')}
+              <div class="club-picker-main"><strong>${esc(club.current_book.title)}</strong>
+              <span class="muted small">${esc(club.current_book.author || '')}</span>
+              <div class="actions"><a class="btn small secondary" href="#/livro/${club.current_book.id}">Ver livro</a></div>
+              </div></div>`
+          : '<p class="muted">Nenhuma leitura atual definida ainda.</p>'}
+      </div>
+    </div>
+    ${club.can_manage ? `<div class="card">
+      <h2>${icon('gear', 'icon icon-sm')} Administração do clube</h2>
+      <p class="muted small">Editar informações e regras, privacidade e cronograma geral.
+        Papéis, solicitações e participação ficam em Participantes; leituras,
+        cronograma e votações têm seus controles nas próprias abas.</p>
+      <form id="clubEditForm">
+        <div class="field"><label>Nome*</label>
+          <input name="name" required maxlength="120" value="${esc(club.name)}"></div>
+        <div class="field"><label>Descrição</label>
+          <textarea name="description" maxlength="2000">${esc(club.description)}</textarea></div>
+        <div class="field"><label>Regras do clube</label>
+          <textarea name="rules" maxlength="3000">${esc(club.rules)}</textarea></div>
+        <div class="row">
+          <div class="field"><label>Privacidade</label><select name="privacy">
+            <option value="publico"${club.privacy === 'publico' ? ' selected' : ''}>Público — entrada direta</option>
+            <option value="privado"${club.privacy === 'privado' ? ' selected' : ''}>Privado — entrada com aprovação</option>
+          </select></div>
+          <div class="field"><label>Cronograma geral</label>
+            <input name="schedule" maxlength="500" value="${esc(club.schedule)}"></div>
+        </div>
+        <button class="btn">Salvar informações</button>
+      </form></div>` : ''}`;
+  box.querySelectorAll('[data-club-goto]').forEach(btn => {
+    btn.onclick = () => app.querySelector(`[data-club-tab="${btn.dataset.clubGoto}"]`)?.click();
+  });
+  box.querySelectorAll('[data-club-spoiler]').forEach(btn => {
+    btn.onclick = () => { clubState.spoilerRevealed.add(+btn.dataset.clubSpoiler); loadClubTab(); };
+  });
+  const form = box.querySelector('#clubEditForm');
+  if (form) form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button.btn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api('/clubs/' + clubState.id,
+        { method: 'PUT', body: Object.fromEntries(new FormData(form)) });
+      toast('Informações do clube salvas!');
+      render();
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
+}
+
+function clubMessageHtml(m) {
+  const club = clubState.club;
+  const mine = me && m.user_id === me.id;
+  const canDelete = mine || club.can_moderate_chat;
+  const revealed = clubState.spoilerRevealed.has(m.id);
+  const reactions = (m.reactions || []).length ? `<span class="chat-reactions">${
+    m.reactions.map(r => `<button type="button"
+      class="chat-reaction${m.my_reaction === r.emoji ? ' mine' : ''}"
+      data-club-reaction-who="${esc(r.users.map(u => u.name).join(', '))}"
+      title="${esc(r.users.map(u => u.name).join(', '))}">${r.emoji}${r.count > 1 ? ' ' + r.count : ''}</button>`).join('')}</span>` : '';
+  return `<article class="club-msg${m.kind === 'comunicado' ? ' club-msg-announcement' : ''}${mine ? ' mine' : ''}"
+      data-club-msg="${m.id}">
+    ${avatarHtml(m, 36)}
+    <div class="club-msg-main">
+      <div class="club-msg-head">${clubPersonHtml(m)}
+        ${m.kind === 'comunicado' ? `<span class="badge gold">${icon('megaphone', 'icon icon-sm')} Comunicado oficial</span>` : ''}
+        ${m.is_pinned ? `<span class="badge">${icon('pin', 'icon icon-sm')} Fixada</span>` : ''}
+        ${pendingBadge(m)}
+        <time class="muted small">${chatTime(m.created_at)}</time></div>
+      ${m.reply_to ? `<div class="club-reply-quote">
+        <strong>${esc(m.reply_to.author_name || 'Mensagem')}</strong>
+        <span>${m.reply_to.is_deleted ? 'Mensagem removida' : esc(m.reply_to.text)}</span></div>` : ''}
+      ${m.is_deleted ? '<p class="muted small"><em>Mensagem removida.</em></p>'
+        : m.is_spoiler && !revealed
+          ? `<button type="button" class="club-spoiler" data-club-act="spoiler" data-id="${m.id}">
+              ${icon('warning', 'icon icon-sm')} Spoiler oculto — tocar para revelar</button>`
+          : `${m.text ? `<p class="club-msg-text">${linkify(m.text)}</p>` : ''}
+             ${m.book ? `<a class="club-shared-book" href="#/livro/${m.book.id}">
+               ${coverImg(m.book, 'club-shared-cover')}
+               <span class="club-picker-main"><strong>${esc(m.book.title)}</strong>
+               <span class="muted small">${esc(m.book.author || '')}${m.book.pages ? ' · ' + m.book.pages + ' páginas' : ''}</span>
+               <span class="small">Livro do catálogo — tocar para abrir</span></span></a>` : ''}`}
+      ${reactions}
+      ${!m.is_deleted ? `<div class="club-msg-actions">
+        <button type="button" data-club-act="reply" data-id="${m.id}">${icon('comment', 'icon icon-sm')} Responder</button>
+        <button type="button" data-club-act="react" data-id="${m.id}" aria-label="Reagir">${icon('smile', 'icon icon-sm')} Reagir</button>
+        ${club.can_moderate_chat ? `<button type="button" data-club-act="pin" data-id="${m.id}">
+          ${icon('pin', 'icon icon-sm')} ${m.is_pinned ? 'Desafixar' : 'Fixar'}</button>` : ''}
+        ${!mine ? `<button type="button" data-club-act="report" data-id="${m.id}">${icon('flag', 'icon icon-sm')} Denunciar</button>` : ''}
+        ${canDelete ? `<button type="button" data-club-act="delete" data-id="${m.id}">${icon('trash', 'icon icon-sm')} Excluir</button>` : ''}
+      </div><div class="club-react-bar" data-club-react-bar="${m.id}" hidden></div>` : ''}
+    </div></article>`;
+}
+function paintClubMessages(scroll = false) {
+  const box = document.getElementById('clubMessages');
+  const pinnedBox = document.getElementById('clubPinned');
+  if (!box || !clubState) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 180;
+  box.innerHTML = clubState.messages.length
+    ? clubState.messages.map(clubMessageHtml).join('')
+    : `<div class="chat-empty">${icon('message', 'icon section-ic')}
+       <p>Sem mensagens ainda.</p><p class="muted small">Escreva a primeira aqui embaixo.</p></div>`;
+  if (pinnedBox) {
+    pinnedBox.hidden = !clubState.pinned.length;
+    pinnedBox.innerHTML = clubState.pinned.length ? `
+      <strong>${icon('pin', 'icon icon-sm')} Fixadas</strong>
+      ${clubState.pinned.map(m => `<button type="button" class="club-pinned-link"
+        data-club-jump="${m.id}"><span>${m.kind === 'comunicado' ? 'Comunicado: ' : ''}${
+          m.is_spoiler && !clubState.spoilerRevealed.has(m.id)
+            ? 'Spoiler oculto' : esc(String(m.text || m.book?.title || '').slice(0, 90))}</span>
+        <span class="muted small">${esc(m.name || '')}</span></button>`).join('')}` : '';
+    pinnedBox.querySelectorAll('[data-club-jump]').forEach(btn => {
+      btn.onclick = () => document.querySelector(
+        `[data-club-msg="${btn.dataset.clubJump}"]`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+  if (scroll || nearBottom) box.scrollTop = box.scrollHeight;
+}
+async function refreshClubChat(first = false) {
+  if (!clubState || clubState.tab !== 'conversa' || document.hidden && !first) return;
+  const { posts, pinned } = await api(`/clubs/${clubState.id}/posts`);
+  if (!clubState || clubState.tab !== 'conversa') return;
+  const signature = JSON.stringify([
+    posts.map(m => [m.id, m.is_deleted, m.is_pinned, m.reactions, m.my_reaction]),
+    pinned.map(m => m.id)]);
+  if (!first && signature === clubState.chatSignature) return;
+  clubState.chatSignature = signature;
+  clubState.messages = posts;
+  clubState.pinned = pinned;
+  paintClubMessages(first);
+}
+async function clubTabChat(box) {
+  const club = clubState.club;
+  if (!club.can_view_chat) {
+    box.innerHTML = clubLockedHtml(club, 'A conversa');
+    bindClubLocked(box);
+    return;
+  }
+  box.innerHTML = `<div class="card club-chat-card">
+    <div class="club-chat-head"><h2>${icon('message', 'icon icon-sm')} Conversa do clube</h2>
+      <span class="muted small">Só texto — sem fotos, vídeos, arquivos ou GIFs.
+        Atualiza sozinha a cada poucos segundos.</span></div>
+    <div id="clubPinned" class="club-pinned" hidden></div>
+    <div id="clubMessages" class="club-messages" aria-live="polite"></div>
+    <div id="clubReplyBar" class="club-reply-bar" hidden></div>
+    <div id="clubShareBox" hidden></div>
+    <div id="clubEmojiPanel" class="chat-emoji-panel" hidden></div>
+    <form id="clubChatForm" class="club-composer">
+      <textarea id="clubChatInput" rows="2" maxlength="2000"
+        placeholder="Escreva para o clube…" aria-label="Escreva para o clube"></textarea>
+      <div class="club-composer-row">
+        <button type="button" class="btn small secondary" id="clubEmojiBtn"
+          aria-expanded="false">${icon('smile', 'icon icon-sm')} Emoji</button>
+        <button type="button" class="btn small secondary" id="clubShareBtn">
+          ${icon('book', 'icon icon-sm')} Compartilhar livro</button>
+        <label class="club-check"><input type="checkbox" id="clubSpoilerCheck">
+          Marcar como spoiler</label>
+        ${club.can_moderate_chat ? `<label class="club-check">
+          <input type="checkbox" id="clubAnnouncementCheck"> Comunicado oficial</label>` : ''}
+        <button type="submit" class="btn small club-send" id="clubSendBtn">
+          ${icon('send', 'icon icon-sm')} Enviar</button>
+      </div>
+    </form></div>`;
+  const input = box.querySelector('#clubChatInput');
+  const form = box.querySelector('#clubChatForm');
+  const sendBtn = box.querySelector('#clubSendBtn');
+  const replyBar = box.querySelector('#clubReplyBar');
+  const paintReply = () => {
+    replyBar.hidden = !clubState.replyTo;
+    replyBar.innerHTML = clubState.replyTo ? `
+      <span>Respondendo a <strong>${esc(clubState.replyTo.name || '')}</strong>:
+        ${esc(String(clubState.replyTo.text || '').slice(0, 90))}</span>
+      <button type="button" class="btn small secondary" id="clubReplyCancel">Cancelar</button>` : '';
+    replyBar.querySelector('#clubReplyCancel')?.addEventListener('click', () => {
+      clubState.replyTo = null; paintReply();
+    });
+  };
+  let sharePicker = null;
+  box.querySelector('#clubShareBtn').onclick = () => {
+    const shareBox = box.querySelector('#clubShareBox');
+    shareBox.hidden = !shareBox.hidden;
+    if (!shareBox.hidden && !sharePicker) {
+      shareBox.innerHTML = clubBookPickerHtml('clubShareBook', 'Livro do catálogo para compartilhar');
+      sharePicker = bindClubBookPicker(shareBox, 'clubShareBook',
+        book => { clubState.shareBook = book; });
+    }
+  };
+  const emojiPanel = box.querySelector('#clubEmojiPanel');
+  const EMOJIS = '😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😴 😢 😭 😡 🥰 😇 🙃 😅 😋 🤩 🥳 👍 👎 👏 🙏 💪 👋 🤝 ✌️ ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💖 ✨ ⭐ 🌙 🔥 📚 📖 ✍️ ☕ 🎧 🦊 🐺 🦉 🐱 🌸';
+  emojiPanel.innerHTML = `<div class="chat-emoji-grid">${EMOJIS.split(' ').map(e =>
+    `<button type="button" data-club-emoji="${e}" aria-label="Inserir ${e}">${e}</button>`).join('')}</div>`;
+  box.querySelector('#clubEmojiBtn').onclick = e => {
+    emojiPanel.hidden = !emojiPanel.hidden;
+    e.currentTarget.setAttribute('aria-expanded', String(!emojiPanel.hidden));
+    if (!emojiPanel.hidden) input.focus();
+  };
+  emojiPanel.querySelectorAll('[data-club-emoji]').forEach(btn => {
+    btn.onclick = () => {
+      const start = input.selectionStart ?? input.value.length;
+      input.value = input.value.slice(0, start) + btn.dataset.clubEmoji
+        + input.value.slice(input.selectionEnd ?? start);
+      input.focus();
+    };
+  });
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (clubState.sending) return;
+    const text = input.value.trim();
+    if (!text && !clubState.shareBook) { toast('Escreva uma mensagem ou compartilhe um livro.'); return; }
+    clubState.sending = true;
+    sendBtn.disabled = true;
+    const clientMsgId = crypto.randomUUID ? crypto.randomUUID()
+      : 'club-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    try {
+      const r = await api(`/clubs/${clubState.id}/posts`, { method: 'POST', body: {
+        text, client_msg_id: clientMsgId,
+        reply_to_id: clubState.replyTo?.id || null,
+        book_id: clubState.shareBook?.id || null,
+        kind: box.querySelector('#clubAnnouncementCheck')?.checked ? 'comunicado' : 'mensagem',
+        is_spoiler: box.querySelector('#clubSpoilerCheck').checked,
+      } });
+      input.value = '';
+      clubState.replyTo = null; paintReply();
+      clubState.shareBook = null; sharePicker?.clear();
+      box.querySelector('#clubSpoilerCheck').checked = false;
+      const announcement = box.querySelector('#clubAnnouncementCheck');
+      if (announcement) announcement.checked = false;
+      if (r.message && !clubState.messages.some(m => m.id === r.message.id)) {
+        clubState.messages.push(r.message);
+        if (r.message.is_pinned) clubState.pinned.unshift(r.message);
+        clubState.chatSignature = '';
+        paintClubMessages(true);
+      }
+      refreshClubChat().catch(() => {});
+    } catch (err) { toast(err.message); }
+    clubState.sending = false;
+    sendBtn.disabled = false;
+    input.focus();
+  };
+  box.addEventListener('click', async e => {
+    const who = e.target.closest('[data-club-reaction-who]');
+    if (who) { toast('Reagiu: ' + who.dataset.clubReactionWho); return; }
+    const emojiBtn = e.target.closest('[data-club-react-emoji]');
+    if (emojiBtn) {
+      const msgId = +emojiBtn.closest('[data-club-react-bar]').dataset.clubReactBar;
+      emojiBtn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/posts/${msgId}/react`,
+          { method: 'POST', body: { emoji: emojiBtn.dataset.clubReactEmoji } });
+        clubState.chatSignature = '';
+        await refreshClubChat();
+      } catch (err) { toast(err.message); emojiBtn.disabled = false; }
+      return;
+    }
+    const btn = e.target.closest('[data-club-act]');
+    if (!btn || btn.disabled) return;
+    const msgId = +btn.dataset.id;
+    const msg = clubState.messages.find(m => m.id === msgId);
+    const act = btn.dataset.clubAct;
+    if (act === 'spoiler') {
+      clubState.spoilerRevealed.add(msgId);
+      paintClubMessages(false);
+      return;
+    }
+    if (act === 'reply') {
+      clubState.replyTo = msg; paintReply(); input.focus(); return;
+    }
+    if (act === 'react') {
+      const bar = box.querySelector(`[data-club-react-bar="${msgId}"]`);
+      const wasHidden = bar.hidden;
+      box.querySelectorAll('[data-club-react-bar]').forEach(b => { b.hidden = true; });
+      bar.hidden = !wasHidden;
+      if (wasHidden) bar.innerHTML = CLUB_CHAT_REACTIONS.map(emoji =>
+        `<button type="button" data-club-react-emoji="${emoji}"
+          aria-label="Reagir com ${emoji}">${emoji}</button>`).join('');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      if (act === 'pin') {
+        const r = await api(`/clubs/${clubState.id}/posts/${msgId}/pin`,
+          { method: 'POST', body: { pinned: !msg?.is_pinned } });
+        toast(r.pinned ? 'Mensagem fixada.' : 'Mensagem desafixada.');
+      } else if (act === 'report') {
+        const reason = prompt('Por que você está denunciando esta mensagem?');
+        if (reason === null) { btn.disabled = false; return; }
+        const r = await api(`/clubs/${clubState.id}/posts/${msgId}/report`,
+          { method: 'POST', body: { reason } });
+        toast(r.note || 'Denúncia registrada.');
+      } else if (act === 'delete') {
+        if (!confirm('Excluir esta mensagem da conversa do clube?')) {
+          btn.disabled = false; return;
+        }
+        await api(`/clubs/${clubState.id}/posts/${msgId}`, { method: 'DELETE' });
+        toast('Mensagem excluída.');
+      }
+      clubState.chatSignature = '';
+      await refreshClubChat();
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  });
+  await refreshClubChat(true);
+  clubState.timer = setInterval(() => refreshClubChat().catch(() => {}), 5000);
+}
+const CLUB_CHAT_REACTIONS = ['❤️', '😂', '😮', '😢', '😡', '👍', '👏', '🔥', '📚', '🦊'];
+
+function clubProgressFormHtml(cb) {
+  const p = cb.my_progress || { pages_read: 0, chapters_read: 0, percent: 0, status: 'nao-iniciado' };
+  return `<form class="club-progress-form" data-club-progress="${cb.id}">
+    <strong class="small">Meu progresso: ${p.percent}%</strong>
+    <div class="club-progress-bar" aria-hidden="true"><span style="width:${p.percent}%"></span></div>
+    <div class="club-progress-fields">
+      <label class="small">Páginas lidas
+        <input type="number" name="pages_read" min="0" ${cb.book.pages ? `max="${cb.book.pages}"` : ''}
+          value="${p.pages_read}"></label>
+      <label class="small">Capítulos lidos
+        <input type="number" name="chapters_read" min="0" ${cb.total_chapters ? `max="${cb.total_chapters}"` : ''}
+          value="${p.chapters_read}"></label>
+      <label class="small">Status<select name="status">
+        <option value="nao-iniciado"${p.status === 'nao-iniciado' ? ' selected' : ''}>Não iniciado</option>
+        <option value="lendo"${p.status === 'lendo' ? ' selected' : ''}>Lendo</option>
+        <option value="concluido"${p.status === 'concluido' ? ' selected' : ''}>Concluído</option>
+      </select></label>
+      <button class="btn small">Salvar progresso</button>
+    </div></form>`;
+}
+function clubBookCardHtml(cb) {
+  const club = clubState.club;
+  return `<article class="card club-book-card" data-club-book-card="${cb.id}">
+    <div class="club-book-main">
+      ${coverImg(cb.book, 'club-book-cover')}
+      <div class="club-picker-main">
+        <span class="badge">${icon('club', 'icon icon-sm')} ${esc(CLUB_BOOK_STATUS_LABEL[cb.status] || cb.status)}</span>
+        <strong class="club-book-title">${esc(cb.book.title)}</strong>
+        <span class="muted small">${esc(cb.book.author || '')}${cb.book.pages ? ' · ' + cb.book.pages + ' páginas' : ''}${cb.total_chapters ? ' · ' + cb.total_chapters + ' capítulos' : ''}</span>
+        ${cb.scheduled_date ? `<span class="small muted">${icon('calendar', 'icon icon-sm')} Programada para ${clubDateLabel(cb.scheduled_date)}</span>` : ''}
+        ${cb.start_date || cb.end_date ? `<span class="small muted">
+          ${cb.start_date ? 'Início ' + clubDateLabel(cb.start_date) : ''}
+          ${cb.end_date ? '· Prazo ' + clubDateLabel(cb.end_date) : ''}</span>` : ''}
+        <span class="small">${cb.participants} participando · média ${cb.avg_percent}% ·
+          ${cb.completed} concluíram</span>
+        <div class="club-progress-bar" aria-hidden="true"><span style="width:${cb.avg_percent}%"></span></div>
+        <div class="actions">
+          <button type="button" class="btn small" data-club-book-open="${cb.id}">Área do livro no clube</button>
+          <a class="btn small secondary" href="#/livro/${cb.book.id}">Ver no catálogo</a>
+        </div>
+      </div>
+    </div>
+    ${club.joined ? clubProgressFormHtml(cb) : ''}
+    ${club.can_manage ? `<form class="club-book-admin" data-club-book-admin="${cb.id}">
+      <label class="small">Status<select name="status">
+        ${Object.entries(CLUB_BOOK_STATUS_LABEL).map(([v, label]) =>
+          `<option value="${v}"${cb.status === v ? ' selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+      <label class="small">Data programada
+        <input type="date" name="scheduled_date" value="${esc(cb.scheduled_date)}"></label>
+      <label class="small">Início<input type="date" name="start_date" value="${esc(cb.start_date)}"></label>
+      <label class="small">Prazo<input type="date" name="end_date" value="${esc(cb.end_date)}"></label>
+      <label class="small">Total de capítulos
+        <input type="number" name="total_chapters" min="0" value="${cb.total_chapters || 0}"></label>
+      <button class="btn small secondary">Salvar</button>
+      <button type="button" class="btn small danger" data-club-book-remove="${cb.id}">Remover da lista</button>
+    </form>` : ''}
+    <div data-club-book-detail="${cb.id}"></div>
+  </article>`;
+}
+async function clubTabBooks(box) {
+  const club = clubState.club;
+  if (!club.can_view_content) {
+    box.innerHTML = clubLockedHtml(club, 'As leituras');
+    bindClubLocked(box);
+    return;
+  }
+  const { books } = await api(`/clubs/${clubState.id}/books`);
+  const sections = [['atual', 'Leitura atual'], ['proxima', 'Próximas leituras'],
+    ['lido', 'Já lidos / histórico']];
+  box.innerHTML = `
+    ${club.can_manage ? `<div class="card"><h2>${icon('plus', 'icon icon-sm')} Adicionar livro do catálogo</h2>
+      <form id="clubAddBookForm">
+        ${clubBookPickerHtml('clubAddBook', 'Livro do catálogo geral')}
+        <div class="row">
+          <div class="field"><label>Lista</label><select name="status">
+            <option value="proxima">Próxima leitura</option>
+            <option value="atual">Leitura atual</option>
+            <option value="lido">Já lido / histórico</option></select></div>
+          <div class="field"><label>Data programada</label><input type="date" name="scheduled_date"></div>
+          <div class="field"><label>Início</label><input type="date" name="start_date"></div>
+          <div class="field"><label>Prazo de conclusão</label><input type="date" name="end_date"></div>
+          <div class="field"><label>Total de capítulos</label>
+            <input type="number" name="total_chapters" min="0" value="0"></div>
+        </div>
+        <button class="btn">Adicionar ao clube</button>
+        <p class="muted small">Definir uma nova leitura atual move a anterior para “já lidos”.</p>
+      </form></div>` : ''}
+    ${sections.map(([status, label]) => {
+      const list = books.filter(b => b.status === status);
+      return `<h2 class="section">${icon('shelf', 'icon icon-sm')} ${label}</h2>
+        ${list.length ? `<div class="club-books-grid">${list.map(clubBookCardHtml).join('')}</div>`
+          : '<div class="empty">Nenhum livro aqui ainda.</div>'}`;
+    }).join('')}`;
+  const addForm = box.querySelector('#clubAddBookForm');
+  if (addForm) {
+    const picker = bindClubBookPicker(addForm, 'clubAddBook');
+    addForm.onsubmit = async e => {
+      e.preventDefault();
+      const btn = addForm.querySelector('button.btn');
+      if (btn.disabled) return;
+      if (!picker.get()) { toast('Escolha um livro do catálogo.'); return; }
+      btn.disabled = true;
+      const body = Object.fromEntries(new FormData(addForm));
+      body.book_id = picker.get().id;
+      body.total_chapters = +body.total_chapters || 0;
+      try {
+        await api(`/clubs/${clubState.id}/books`, { method: 'POST', body });
+        toast('Livro adicionado ao clube!');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  }
+  box.querySelectorAll('[data-club-progress]').forEach(form => {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      body.pages_read = +body.pages_read || 0;
+      body.chapters_read = +body.chapters_read || 0;
+      try {
+        const r = await api(`/clubs/${clubState.id}/books/${form.dataset.clubProgress}/progress`,
+          { method: 'PUT', body });
+        toast(`Progresso salvo: ${r.progress.percent}%.`);
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-book-admin]').forEach(form => {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button:not([type="button"])');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      body.total_chapters = +body.total_chapters || 0;
+      try {
+        await api(`/clubs/${clubState.id}/books/${form.dataset.clubBookAdmin}`,
+          { method: 'PUT', body });
+        toast('Leitura atualizada!');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-book-remove]').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm('Remover este livro da lista do clube? Progresso e cronograma dele também saem.')) return;
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/books/${btn.dataset.clubBookRemove}`,
+          { method: 'DELETE' });
+        toast('Livro removido da lista do clube.');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-book-open]').forEach(btn => {
+    btn.onclick = async () => {
+      const detailBox = box.querySelector(`[data-club-book-detail="${btn.dataset.clubBookOpen}"]`);
+      if (detailBox.innerHTML) { detailBox.innerHTML = ''; return; }
+      btn.disabled = true;
+      try {
+        const d = await api(`/clubs/${clubState.id}/books/${btn.dataset.clubBookOpen}`);
+        detailBox.innerHTML = `<div class="club-book-detail">
+          ${d.book.book.synopsis ? `<p>${esc(d.book.book.synopsis)}</p>` : ''}
+          <h3>${icon('users', 'icon icon-sm')} Progresso dos participantes</h3>
+          ${d.progress.length ? `<div class="club-progress-list">${d.progress.map(p => `
+            <div class="club-progress-row">${avatarHtml(p, 32)}
+              <span class="club-picker-main">${clubPersonHtml(p)}
+                <span class="small muted">${p.pages_read} páginas · ${p.chapters_read} capítulos ·
+                  ${p.status === 'concluido' ? 'concluído' : p.status === 'lendo' ? 'lendo' : 'não iniciado'}</span></span>
+              <strong>${p.percent}%</strong></div>`).join('')}</div>`
+            : '<p class="muted small">Ninguém registrou progresso ainda.</p>'}
+          <h3>${icon('calendar', 'icon icon-sm')} Cronograma desta leitura</h3>
+          ${d.schedule.length ? d.schedule.map(g => `<p class="small">
+              <span class="badge">${esc(CLUB_GOAL_LABEL[g.kind] || g.kind)}</span>
+              <strong>${esc(g.title)}</strong>
+              ${g.range_text ? ` · ${esc(g.range_text)}` : ''}
+              ${g.starts_at ? ` · ${clubDateTimeLabel(g.starts_at)}` : g.due_date ? ` · ${clubDateLabel(g.due_date)}` : ''}
+              ${g.link ? ` · <a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">Abrir encontro</a>` : ''}
+              ${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}</p>`).join('')
+            : '<p class="muted small">Sem metas ou encontros marcados. Veja a aba Cronograma.</p>'}
+          <h3>${icon('message', 'icon icon-sm')} Discussão desta leitura</h3>
+          <div class="club-book-discussion">
+            ${d.discussion.length ? d.discussion.map(clubMessageHtml).join('')
+              : '<p class="muted small">Sem mensagens nesta discussão ainda.</p>'}
+          </div>
+          ${club.can_view_chat ? `<form class="club-book-discuss-form" data-club-discuss="${d.book.id}">
+            <textarea name="text" rows="2" maxlength="2000"
+              placeholder="Comentar esta leitura… (marque spoiler se precisar)"></textarea>
+            <div class="club-composer-row">
+              <label class="club-check"><input type="checkbox" name="is_spoiler"> Spoiler</label>
+              <button class="btn small">${icon('send', 'icon icon-sm')} Comentar</button>
+            </div></form>` : ''}
+        </div>`;
+        const discussForm = detailBox.querySelector('[data-club-discuss]');
+        if (discussForm) discussForm.onsubmit = async e => {
+          e.preventDefault();
+          const submit = discussForm.querySelector('button');
+          if (submit.disabled) return;
+          submit.disabled = true;
+          try {
+            await api(`/clubs/${clubState.id}/posts`, { method: 'POST', body: {
+              text: discussForm.text.value.trim(),
+              club_book_id: +discussForm.dataset.clubDiscuss,
+              is_spoiler: discussForm.is_spoiler.checked,
+              client_msg_id: crypto.randomUUID ? crypto.randomUUID()
+                : 'club-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10),
+            } });
+            toast('Comentário publicado na discussão do livro.');
+            detailBox.innerHTML = '';
+            btn.click();
+          } catch (err) { toast(err.message); submit.disabled = false; }
+        };
+        detailBox.querySelectorAll('[data-club-act="spoiler"]').forEach(spoilerBtn => {
+          spoilerBtn.onclick = () => {
+            clubState.spoilerRevealed.add(+spoilerBtn.dataset.id);
+            detailBox.innerHTML = '';
+            btn.click();
+          };
+        });
+      } catch (err) { toast(err.message); }
+      btn.disabled = false;
+    };
+  });
+}
+
+async function clubTabMembers(box) {
+  const club = clubState.club;
+  if (!club.can_view_content) {
+    box.innerHTML = clubLockedHtml(club, 'Os participantes');
+    bindClubLocked(box);
+    return;
+  }
+  const [{ members }, requestsData] = await Promise.all([
+    api(`/clubs/${clubState.id}/members`),
+    club.can_manage ? api(`/clubs/${clubState.id}/requests`).catch(() => ({ requests: [] }))
+      : Promise.resolve({ requests: [] }),
+  ]);
+  const requests = requestsData.requests || [];
+  const pending = requests.filter(r => r.status === 'pendente');
+  box.innerHTML = `
+    ${club.can_manage && pending.length ? `<div class="card">
+      <h2>${icon('inbox', 'icon icon-sm')} Solicitações de entrada</h2>
+      ${pending.map(r => `<div class="club-member-row">${avatarHtml(r, 40)}
+        <span class="club-picker-main">${clubPersonHtml({ ...r, id: r.user_id })}
+          ${r.message ? `<span class="small">“${esc(r.message)}”</span>` : ''}
+          <span class="small muted">Pediu em ${clubDateLabel(String(r.created_at).slice(0, 10))}</span></span>
+        <span class="club-member-actions">
+          <button type="button" class="btn small" data-club-request="${r.id}:aprovada">Aprovar</button>
+          <button type="button" class="btn small danger" data-club-request="${r.id}:recusada">Recusar</button>
+        </span></div>`).join('')}
+    </div>` : ''}
+    <div class="card"><h2>${icon('users', 'icon icon-sm')} Participantes (${members.length})</h2>
+    ${club.can_manage ? '<p class="muted small">Participação de cada pessoa: mensagens, livros concluídos e progresso médio nas leituras do clube.</p>' : ''}
+    <div class="club-members-list">${members.map(m => `
+      <div class="club-member-row">${avatarHtml(m, 44)}
+        <span class="club-picker-main">${clubPersonHtml(m)}
+          ${m.bio ? `<span class="small muted club-member-bio">${esc(m.bio)}</span>` : ''}
+          ${m.participation ? `<span class="small muted">${m.participation.messages} mensagens ·
+            ${m.participation.books_completed} livros concluídos ·
+            progresso médio ${m.participation.avg_percent}%</span>` : ''}
+        </span>
+        ${club.can_manage && m.club_role !== 'criador' ? `<span class="club-member-actions">
+          <label class="small">Papel<select data-club-role="${m.id}">
+            ${Object.entries(CLUB_ROLE_LABEL).filter(([v]) => v !== 'criador')
+              .map(([v, label]) => `<option value="${v}"${m.club_role === v ? ' selected' : ''}>${label}</option>`).join('')}
+          </select></label>
+          <button type="button" class="btn small danger" data-club-remove-member="${m.id}">Remover</button>
+        </span>` : ''}
+      </div>`).join('')}</div></div>`;
+  box.querySelectorAll('[data-club-request]').forEach(btn => {
+    btn.onclick = async () => {
+      const [requestId, decision] = btn.dataset.clubRequest.split(':');
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/requests/${requestId}/decide`,
+          { method: 'POST', body: { decision } });
+        toast(decision === 'aprovada' ? 'Entrada aprovada!' : 'Solicitação recusada.');
+        render();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-role]').forEach(select => {
+    select.onchange = async () => {
+      select.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/members/${select.dataset.clubRole}/role`,
+          { method: 'POST', body: { role: select.value } });
+        toast('Papel atualizado: ' + (CLUB_ROLE_LABEL[select.value] || select.value) + '.');
+        loadClubTab();
+      } catch (err) { toast(err.message); select.disabled = false; loadClubTab(); }
+    };
+  });
+  box.querySelectorAll('[data-club-remove-member]').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm('Remover esta pessoa do clube?')) return;
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/members/${btn.dataset.clubRemoveMember}`,
+          { method: 'DELETE' });
+        toast('Participante removido do clube.');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+}
+
+async function clubTabSchedule(box) {
+  const club = clubState.club;
+  if (!club.can_view_content) {
+    box.innerHTML = clubLockedHtml(club, 'O cronograma');
+    bindClubLocked(box);
+    return;
+  }
+  const { books, schedule } = await api(`/clubs/${clubState.id}/schedule`);
+  box.innerHTML = `
+    ${club.can_manage ? `<div class="card"><h2>${icon('calendar', 'icon icon-sm')}
+      <span id="clubGoalFormTitle">Nova meta, discussão ou encontro</span></h2>
+      ${books.length ? `<form id="clubGoalForm">
+        <input type="hidden" name="goal_id" value="">
+        <div class="row">
+          <div class="field"><label>Leitura</label><select name="club_book_id">
+            ${books.map(b => `<option value="${b.id}">${esc(b.book.title)} (${esc(CLUB_BOOK_STATUS_LABEL[b.status] || b.status)})</option>`).join('')}
+          </select></div>
+          <div class="field"><label>Tipo</label><select name="kind">
+            ${Object.entries(CLUB_GOAL_LABEL).map(([v, label]) =>
+              `<option value="${v}">${label}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field"><label>Título*</label>
+          <input name="title" required maxlength="200" placeholder="ex.: Meta da semana 1"></div>
+        <div class="row">
+          <div class="field"><label>Faixa de capítulos/páginas</label>
+            <input name="range_text" maxlength="200" placeholder="ex.: capítulos 1 a 5 ou páginas 1–80"></div>
+          <div class="field"><label>Data limite</label><input type="date" name="due_date"></div>
+          <div class="field"><label>Data e hora (discussão/encontro)</label>
+            <input type="datetime-local" name="starts_at"></div>
+        </div>
+        <div class="field"><label>Link do encontro virtual (opcional)</label>
+          <input name="link" type="url" placeholder="https://…"></div>
+        <div class="field"><label>Detalhes</label>
+          <textarea name="description" maxlength="1000"></textarea></div>
+        <div class="actions"><button class="btn">Salvar no cronograma</button>
+          <button type="button" class="btn secondary" id="clubGoalCancel" hidden>Cancelar edição</button></div>
+      </form>` : '<p class="muted">Adicione uma leitura na aba Leituras para montar o cronograma.</p>'}
+    </div>` : ''}
+    <div class="card"><h2>${icon('calendar', 'icon icon-sm')} Cronograma das leituras</h2>
+    ${books.length ? books.map(b => `
+      <div class="club-schedule-book">
+        <strong>${esc(b.book.title)}</strong>
+        <span class="badge">${esc(CLUB_BOOK_STATUS_LABEL[b.status] || b.status)}</span>
+        ${b.start_date || b.end_date || b.scheduled_date ? `<span class="small muted">
+          ${b.scheduled_date ? 'Programada: ' + clubDateLabel(b.scheduled_date) + ' · ' : ''}
+          ${b.start_date ? 'Início: ' + clubDateLabel(b.start_date) + ' · ' : ''}
+          ${b.end_date ? 'Prazo de conclusão: ' + clubDateLabel(b.end_date) : ''}</span>` : ''}
+      </div>`).join('') : '<p class="muted">Nenhuma leitura no clube ainda.</p>'}
+    ${schedule.length ? `<div class="club-schedule-list">${schedule.map(g => `
+      <article class="club-schedule-item">
+        <span class="badge">${icon(g.kind === 'encontro' ? 'users' : g.kind === 'final' ? 'flag' : 'target', 'icon icon-sm')}
+          ${esc(CLUB_GOAL_LABEL[g.kind] || g.kind)}</span>
+        <div class="club-picker-main">
+          <strong>${esc(g.title)}</strong>
+          <span class="small muted">${esc(g.book_title || '')}
+            ${g.range_text ? ' · ' + esc(g.range_text) : ''}
+            ${g.starts_at ? ' · ' + clubDateTimeLabel(g.starts_at)
+              : g.due_date ? ' · até ' + clubDateLabel(g.due_date) : ''}</span>
+          ${g.description ? `<span class="small">${esc(g.description)}</span>` : ''}
+          ${g.kind === 'final' ? '<span class="small muted">Discussão final: mensagens com spoiler ficam ocultas até tocar para revelar.</span>' : ''}
+          ${g.link ? `<a class="small" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">Abrir link do encontro</a>` : ''}
+        </div>
+        ${club.can_manage ? `<span class="club-member-actions">
+          <button type="button" class="btn small secondary" data-club-goal-edit="${g.id}">Editar</button>
+          <button type="button" class="btn small danger" data-club-goal-remove="${g.id}">Excluir</button>
+        </span>` : ''}
+      </article>`).join('')}</div>`
+      : '<p class="muted">Sem metas, discussões ou encontros marcados ainda.</p>'}
+    </div>`;
+  const form = box.querySelector('#clubGoalForm');
+  if (form) {
+    const cancel = box.querySelector('#clubGoalCancel');
+    const resetForm = () => {
+      form.reset(); form.goal_id.value = '';
+      cancel.hidden = true;
+      box.querySelector('#clubGoalFormTitle').textContent = 'Nova meta, discussão ou encontro';
+    };
+    cancel.onclick = resetForm;
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button.btn:not([type="button"])');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      try {
+        if (body.goal_id)
+          await api(`/clubs/${clubState.id}/schedule/${body.goal_id}`,
+            { method: 'PUT', body });
+        else
+          await api(`/clubs/${clubState.id}/books/${body.club_book_id}/schedule`,
+            { method: 'POST', body });
+        toast('Cronograma salvo!');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+    box.querySelectorAll('[data-club-goal-edit]').forEach(btn => {
+      btn.onclick = () => {
+        const goal = schedule.find(g => g.id === +btn.dataset.clubGoalEdit);
+        if (!goal) return;
+        form.goal_id.value = goal.id;
+        form.club_book_id.value = goal.club_book_id;
+        form.kind.value = goal.kind;
+        form.title.value = goal.title;
+        form.range_text.value = goal.range_text || '';
+        form.due_date.value = goal.due_date || '';
+        form.starts_at.value = goal.starts_at || '';
+        form.link.value = goal.link || '';
+        form.description.value = goal.description || '';
+        cancel.hidden = false;
+        box.querySelector('#clubGoalFormTitle').textContent = 'Editar item do cronograma';
+        form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+    });
+  }
+  box.querySelectorAll('[data-club-goal-remove]').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm('Excluir este item do cronograma?')) return;
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/schedule/${btn.dataset.clubGoalRemove}`,
+          { method: 'DELETE' });
+        toast('Item do cronograma excluído.');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+}
+
+async function clubTabPolls(box) {
+  const club = clubState.club;
+  if (!club.can_view_content) {
+    box.innerHTML = clubLockedHtml(club, 'As votações');
+    bindClubLocked(box);
+    return;
+  }
+  const { polls } = await api(`/clubs/${clubState.id}/polls`);
+  box.innerHTML = `
+    <p class="muted small">Regra das votações: um voto por membro, dá para trocar o voto
+      enquanto estiver aberta e o resultado parcial fica visível aqui.</p>
+    ${club.can_manage ? `<div class="card"><h2>${icon('target', 'icon icon-sm')} Nova votação</h2>
+      <form id="clubPollForm">
+        <div class="field"><label>Título*</label>
+          <input name="title" required maxlength="200" placeholder="ex.: Qual será o próximo livro?"></div>
+        <div class="field"><label>Descrição</label><textarea name="description" maxlength="1000"></textarea></div>
+        <div class="row">
+          <div class="field"><label>Tipo</label><select name="kind" id="clubPollKind">
+            <option value="livro">Livros do catálogo</option>
+            <option value="texto">Opções de texto</option></select></div>
+          <div class="field"><label>Encerramento previsto (opcional)</label>
+            <input type="datetime-local" name="ends_at"></div>
+        </div>
+        <div id="clubPollBookOptions">
+          ${clubBookPickerHtml('clubPollBook', 'Adicionar livro como opção')}
+          <div id="clubPollBookList" class="club-poll-book-list"></div>
+        </div>
+        <div class="field" id="clubPollTextOptions" hidden>
+          <label>Opções (uma por linha, de 2 a 10)</label>
+          <textarea name="options_text" rows="4" placeholder="Opção 1&#10;Opção 2"></textarea></div>
+        <button class="btn">Criar votação</button>
+      </form></div>` : ''}
+    ${polls.length ? polls.map(p => `
+      <article class="card club-poll" data-club-poll="${p.id}">
+        <div class="club-card-head"><strong class="club-card-name">${esc(p.title)}</strong>
+          <span class="badge ${p.status === 'aberta' ? '' : 'off'}">
+            ${p.status === 'aberta' ? 'Aberta' : 'Encerrada'}</span>
+          <span class="badge">${p.kind === 'livro' ? 'Livros' : 'Texto'}</span></div>
+        ${p.description ? `<p>${esc(p.description)}</p>` : ''}
+        <p class="muted small">${p.total_votes} ${p.total_votes === 1 ? 'voto' : 'votos'}
+          ${p.ends_at ? ' · encerramento previsto: ' + clubDateTimeLabel(p.ends_at) : ''}
+          ${p.my_option_id ? ' · você já votou (pode trocar enquanto estiver aberta)' : ''}</p>
+        <div class="club-poll-options">${p.options.map(o => {
+          const pct = p.total_votes ? Math.round(o.votes / p.total_votes * 100) : 0;
+          const winner = p.winner_option_id === o.id;
+          return `<div class="club-poll-option${o.mine ? ' mine' : ''}${winner ? ' winner' : ''}">
+            ${o.book ? coverImg(o.book, 'club-picker-cover') : ''}
+            <span class="club-picker-main">
+              <strong>${esc(o.label)}${winner ? ` <span class="badge gold">${icon('trophy', 'icon icon-sm')} Vencedor</span>` : ''}</strong>
+              ${o.book?.author ? `<span class="muted small">${esc(o.book.author)}</span>` : ''}
+              <span class="club-progress-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>
+              <span class="small muted">${o.votes} ${o.votes === 1 ? 'voto' : 'votos'} · ${pct}%${o.mine ? ' · seu voto' : ''}</span>
+            </span>
+            ${p.status === 'aberta' && club.joined ? `<button type="button"
+              class="btn small ${o.mine ? 'secondary' : ''}"
+              data-club-vote="${p.id}:${o.id}">${o.mine ? 'Seu voto' : 'Votar'}</button>` : ''}
+          </div>`;
+        }).join('')}</div>
+        ${club.can_manage && p.status === 'aberta' ? `<div class="actions">
+          <button type="button" class="btn small danger" data-club-poll-close="${p.id}">Encerrar votação</button>
+        </div>` : ''}
+        ${club.can_manage && p.status === 'encerrada' && p.kind === 'livro' && p.winner_option_id
+          ? `<form class="club-poll-winner-form" data-club-poll-winner="${p.id}">
+              <label class="small">Programar livro vencedor como próxima leitura em
+                <input type="date" name="scheduled_date"></label>
+              <button class="btn small">${icon('calendar', 'icon icon-sm')} Programar próxima leitura</button>
+            </form>` : ''}
+      </article>`).join('')
+      : '<div class="empty">Nenhuma votação ainda.</div>'}`;
+  const form = box.querySelector('#clubPollForm');
+  if (form) {
+    const selectedBooks = [];
+    const listBox = box.querySelector('#clubPollBookList');
+    const paintBooks = () => {
+      listBox.innerHTML = selectedBooks.map((b, i) => `
+        <span class="club-poll-book-chip">${coverImg(b, 'club-picker-cover')}
+          <span class="club-picker-main"><strong>${esc(b.title)}</strong>
+          <span class="muted small">${esc(b.author || '')}</span></span>
+          <button type="button" class="btn small secondary" data-club-poll-book-remove="${i}">Tirar</button>
+        </span>`).join('')
+        || '<p class="muted small">Escolha de 2 a 10 livros do catálogo.</p>';
+      listBox.querySelectorAll('[data-club-poll-book-remove]').forEach(btn => {
+        btn.onclick = () => { selectedBooks.splice(+btn.dataset.clubPollBookRemove, 1); paintBooks(); };
+      });
+    };
+    const picker = bindClubBookPicker(form, 'clubPollBook', book => {
+      if (!book) return;
+      if (selectedBooks.some(b => b.id === book.id)) { toast('Esse livro já está na votação.'); return; }
+      if (selectedBooks.length >= 10) { toast('A votação aceita até 10 opções.'); return; }
+      selectedBooks.push(book);
+      picker.clear();
+      paintBooks();
+    });
+    paintBooks();
+    const kindSelect = box.querySelector('#clubPollKind');
+    kindSelect.onchange = () => {
+      box.querySelector('#clubPollBookOptions').hidden = kindSelect.value !== 'livro';
+      box.querySelector('#clubPollTextOptions').hidden = kindSelect.value !== 'texto';
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button.btn');
+      if (btn.disabled) return;
+      const body = Object.fromEntries(new FormData(form));
+      if (body.kind === 'livro') {
+        if (selectedBooks.length < 2) { toast('Escolha pelo menos 2 livros para a votação.'); return; }
+        body.options = selectedBooks.map(b => ({ book_id: b.id }));
+      } else {
+        body.options = String(body.options_text || '').split('\n')
+          .map(s => s.trim()).filter(Boolean).map(label => ({ label }));
+        if (body.options.length < 2) { toast('Escreva pelo menos 2 opções, uma por linha.'); return; }
+      }
+      delete body.options_text;
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/polls`, { method: 'POST', body });
+        toast('Votação criada!');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  }
+  box.querySelectorAll('[data-club-vote]').forEach(btn => {
+    btn.onclick = async () => {
+      const [pollId, optionId] = btn.dataset.clubVote.split(':');
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/polls/${pollId}/vote`,
+          { method: 'POST', body: { option_id: +optionId } });
+        toast('Voto registrado!');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-poll-close]').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm('Encerrar esta votação? Depois disso ninguém mais vota.')) return;
+      btn.disabled = true;
+      try {
+        await api(`/clubs/${clubState.id}/polls/${btn.dataset.clubPollClose}/close`,
+          { method: 'POST', body: {} });
+        toast('Votação encerrada.');
+        loadClubTab();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-club-poll-winner]').forEach(winnerForm => {
+    winnerForm.onsubmit = async e => {
+      e.preventDefault();
+      const btn = winnerForm.querySelector('button');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const r = await api(`/clubs/${clubState.id}/polls/${winnerForm.dataset.clubPollWinner}/schedule-winner`,
+          { method: 'POST', body: Object.fromEntries(new FormData(winnerForm)) });
+        toast(r.note || 'Próxima leitura programada!');
+        app.querySelector('[data-club-tab="leituras"]')?.click();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    };
+  });
 }
 
 /* ---------- Radar Literário em calendário (v77) ----------
@@ -7535,6 +8708,7 @@ async function viewSupport(){let tickets=[];
 
 async function render() {
   stopChatPolling();
+  stopClubPolling();
   nav(); paintBadges();
   if (me && !me.offline) startNotifPolling();
   const [path, query] = location.hash.replace(/^#/, '').split('?');
@@ -7551,6 +8725,7 @@ async function render() {
     else if (seg[0] === 'biblioteca') await viewLibrary();
     else if (seg[0] === 'diario') await viewDiary(params);
     else if (seg[0] === 'comunidade') await viewCommunity();
+    else if (seg[0] === 'clubes' && seg[1]) await viewClubDetail(seg[1], params);
     else if (seg[0] === 'clubes') await viewClubs();
     else if (seg[0] === 'radar') await viewRadar();
     else if (seg[0] === 'universo') await viewUniverso();

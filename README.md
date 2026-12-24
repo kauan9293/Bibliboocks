@@ -14,6 +14,55 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Clubes de Leitura completos (v78)
+
+Cada clube (`#/clubes`, página interna em `#/clubes/<id>`) tem abas de **Visão
+geral** (apresentação, descrição, regras e leitura atual), **Conversa**,
+**Leituras**, **Participantes**, **Cronograma** e **Votações**. Clube pode ser
+**público** (entrada direta) ou **privado** (entrada só com aprovação de admin
+do clube); criar clube pede nome, descrição, regras e privacidade, e clube novo
+de usuário comum continua nascendo aguardando aprovação da plataforma.
+Visitante só vê o básico de clube público; clube privado nem aparece para
+visitante e, para logado não-membro, só o básico — chat, leituras, cronograma,
+votações e participantes do privado são fechados também pela API. No público,
+logado não-membro lê leituras/cronograma/votações/participantes, mas a
+**conversa é só de membros** (e do admin da plataforma moderando).
+
+Papéis no clube: **criador** (nunca removido, rebaixado nem sai do próprio
+clube), **admin do clube** (edita informações/regras, aprova entradas, gerencia
+papéis e participantes, leituras, cronograma e votações, e vê a participação
+geral), **moderador** (fixa mensagens, exclui mensagens e publica comunicados)
+e **membro**. Admin da plataforma modera qualquer clube sem precisar ser membro.
+
+A conversa é **só de texto** — o servidor recusa fotos, vídeos, arquivos e
+GIFs — com respostas a mensagem específica, reações com emoji, mensagens
+fixadas, comunicados oficiais destacados, livro do catálogo compartilhado como
+cartão, spoiler oculto que revela ao tocar, denúncia (admins do clube e equipe
+avisados) e exclusão pelo autor, moderadores/admins do clube ou equipe.
+Nome, selos de perfil e papel no clube aparecem ao lado de cada mensagem.
+Atualização por **polling curto (5s)** com poucas consultas agrupadas,
+deduplicando por id; o envio trava o botão e usa `client_msg_id` idempotente
+no servidor, então clique duplo/retry não duplica mensagem.
+
+A **biblioteca coletiva** tem leitura atual (uma por vez; a anterior vira
+histórico), próximas leituras programadas com data e já lidos, sempre com
+livros do catálogo geral e remoção só por admin do clube. Cada livro tem área
+própria no clube com informações, progresso dos participantes, cronograma e
+discussão ligada. O **progresso individual** (páginas e/ou capítulos, status
+não iniciado/lendo/concluído e porcentagem calculada) só é editado pela própria
+pessoa e fica registrado em histórico; admins veem média, quantos concluíram e
+a lista por participante. O **cronograma por leitura** guarda início/prazo,
+metas semanais com faixa de capítulos ou páginas, datas de discussão,
+encontros virtuais (data/hora + link http/https opcional) e discussão final
+com proteção anti-spoiler.
+
+Nas **votações**, admins do clube criam e encerram; as opções podem ser texto
+ou livros do catálogo. Regra do voto: **um voto por membro, pode trocar
+enquanto estiver aberta, com resultado parcial visível** para quem pode ver as
+votações; encerrada não aceita voto e o livro vencedor vira **próxima leitura
+programada** com um toque do admin. Clubes, membros, mensagens e a leitura
+atual que já existiam foram migrados sem apagar nada.
+
 ## Radar Literário em calendário com aprovação (v77)
 
 O Radar (`#/radar`) virou um **calendário mensal clicável**: mês anterior/próximo,
@@ -397,7 +446,7 @@ biblibooks-app/
   emoções/mapa emocional, personagem/casal/momento favoritos e música
 - Comunidade: publicações, resenhas, quotes, galeria de fãs, links clicáveis, curtidas,
   comentários, repostagens, itens salvos e denúncias
-- Clubes de leitura (com o Clube dos Encalhados oficial), conversa interna e cronograma
+- Clubes de leitura completos (com o Clube dos Encalhados oficial): público/privado com aprovação, abas, chat só de texto com respostas/reações/fixadas/comunicados/spoiler, biblioteca coletiva, progresso, cronograma e votações
 - Radar literário em calendário mensal clicável: lançamento, pré-venda, e-book gratuito, lançamento futuro e evento literário, com envio completo e aprovação da equipe (ninguém publica direto)
 - Universo: conquistas/passaporte, estatísticas e resumo do mapa emocional
 - Escritório do autor: ideias, projetos, tarefas e cronogramas

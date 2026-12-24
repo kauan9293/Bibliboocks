@@ -27,7 +27,8 @@ const ID_TABLES = new Set(['users','books','shelves','diary','posts','comments',
   'notifications','reports','releases','author_workspace','conversations','messages','rooms','room_posts',
   'polls','poll_options','companions','map_pins','encyclopedia','catalog_requests','catalog_history',
   'editions','highlights','purchase_links','gallery','moods','support_tickets','announcements',
-  'opportunities','extra_materials','verification_requests','activity_log','password_resets','catalog_terms','radar_history']);
+  'opportunities','extra_materials','verification_requests','activity_log','password_resets','catalog_terms','radar_history',
+  'club_join_requests','club_books','club_progress_history','club_goals','club_polls','club_poll_options']);
 const NOW_PG = "to_char(now() AT TIME ZONE 'utc','YYYY-MM-DD HH24:MI:SS')";
 function pgSql(sql) {
   let s = String(sql);
@@ -1304,6 +1305,138 @@ async function migrateRadarV77() {
   if (fixed) console.log(`Radar v77: ${fixed} item(ns) antigo(s) normalizado(s) (categoria/data padrão, sem apagar nada).`);
 }
 
+
+/* ---------- Clubes de Leitura completos (v78) ----------
+   Reaproveita clubs/club_members/club_posts sem apagar nada:
+   - clubs ganha regras e privacidade (público = entrada direta;
+     privado = entrada só com aprovação de admin do clube).
+   - club_members ganha papel (membro/moderador/admin; o criador é
+     clubs.owner_id e nunca pode ser removido/rebaixado por outro).
+   - club_posts vira o chat só de texto do clube: resposta, livro
+     compartilhado, comunicado, spoiler, fixada, client_msg_id
+     (idempotência, mesmo padrão do chat privado) e exclusão suave
+     (o texto some; respostas antigas mostram "mensagem removida").
+   - Novas tabelas: solicitações de entrada, biblioteca coletiva
+     (club_books: atual/próximas/já lidos), progresso individual +
+     histórico, cronograma por leitura (metas/discussões/encontros),
+     votações (um voto por membro, pode trocar enquanto aberta;
+     resultado parcial visível para quem pode ver as votações) e
+     reações do chat do clube.
+   - Leitura atual antiga (clubs.current_book_id) é migrada para
+     club_books como 'atual' e os dois campos ficam sincronizados.
+   - Chat é só para membros (e admin da plataforma moderando):
+     mensagem de membro entra direto, como no chat privado, e a
+     moderação é dos admins/moderadores do clube + denúncia para
+     a plataforma. Clube novo de usuário comum continua nascendo
+     pendente de aprovação da plataforma, como já era. */
+async function migrateClubsV78() {
+  for (const col of ["rules TEXT DEFAULT ''", "privacy TEXT DEFAULT 'publico'",
+                     "updated_at TEXT DEFAULT ''"]) {
+    try { await dbRun(`ALTER TABLE clubs ADD COLUMN ${col}`); } catch {}
+  }
+  for (const col of ["role TEXT DEFAULT 'membro'", "joined_at TEXT DEFAULT ''"]) {
+    try { await dbRun(`ALTER TABLE club_members ADD COLUMN ${col}`); } catch {}
+  }
+  for (const col of ['reply_to_id INTEGER', 'book_id INTEGER', 'club_book_id INTEGER',
+                     "kind TEXT DEFAULT 'mensagem'", 'is_spoiler INTEGER DEFAULT 0',
+                     'is_pinned INTEGER DEFAULT 0', 'pinned_by INTEGER',
+                     "pinned_at TEXT DEFAULT ''", "client_msg_id TEXT DEFAULT ''",
+                     'is_deleted INTEGER DEFAULT 0', 'deleted_by INTEGER']) {
+    try { await dbRun(`ALTER TABLE club_posts ADD COLUMN ${col}`); } catch {}
+  }
+  await dbExec(`
+CREATE TABLE IF NOT EXISTS club_join_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT DEFAULT 'pendente', message TEXT DEFAULT '',
+  decided_by INTEGER, decided_at TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')), UNIQUE(club_id,user_id));
+CREATE TABLE IF NOT EXISTS club_books(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  status TEXT DEFAULT 'proxima', scheduled_date TEXT DEFAULT '',
+  start_date TEXT DEFAULT '', end_date TEXT DEFAULT '',
+  total_chapters INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0,
+  added_by INTEGER, started_at TEXT DEFAULT '', finished_at TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')), UNIQUE(club_id,book_id));
+CREATE TABLE IF NOT EXISTS club_progress(
+  club_book_id INTEGER NOT NULL REFERENCES club_books(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pages_read INTEGER DEFAULT 0, chapters_read INTEGER DEFAULT 0,
+  percent INTEGER DEFAULT 0, status TEXT DEFAULT 'nao-iniciado',
+  started_at TEXT DEFAULT '', finished_at TEXT DEFAULT '',
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY(club_book_id,user_id));
+CREATE TABLE IF NOT EXISTS club_progress_history(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  club_book_id INTEGER NOT NULL REFERENCES club_books(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pages_read INTEGER DEFAULT 0, chapters_read INTEGER DEFAULT 0,
+  percent INTEGER DEFAULT 0, status TEXT DEFAULT 'nao-iniciado',
+  created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS club_goals(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+  club_book_id INTEGER NOT NULL REFERENCES club_books(id) ON DELETE CASCADE,
+  kind TEXT DEFAULT 'meta', title TEXT NOT NULL, description TEXT DEFAULT '',
+  range_text TEXT DEFAULT '', due_date TEXT DEFAULT '', starts_at TEXT DEFAULT '',
+  link TEXT DEFAULT '', sort_order INTEGER DEFAULT 0, created_by INTEGER,
+  created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS club_polls(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, description TEXT DEFAULT '', kind TEXT DEFAULT 'texto',
+  status TEXT DEFAULT 'aberta', created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ends_at TEXT DEFAULT '', closed_at TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS club_poll_options(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  poll_id INTEGER NOT NULL REFERENCES club_polls(id) ON DELETE CASCADE,
+  label TEXT NOT NULL, book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+  sort_order INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS club_poll_votes(
+  poll_id INTEGER NOT NULL REFERENCES club_polls(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  option_id INTEGER NOT NULL REFERENCES club_poll_options(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY(poll_id,user_id));
+CREATE TABLE IF NOT EXISTS club_post_reactions(
+  post_id INTEGER NOT NULL REFERENCES club_posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY(post_id,user_id));`);
+  for (const idx of [
+    'CREATE INDEX IF NOT EXISTS idx_club_posts_club ON club_posts(club_id, id)',
+    'CREATE INDEX IF NOT EXISTS idx_club_posts_pinned ON club_posts(club_id, is_pinned)',
+    'CREATE INDEX IF NOT EXISTS idx_club_posts_book ON club_posts(club_book_id, id)',
+    `CREATE UNIQUE INDEX IF NOT EXISTS club_posts_client_msg_idx
+       ON club_posts(club_id,user_id,client_msg_id) WHERE client_msg_id<>''`,
+    'CREATE INDEX IF NOT EXISTS idx_club_requests ON club_join_requests(club_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_club_books_club ON club_books(club_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_club_progress_book ON club_progress(club_book_id)',
+    'CREATE INDEX IF NOT EXISTS idx_club_goals_book ON club_goals(club_book_id, due_date)',
+    'CREATE INDEX IF NOT EXISTS idx_club_polls_club ON club_polls(club_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_club_poll_options ON club_poll_options(poll_id)',
+    'CREATE INDEX IF NOT EXISTS idx_club_poll_votes ON club_poll_votes(poll_id)',
+  ]) { try { await dbRun(idx); } catch {} }
+  await dbRun("UPDATE clubs SET privacy='publico' WHERE privacy IS NULL OR privacy=''");
+  await dbRun("UPDATE clubs SET rules='' WHERE rules IS NULL");
+  await dbRun("UPDATE club_members SET role='membro' WHERE role IS NULL OR role=''");
+  await dbRun("UPDATE club_posts SET kind='mensagem' WHERE kind IS NULL OR kind=''");
+  /* criador sempre é membro admin do próprio clube */
+  await dbRun(`INSERT OR IGNORE INTO club_members(club_id,user_id,role)
+    SELECT id, owner_id, 'admin' FROM clubs`);
+  await dbRun(`UPDATE club_members SET role='admin' WHERE EXISTS
+    (SELECT 1 FROM clubs c WHERE c.id=club_members.club_id AND c.owner_id=club_members.user_id)`);
+  /* leitura atual antiga entra na biblioteca coletiva */
+  await dbRun(`INSERT OR IGNORE INTO club_books(club_id,book_id,status,added_by,started_at)
+    SELECT c.id, c.current_book_id, 'atual', c.owner_id, datetime('now') FROM clubs c
+    WHERE c.current_book_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM books b WHERE b.id=c.current_book_id)`);
+}
+
 /* Índices das consultas quentes (v66): sem eles, cada tela varria as
    tabelas inteiras no Postgres. IF NOT EXISTS = seguro a cada boot. */
 const INDEXES_SQL = `
@@ -1834,6 +1967,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
   await migrateNewClassics();
   await migrateTermsV75();
   await migrateRadarV77();
+  await migrateClubsV78();
 }
 
 /* ---------- utilidades ---------- */
@@ -2400,6 +2534,1189 @@ async function achievements(userId) {
   return defs.map(([name, desc, earned]) => ({ name, desc, earned: !!earned }));
 }
 
+
+/* ---------- Clubes de Leitura completos (v78): regras no servidor ----------
+   Quem vê o quê (imposto aqui, não só na tela):
+   - Visitante: só o básico de clube público aprovado (nome,
+     descrição, regras, privacidade, nº de membros, criador e
+     leitura atual). Clube privado nem aparece para visitante.
+   - Logado não-membro: básico de qualquer clube aprovado (para
+     pedir entrada no privado) e, no público, leituras/cronograma/
+     votações/participantes em leitura. Chat e progresso detalhado
+     são só de membros.
+   - Membro: tudo do clube; progresso só edita o próprio; voto é
+     um por pessoa e pode ser trocado enquanto a votação estiver
+     aberta, com resultado parcial visível para quem vê votações.
+   - Moderador do clube: fixa/desafixa, exclui mensagens e publica
+     comunicados. Admin do clube (e criador): além disso edita o
+     clube, aprova entradas, gerencia papéis/participantes,
+     leituras, cronograma e votações, e vê a participação geral.
+   - Criador nunca é removido, rebaixado nem sai do próprio clube.
+   - Admin da plataforma modera qualquer clube (mesmos poderes de
+     admin do clube), sem precisar ser membro; votar e progresso
+     continuam exigindo ser membro.
+   Atualização do chat: polling curto (5s) buscando as últimas
+   mensagens + fixadas + reações em poucas consultas agrupadas,
+   deduplicando por id no cliente e com client_msg_id idempotente
+   no servidor — o mesmo padrão do chat privado. */
+const CLUB_ROLES = ['membro', 'moderador', 'admin'];
+const CLUB_BOOK_STATUSES = ['atual', 'proxima', 'lido'];
+const CLUB_GOAL_KINDS = ['meta', 'discussao', 'encontro', 'final', 'outro'];
+const CLUB_REACTIONS = ['❤️', '😂', '😮', '😢', '😡', '👍', '👏', '🔥', '📚', '🦊'];
+const clubPrivacy = v => ['publico', 'privado'].includes(String(v || '').trim().toLowerCase())
+  ? String(v).trim().toLowerCase() : null;
+const clubDateOpt = v => {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  return validRadarDate(s, 1900) || null;
+};
+const clubDateTimeOpt = v => {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m || !validRadarDate(m[1], 1900) || +m[2] > 23 || +m[3] > 59) return null;
+  return `${m[1]}T${m[2]}:${m[3]}`;
+};
+function clubProgressPercent(pages, chapters, bookPages, totalChapters, status) {
+  if (status === 'concluido') return 100;
+  if (status === 'nao-iniciado') return 0;
+  const byPages = bookPages > 0 ? (pages / bookPages) * 100 : 0;
+  const byChapters = totalChapters > 0 ? (chapters / totalChapters) * 100 : 0;
+  return Math.max(0, Math.min(100, Math.round(Math.max(byPages, byChapters))));
+}
+async function clubContext(clubId, user) {
+  const uid = user?.id || 0;
+  const club = await dbGet(`SELECT c.*, u.name AS owner_name, u.username AS owner_username,
+      u.role AS owner_role, u.is_founder AS owner_is_founder,
+      u.is_verified AS owner_is_verified, ${AVATAR_COLS},
+      b.title AS book_title, b.author AS book_author, b.cover_url AS book_cover,
+      b.pages AS book_pages, b.age_rating AS book_age_rating,
+      (SELECT COUNT(*) FROM club_members m WHERE m.club_id=c.id) AS members,
+      m.role AS my_role_raw,
+      r.status AS request_status, r.id AS request_id
+    FROM clubs c JOIN users u ON u.id=c.owner_id ${AVATAR_JOIN}
+    LEFT JOIN books b ON b.id=c.current_book_id
+    LEFT JOIN club_members m ON m.club_id=c.id AND m.user_id=?
+    LEFT JOIN club_join_requests r ON r.club_id=c.id AND r.user_id=?
+    WHERE c.id=?`, uid, uid, clubId);
+  if (!club) return null;
+  const isPlatformAdmin = !!user?.is_admin;
+  if (club.mod_status !== 'aprovado' && club.owner_id !== uid && !isPlatformAdmin) return null;
+  if (club.privacy === 'privado' && !user) return null;
+  const isCreator = !!user && club.owner_id === user.id;
+  const member = !!user && (isCreator || !!club.my_role_raw);
+  const role = isCreator ? 'criador' : (club.my_role_raw || null);
+  const isClubAdmin = isCreator || role === 'admin';
+  const isModerator = isClubAdmin || role === 'moderador';
+  return { club, user, member, role, isCreator, isClubAdmin, isModerator,
+    isPlatformAdmin,
+    canManage: isClubAdmin || isPlatformAdmin,
+    canModerateChat: isModerator || isPlatformAdmin,
+    canViewContent: member || isPlatformAdmin || (club.privacy === 'publico' && !!user),
+    canViewChat: member || isPlatformAdmin };
+}
+function clubView(ctx) {
+  const c = ctx.club;
+  const basicOnly = !ctx.canViewContent;
+  const minor = ctx.user && ageOf(ctx.user) < 18;
+  const adultCurrent = minor && ['18', 'Adulto'].includes(String(c.book_age_rating || ''));
+  return {
+    id: c.id, name: c.name, description: c.description || '', rules: c.rules || '',
+    privacy: c.privacy || 'publico', is_official: c.is_official || 0,
+    mod_status: (ctx.isCreator || ctx.isPlatformAdmin) ? c.mod_status : 'aprovado',
+    members: c.members || 0, created_at: c.created_at,
+    owner_id: c.owner_id, owner_name: c.owner_name, owner_username: c.owner_username,
+    owner_role: c.owner_role, owner_is_founder: c.owner_is_founder || 0,
+    owner_is_verified: c.owner_is_verified || 0,
+    avatar_kind: c.avatar_kind, avatar_biblo_key: c.avatar_biblo_key,
+    avatar_biblo_name: c.avatar_biblo_name, avatar_biblo_rarity: c.avatar_biblo_rarity,
+    avatar_version: c.avatar_version,
+    schedule: basicOnly ? '' : (c.schedule || ''),
+    current_book: (!basicOnly || c.privacy === 'publico') && c.current_book_id ? {
+      id: c.current_book_id,
+      title: adultCurrent ? 'Livro 18+' : (c.book_title || ''),
+      author: adultCurrent ? '' : (c.book_author || ''),
+      cover_url: adultCurrent ? '' : (c.book_cover || ''),
+      pages: c.book_pages || 0, restricted: !!adultCurrent,
+    } : null,
+    joined: ctx.member, my_role: ctx.role,
+    request_status: ctx.member ? null : (c.request_status || null),
+    can_manage: ctx.canManage, can_moderate_chat: ctx.canModerateChat,
+    can_view_content: ctx.canViewContent, can_view_chat: ctx.canViewChat,
+    is_creator: ctx.isCreator, is_platform_admin: ctx.isPlatformAdmin,
+  };
+}
+async function notifyClubPeople(clubId, exceptId, text, link, roles = null) {
+  const rows = roles
+    ? await dbAll(`SELECT m.user_id FROM club_members m JOIN clubs c ON c.id=m.club_id
+        WHERE m.club_id=? AND (m.role IN (${roles.map(() => '?').join(',')}) OR c.owner_id=m.user_id)`,
+        clubId, ...roles)
+    : await dbAll('SELECT user_id FROM club_members WHERE club_id=?', clubId);
+  const ids = [...new Set(rows.map(r => r.user_id))].filter(id => id && id !== exceptId);
+  await Promise.all(ids.map(id => notify(id, text, link, 'clubes', {}).catch(() => {})));
+}
+async function syncClubCurrent(clubId) {
+  const row = await dbGet(`SELECT book_id FROM club_books
+    WHERE club_id=? AND status='atual' ORDER BY id LIMIT 1`, clubId);
+  await dbRun('UPDATE clubs SET current_book_id=? WHERE id=?', row?.book_id || null, clubId);
+}
+async function setClubBookStatus(clubId, clubBookId, status) {
+  if (status === 'atual') {
+    await dbRun(`UPDATE club_books SET status='lido', finished_at=datetime('now')
+      WHERE club_id=? AND status='atual' AND id<>?`, clubId, clubBookId);
+    await dbRun(`UPDATE club_books SET status='atual', finished_at='',
+      started_at=CASE WHEN started_at='' OR started_at IS NULL THEN datetime('now') ELSE started_at END
+      WHERE id=?`, clubBookId);
+  } else if (status === 'lido') {
+    await dbRun(`UPDATE club_books SET status='lido', finished_at=datetime('now') WHERE id=?`, clubBookId);
+  } else {
+    await dbRun(`UPDATE club_books SET status='proxima', finished_at='' WHERE id=?`, clubBookId);
+  }
+  await syncClubCurrent(clubId);
+}
+async function validClubBook(bookId, user) {
+  const book = await dbGet('SELECT * FROM books WHERE id=?', bookId);
+  if (!book || !bookVisible(book, user)) return { error: 'Livro não encontrado no catálogo.' };
+  if (user && ageOf(user) < 18 && isAdultBook(book))
+    return { error: 'Esse livro é 18+ e não pode entrar aqui para a sua idade.' };
+  return { book };
+}
+function clubBookRowView(r, user, withProgressDetail = true) {
+  const minor = user && ageOf(user) < 18;
+  const restricted = minor && ['18', 'Adulto'].includes(String(r.age_rating || ''));
+  return {
+    id: r.id, club_id: r.club_id, book_id: r.book_id, status: r.status,
+    scheduled_date: r.scheduled_date || '', start_date: r.start_date || '',
+    end_date: r.end_date || '', total_chapters: r.total_chapters || 0,
+    sort_order: r.sort_order || 0, started_at: r.started_at || '',
+    finished_at: r.finished_at || '', created_at: r.created_at,
+    book: { id: r.book_id, title: restricted ? 'Livro 18+' : r.title,
+      author: restricted ? '' : (r.author || ''), genre: r.genre || '',
+      synopsis: restricted ? '' : (r.synopsis || ''),
+      cover_url: restricted ? '' : (r.cover_url || ''),
+      pages: r.pages || 0, year: r.year || 0, age_rating: r.age_rating || 'Livre',
+      format: r.format || 'físico', restricted: !!restricted },
+    participants: r.participants || 0,
+    avg_percent: r.avg_percent ? Math.round(r.avg_percent) : 0,
+    completed: r.completed || 0,
+    my_progress: withProgressDetail && r.my_status ? {
+      pages_read: r.my_pages || 0, chapters_read: r.my_chapters || 0,
+      percent: r.my_percent || 0, status: r.my_status,
+      updated_at: r.my_updated_at || '',
+    } : null,
+  };
+}
+const CLUB_BOOKS_SQL = `SELECT cb.*, b.title, b.author, b.genre, b.synopsis, b.cover_url,
+    b.pages, b.year, b.age_rating, b.format,
+    COALESCE(p.participants,0) AS participants, COALESCE(p.avg_percent,0) AS avg_percent,
+    COALESCE(p.completed,0) AS completed,
+    mp.pages_read AS my_pages, mp.chapters_read AS my_chapters,
+    mp.percent AS my_percent, mp.status AS my_status, mp.updated_at AS my_updated_at
+  FROM club_books cb JOIN books b ON b.id=cb.book_id
+  LEFT JOIN (SELECT club_book_id, COUNT(*) AS participants, AVG(percent) AS avg_percent,
+      SUM(CASE WHEN status='concluido' THEN 1 ELSE 0 END) AS completed
+    FROM club_progress GROUP BY club_book_id) p ON p.club_book_id=cb.id
+  LEFT JOIN club_progress mp ON mp.club_book_id=cb.id AND mp.user_id=?`;
+async function clubPostsView(ctx, rows, sharedReactions = null) {
+  if (!rows.length) return [];
+  const ids = rows.map(r => r.id);
+  const reactions = sharedReactions || await dbAll(`SELECT r.post_id, r.emoji, r.user_id, u.name
+    FROM club_post_reactions r JOIN users u ON u.id=r.user_id
+    WHERE r.post_id IN (${ids.map(() => '?').join(',')}) ORDER BY r.created_at`, ...ids);
+  const byPost = new Map();
+  for (const r of reactions) {
+    if (!byPost.has(r.post_id)) byPost.set(r.post_id, { list: [], mine: '' });
+    const entry = byPost.get(r.post_id);
+    let g = entry.list.find(x => x.emoji === r.emoji);
+    if (!g) { g = { emoji: r.emoji, count: 0, users: [] }; entry.list.push(g); }
+    g.count++; g.users.push({ id: r.user_id, name: r.name });
+    if (ctx.user && r.user_id === ctx.user.id) entry.mine = r.emoji;
+  }
+  const minor = ctx.user && ageOf(ctx.user) < 18;
+  return rows.map(r => {
+    const restricted = minor && ['18', 'Adulto'].includes(String(r.book_age_rating || ''));
+    return {
+      id: r.id, club_id: r.club_id, user_id: r.user_id,
+      text: r.is_deleted ? '' : (r.text || ''),
+      kind: r.kind || 'mensagem', is_spoiler: r.is_spoiler || 0,
+      is_pinned: r.is_pinned || 0, is_deleted: r.is_deleted || 0,
+      mod_status: r.mod_status, created_at: r.created_at,
+      client_msg_id: r.client_msg_id || '',
+      name: r.name, username: r.username, role: r.role,
+      is_founder: r.is_founder || 0, is_verified: r.is_verified || 0,
+      is_admin: r.is_admin || 0, is_chief_admin: r.is_chief_admin || 0,
+      avatar_kind: r.avatar_kind, avatar_biblo_key: r.avatar_biblo_key,
+      avatar_biblo_name: r.avatar_biblo_name, avatar_biblo_rarity: r.avatar_biblo_rarity,
+      avatar_version: r.avatar_version,
+      club_role: r.user_id === ctx.club.owner_id ? 'criador' : (r.author_club_role || null),
+      reply_to: r.reply_to_id ? { id: r.reply_to_id,
+        author_name: r.reply_author_name || '',
+        text: r.reply_is_deleted ? '' : String(r.reply_text || '').slice(0, 160),
+        is_deleted: r.reply_is_deleted || 0 } : null,
+      book: r.book_id && r.book_title ? { id: r.book_id,
+        title: restricted ? 'Livro 18+' : r.book_title,
+        author: restricted ? '' : (r.book_author || ''),
+        cover_url: restricted ? '' : (r.book_cover || ''),
+        pages: r.book_pages || 0, restricted: !!restricted } : null,
+      club_book_id: r.club_book_id || null,
+      reactions: byPost.get(r.id)?.list || [],
+      my_reaction: byPost.get(r.id)?.mine || '',
+    };
+  });
+}
+async function fetchClubPosts(ctx, { afterId = 0, clubBookId = 0, limit = 100, exactId = 0, pinnedOnly = false } = {}) {
+  const uid = ctx.user?.id || 0;
+  const mod = ctx.canModerateChat ? 1 : 0;
+  const where = `cp.club_id=? AND (cp.mod_status='aprovado' OR cp.user_id=? OR ?=1)
+    ${clubBookId ? 'AND cp.club_book_id=?' : ''} ${afterId ? 'AND cp.id>?' : ''}
+    ${exactId ? 'AND cp.id=?' : ''}`;
+  const params = [ctx.club.id, uid, mod,
+    ...(clubBookId ? [clubBookId] : []), ...(afterId ? [afterId] : []),
+    ...(exactId ? [exactId] : [])];
+  const cols = `cp.*, u.name, u.username, u.is_admin, u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS},
+    m.role AS author_club_role,
+    b.title AS book_title, b.author AS book_author, b.cover_url AS book_cover,
+    b.pages AS book_pages, b.age_rating AS book_age_rating,
+    rp.text AS reply_text, rp.is_deleted AS reply_is_deleted,
+    ru.name AS reply_author_name`;
+  const joins = `FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
+    LEFT JOIN club_members m ON m.club_id=cp.club_id AND m.user_id=cp.user_id
+    LEFT JOIN books b ON b.id=cp.book_id
+    LEFT JOIN club_posts rp ON rp.id=cp.reply_to_id
+    LEFT JOIN users ru ON ru.id=rp.user_id`;
+  const [rows, pinnedRows] = await Promise.all([
+    pinnedOnly ? Promise.resolve([]) : (afterId || exactId)
+      ? dbAll(`SELECT ${cols} ${joins} WHERE ${where} ORDER BY cp.id LIMIT ${limit}`, ...params)
+      : dbAll(`SELECT ${cols} ${joins} WHERE ${where}
+          AND cp.id IN (SELECT id FROM club_posts WHERE club_id=? ${clubBookId ? 'AND club_book_id=?' : ''}
+            ORDER BY id DESC LIMIT ${limit}) ORDER BY cp.id`,
+          ...params, ctx.club.id, ...(clubBookId ? [clubBookId] : [])),
+    clubBookId ? Promise.resolve([]) : dbAll(`SELECT ${cols} ${joins}
+      WHERE cp.club_id=? AND cp.is_pinned=1 AND cp.is_deleted=0
+        AND (cp.mod_status='aprovado' OR cp.user_id=? OR ?=1)
+      ORDER BY cp.id DESC LIMIT 20`, ctx.club.id, uid, mod),
+  ]);
+  const allIds = [...new Set([...rows, ...pinnedRows].map(r => r.id))];
+  const reactions = allIds.length ? await dbAll(
+    `SELECT r.post_id, r.emoji, r.user_id, u.name
+     FROM club_post_reactions r JOIN users u ON u.id=r.user_id
+     WHERE r.post_id IN (${allIds.map(() => '?').join(',')}) ORDER BY r.created_at`,
+    ...allIds) : [];
+  const [posts, pinned] = await Promise.all([
+    clubPostsView(ctx, rows, reactions), clubPostsView(ctx, pinnedRows, reactions)]);
+  return { posts, pinned };
+}
+
+async function handleClubs(req, res, url, route, method, body, user, needAuth) {
+  const fail = (status, error) => { send(res, status, { error }); return true; };
+
+  if (route === 'clubs' && method === 'GET') {
+    const uid = user?.id || 0;
+    const rows = await dbAll(`SELECT c.*, u.name AS owner_name, u.username AS owner_username,
+        u.role AS owner_role, u.is_founder AS owner_is_founder,
+        u.is_verified AS owner_is_verified, ${AVATAR_COLS},
+        b.title AS book_title, b.author AS book_author, b.cover_url AS book_cover,
+        b.pages AS book_pages, b.age_rating AS book_age_rating,
+        (SELECT COUNT(*) FROM club_members m WHERE m.club_id=c.id) AS members,
+        m.role AS my_role_raw, r.status AS request_status, r.id AS request_id
+      FROM clubs c JOIN users u ON u.id=c.owner_id ${AVATAR_JOIN}
+      LEFT JOIN books b ON b.id=c.current_book_id
+      LEFT JOIN club_members m ON m.club_id=c.id AND m.user_id=?
+      LEFT JOIN club_join_requests r ON r.club_id=c.id AND r.user_id=?
+      WHERE (c.mod_status='aprovado' OR c.owner_id=? OR ?=1)
+        AND (?=1 OR c.privacy='publico' OR m.user_id IS NOT NULL OR c.owner_id=?)
+      ORDER BY c.is_official DESC, c.id DESC`,
+      uid, uid, uid, user?.is_admin ? 1 : 0, user ? 1 : 0, uid);
+    return send(res, 200, { clubs: rows.map(c => clubView({
+      club: c, user,
+      member: !!user && (c.owner_id === uid || !!c.my_role_raw),
+      role: c.owner_id === uid && user ? 'criador' : (c.my_role_raw || null),
+      isCreator: !!user && c.owner_id === uid,
+      isClubAdmin: !!user && (c.owner_id === uid || c.my_role_raw === 'admin'),
+      isModerator: !!user && (c.owner_id === uid || ['admin', 'moderador'].includes(c.my_role_raw)),
+      isPlatformAdmin: !!user?.is_admin,
+      canManage: !!user && (c.owner_id === uid || c.my_role_raw === 'admin' || user.is_admin),
+      canModerateChat: !!user && (c.owner_id === uid || ['admin', 'moderador'].includes(c.my_role_raw) || user.is_admin),
+      canViewContent: !!user && (c.owner_id === uid || !!c.my_role_raw || user.is_admin || c.privacy === 'publico'),
+      canViewChat: !!user && (c.owner_id === uid || !!c.my_role_raw || user.is_admin),
+    })) }), true;
+  }
+
+  if (route === 'clubs' && method === 'POST') {
+    if (needAuth()) return true;
+    const name = esc(body.name).trim().slice(0, 120);
+    if (!name) return fail(400, 'Dê um nome ao clube.');
+    const privacy = clubPrivacy(body.privacy || 'publico');
+    if (!privacy) return fail(400, 'Escolha se o clube é público ou privado.');
+    let currentBook = null;
+    if (+body.current_book_id) {
+      const check = await validClubBook(+body.current_book_id, user);
+      if (check.error) return fail(400, check.error);
+      currentBook = check.book;
+    }
+    const info = await dbRun(`INSERT INTO clubs(name,description,rules,privacy,owner_id,
+        current_book_id,schedule,mod_status) VALUES(?,?,?,?,?,?,?,?)`,
+      name, esc(body.description).trim().slice(0, 2000),
+      esc(body.rules).trim().slice(0, 3000), privacy, user.id,
+      currentBook?.id || null, esc(body.schedule).trim().slice(0, 500),
+      modStatusFor(user, 'club'));
+    const clubId = Number(info.lastInsertRowid);
+    await dbRun(`INSERT INTO club_members(club_id,user_id,role,joined_at)
+      VALUES(?,?,?,datetime('now'))`, clubId, user.id, 'admin');
+    if (currentBook)
+      await dbRun(`INSERT INTO club_books(club_id,book_id,status,added_by,started_at)
+        VALUES(?,?,'atual',?,datetime('now'))`, clubId, currentBook.id, user.id);
+    const pending = await submitForApproval(user, 'club', clubId, name);
+    await logActivity(user.id, `criou o clube ${name}`);
+    return send(res, 201, { id: clubId, pending, note: pending ? PENDING_NOTE : '' }), true;
+  }
+
+  const idMatch = route.match(/^clubs\/(\d+)(?:\/(.*))?$/);
+  if (!idMatch) return false;
+  const clubId = +idMatch[1];
+  const rest = idMatch[2] || '';
+  const ctx = await clubContext(clubId, user);
+  if (!ctx) return fail(404, 'Clube não encontrado.');
+  const club = ctx.club;
+  const link = '#/clubes/' + clubId;
+
+  if (!rest && method === 'GET') {
+    let currentReading = null, pinned = [], requestsPending = 0;
+    const jobs = [];
+    if (ctx.canViewContent) jobs.push((async () => {
+      const row = await dbGet(`${CLUB_BOOKS_SQL}
+        WHERE cb.club_id=? AND cb.status='atual' ORDER BY cb.id LIMIT 1`,
+        user?.id || 0, clubId);
+      currentReading = row ? clubBookRowView(row, user, ctx.member) : null;
+    })());
+    if (ctx.canViewChat) jobs.push((async () => {
+      pinned = (await fetchClubPosts(ctx, { pinnedOnly: true })).pinned;
+    })());
+    if (ctx.canManage) jobs.push((async () => {
+      requestsPending = (await dbGet(`SELECT COUNT(*) c FROM club_join_requests
+        WHERE club_id=? AND status='pendente'`, clubId)).c;
+    })());
+    await Promise.all(jobs);
+    return send(res, 200, { club: clubView(ctx), current_reading: currentReading,
+      pinned, requests_pending: requestsPending }), true;
+  }
+
+  if (!rest && method === 'PUT') {
+    if (needAuth()) return true;
+    if (!ctx.canManage) return fail(403, 'Só admins do clube podem editar as informações do clube.');
+    const name = body.name === undefined ? club.name : esc(body.name).trim().slice(0, 120);
+    if (!name) return fail(400, 'Dê um nome ao clube.');
+    const privacy = body.privacy === undefined ? club.privacy : clubPrivacy(body.privacy);
+    if (!privacy) return fail(400, 'Escolha se o clube é público ou privado.');
+    await dbRun(`UPDATE clubs SET name=?, description=?, rules=?, privacy=?, schedule=?,
+        updated_at=datetime('now') WHERE id=?`, name,
+      body.description === undefined ? club.description : esc(body.description).trim().slice(0, 2000),
+      body.rules === undefined ? (club.rules || '') : esc(body.rules).trim().slice(0, 3000),
+      privacy,
+      body.schedule === undefined ? (club.schedule || '') : esc(body.schedule).trim().slice(0, 500),
+      clubId);
+    const fresh = await clubContext(clubId, user);
+    return send(res, 200, { ok: true, club: clubView(fresh) }), true;
+  }
+
+  if (rest === 'join' && method === 'POST') {
+    if (needAuth()) return true;
+    if (ctx.member) return send(res, 200, { joined: true, already: true }), true;
+    if (club.privacy === 'privado' && !ctx.isPlatformAdmin) {
+      await dbRun(`INSERT INTO club_join_requests(club_id,user_id,status,message)
+        VALUES(?,?,'pendente',?)
+        ON CONFLICT(club_id,user_id) DO UPDATE SET status='pendente',
+          message=excluded.message, decided_by=NULL, decided_at='',
+          created_at=datetime('now')`,
+        clubId, user.id, esc(body.message).trim().slice(0, 500));
+      await notifyClubPeople(clubId, user.id,
+        `${user.name} pediu para entrar no clube “${club.name}”.`,
+        link + '?aba=participantes', ['admin']);
+      return send(res, 200, { joined: false, requested: true,
+        note: 'Pedido enviado. Um admin do clube precisa aprovar sua entrada.' }), true;
+    }
+    await dbRun(`INSERT OR IGNORE INTO club_members(club_id,user_id,role,joined_at)
+      VALUES(?,?,'membro',datetime('now'))`, clubId, user.id);
+    await dbRun('DELETE FROM club_join_requests WHERE club_id=? AND user_id=?', clubId, user.id);
+    await logActivity(user.id, `entrou no clube ${club.name}`);
+    return send(res, 200, { joined: true }), true;
+  }
+
+  if (rest === 'leave' && method === 'POST') {
+    if (needAuth()) return true;
+    if (ctx.isCreator)
+      return fail(403, 'Quem criou o clube não pode sair dele. Passe a administração para outra pessoa ou fale com a equipe do Biblibooks.');
+    if (!ctx.member) return fail(400, 'Você não participa deste clube.');
+    await dbRun('DELETE FROM club_members WHERE club_id=? AND user_id=?', clubId, user.id);
+    await dbRun('DELETE FROM club_join_requests WHERE club_id=? AND user_id=?', clubId, user.id);
+    return send(res, 200, { joined: false }), true;
+  }
+
+  if (rest === 'members' && method === 'GET') {
+    if (!ctx.canViewContent)
+      return fail(403, 'Os participantes de um clube privado só aparecem para quem participa dele.');
+    const rows = await dbAll(`SELECT u.id, u.name, u.username, u.bio, u.is_admin,
+        u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS},
+        m.role AS club_role, m.joined_at,
+        COALESCE(ms.messages,0) AS messages,
+        COALESCE(pr.completed,0) AS books_completed,
+        COALESCE(pr.avg_percent,0) AS avg_percent,
+        COALESCE(pr.participations,0) AS participations,
+        ms.last_message_at
+      FROM club_members m JOIN users u ON u.id=m.user_id ${AVATAR_JOIN}
+      LEFT JOIN (SELECT user_id, COUNT(*) AS messages, MAX(created_at) AS last_message_at
+        FROM club_posts WHERE club_id=? AND is_deleted=0 GROUP BY user_id) ms ON ms.user_id=u.id
+      LEFT JOIN (SELECT p.user_id, COUNT(*) AS participations,
+          SUM(CASE WHEN p.status='concluido' THEN 1 ELSE 0 END) AS completed,
+          AVG(p.percent) AS avg_percent
+        FROM club_progress p JOIN club_books cb ON cb.id=p.club_book_id
+        WHERE cb.club_id=? GROUP BY p.user_id) pr ON pr.user_id=u.id
+      WHERE m.club_id=?
+      ORDER BY CASE WHEN u.id=? THEN 0 WHEN m.role='admin' THEN 1
+        WHEN m.role='moderador' THEN 2 ELSE 3 END, u.name`,
+      clubId, clubId, clubId, club.owner_id);
+    return send(res, 200, { members: rows.map(r => ({
+      id: r.id, name: r.name, username: r.username, bio: r.bio || '',
+      role: r.role, is_founder: r.is_founder || 0, is_verified: r.is_verified || 0,
+      is_admin: r.is_admin || 0, is_chief_admin: r.is_chief_admin || 0,
+      avatar_kind: r.avatar_kind, avatar_biblo_key: r.avatar_biblo_key,
+      avatar_biblo_name: r.avatar_biblo_name, avatar_biblo_rarity: r.avatar_biblo_rarity,
+      avatar_version: r.avatar_version,
+      club_role: r.id === club.owner_id ? 'criador' : (r.club_role || 'membro'),
+      joined_at: r.joined_at || '',
+      ...(ctx.canManage || (user && r.id === user.id) ? {
+        participation: { messages: r.messages || 0,
+          books_completed: r.books_completed || 0,
+          avg_percent: r.avg_percent ? Math.round(r.avg_percent) : 0,
+          participations: r.participations || 0,
+          last_message_at: r.last_message_at || '' },
+      } : {}),
+    })) }), true;
+  }
+
+  if (rest === 'participation' && method === 'GET') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'A participação geral do clube só aparece para admins do clube.');
+    const [members, current] = await Promise.all([
+      dbAll(`SELECT u.id, u.name, u.username, m.role AS club_role,
+          COALESCE(ms.messages,0) AS messages, ms.last_message_at,
+          COALESCE(pr.completed,0) AS books_completed,
+          COALESCE(pr.avg_percent,0) AS avg_percent,
+          COALESCE(pr.participations,0) AS participations
+        FROM club_members m JOIN users u ON u.id=m.user_id
+        LEFT JOIN (SELECT user_id, COUNT(*) AS messages, MAX(created_at) AS last_message_at
+          FROM club_posts WHERE club_id=? AND is_deleted=0 GROUP BY user_id) ms ON ms.user_id=u.id
+        LEFT JOIN (SELECT p.user_id, COUNT(*) AS participations,
+            SUM(CASE WHEN p.status='concluido' THEN 1 ELSE 0 END) AS completed,
+            AVG(p.percent) AS avg_percent
+          FROM club_progress p JOIN club_books cb ON cb.id=p.club_book_id
+          WHERE cb.club_id=? GROUP BY p.user_id) pr ON pr.user_id=u.id
+        WHERE m.club_id=? ORDER BY u.name`, clubId, clubId, clubId),
+      dbGet(`SELECT cb.id, b.title,
+          (SELECT COUNT(*) FROM club_members WHERE club_id=?) AS members,
+          COALESCE(p.participants,0) AS participants,
+          COALESCE(p.completed,0) AS completed,
+          COALESCE(p.avg_percent,0) AS avg_percent
+        FROM club_books cb JOIN books b ON b.id=cb.book_id
+        LEFT JOIN (SELECT club_book_id, COUNT(*) AS participants,
+            SUM(CASE WHEN status='concluido' THEN 1 ELSE 0 END) AS completed,
+            AVG(percent) AS avg_percent FROM club_progress GROUP BY club_book_id) p
+          ON p.club_book_id=cb.id
+        WHERE cb.club_id=? AND cb.status='atual' ORDER BY cb.id LIMIT 1`, clubId, clubId),
+    ]);
+    return send(res, 200, {
+      members: members.map(r => ({ ...r,
+        club_role: r.id === club.owner_id ? 'criador' : (r.club_role || 'membro'),
+        avg_percent: r.avg_percent ? Math.round(r.avg_percent) : 0 })),
+      current_reading: current ? { ...current,
+        avg_percent: current.avg_percent ? Math.round(current.avg_percent) : 0 } : null,
+    }), true;
+  }
+
+  const memberMatch = rest.match(/^members\/(\d+)(?:\/(role))?$/);
+  if (memberMatch && (method === 'POST' || method === 'DELETE')) {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem gerenciar participantes e papéis.');
+    const targetId = +memberMatch[1];
+    if (targetId === club.owner_id)
+      return fail(403, 'Quem criou o clube não pode ser removido nem rebaixado por outra pessoa.');
+    const target = await dbGet(`SELECT m.role, u.name FROM club_members m
+      JOIN users u ON u.id=m.user_id WHERE m.club_id=? AND m.user_id=?`, clubId, targetId);
+    if (!target) return fail(404, 'Essa pessoa não participa do clube.');
+    if (memberMatch[2] === 'role' && method === 'POST') {
+      const role = String(body.role || '').trim().toLowerCase();
+      if (!CLUB_ROLES.includes(role)) return fail(400, 'Escolha um papel válido: membro, moderador ou admin.');
+      await dbRun('UPDATE club_members SET role=? WHERE club_id=? AND user_id=?',
+        role, clubId, targetId);
+      if (targetId !== user.id)
+        await notify(targetId,
+          `Seu papel no clube “${club.name}” agora é ${role === 'admin' ? 'admin do clube' : role}.`,
+          link, 'clubes', { actor_id: user.id }).catch(() => {});
+      return send(res, 200, { ok: true, role }), true;
+    }
+    if (method === 'DELETE' && !memberMatch[2]) {
+      await dbRun('DELETE FROM club_members WHERE club_id=? AND user_id=?', clubId, targetId);
+      await dbRun('DELETE FROM club_join_requests WHERE club_id=? AND user_id=?', clubId, targetId);
+      if (targetId !== user.id)
+        await notify(targetId, `Você foi removido(a) do clube “${club.name}”.`,
+          '#/clubes', 'clubes', { actor_id: user.id }).catch(() => {});
+      return send(res, 200, { ok: true, removed: true }), true;
+    }
+    return fail(405, 'Método não permitido.');
+  }
+
+  if (rest === 'requests' && method === 'GET') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'As solicitações de entrada só aparecem para admins do clube.');
+    const rows = await dbAll(`SELECT r.id, r.user_id, r.status, r.message, r.created_at,
+        u.name, u.username, u.is_admin, u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS}
+      FROM club_join_requests r JOIN users u ON u.id=r.user_id ${AVATAR_JOIN}
+      WHERE r.club_id=? ORDER BY CASE WHEN r.status='pendente' THEN 0 ELSE 1 END, r.id DESC
+      LIMIT 100`, clubId);
+    return send(res, 200, { requests: rows }), true;
+  }
+  const requestMatch = rest.match(/^requests\/(\d+)\/decide$/);
+  if (requestMatch && method === 'POST') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem aprovar ou recusar entradas.');
+    const decision = String(body.decision || '').trim().toLowerCase();
+    if (!['aprovada', 'recusada'].includes(decision))
+      return fail(400, 'Escolha aprovar ou recusar a solicitação.');
+    const request = await dbGet('SELECT * FROM club_join_requests WHERE id=? AND club_id=?',
+      +requestMatch[1], clubId);
+    if (!request) return fail(404, 'Solicitação não encontrada.');
+    if (request.status !== 'pendente')
+      return fail(400, 'Essa solicitação já foi decidida.');
+    await dbRun(`UPDATE club_join_requests SET status=?, decided_by=?,
+      decided_at=datetime('now') WHERE id=?`, decision, user.id, request.id);
+    if (decision === 'aprovada')
+      await dbRun(`INSERT OR IGNORE INTO club_members(club_id,user_id,role,joined_at)
+        VALUES(?,?,'membro',datetime('now'))`, clubId, request.user_id);
+    await notify(request.user_id, decision === 'aprovada'
+      ? `Sua entrada no clube “${club.name}” foi aprovada. Bem-vindo(a)!`
+      : `Sua solicitação para entrar no clube “${club.name}” não foi aprovada desta vez.`,
+      decision === 'aprovada' ? link : '#/clubes', 'clubes',
+      { actor_id: user.id }).catch(() => {});
+    return send(res, 200, { ok: true, status: decision }), true;
+  }
+
+  /* ----- conversa do clube: só texto, só membros ----- */
+  if (rest === 'posts' && method === 'GET') {
+    if (needAuth()) return true;
+    if (!ctx.canViewChat)
+      return fail(403, club.privacy === 'privado'
+        ? 'A conversa de um clube privado só aparece para quem participa dele.'
+        : 'Entre no clube para participar da conversa.');
+    const afterId = Math.max(0, +url.searchParams.get('after_id') || 0);
+    const clubBookId = Math.max(0, +url.searchParams.get('club_book_id') || 0);
+    if (clubBookId && !(await dbGet(
+      'SELECT 1 FROM club_books WHERE id=? AND club_id=?', clubBookId, clubId)))
+      return fail(404, 'Leitura não encontrada neste clube.');
+    const { posts, pinned } = await fetchClubPosts(ctx,
+      { afterId, clubBookId, limit: 100 });
+    return send(res, 200, { posts, pinned }), true;
+  }
+  if (rest === 'posts' && method === 'POST') {
+    if (needAuth()) return true;
+    if (!ctx.canViewChat)
+      return fail(403, 'Entre no clube para participar da conversa.');
+    const mediaFields = ['image_url', 'video_url', 'file_url', 'gif_url', 'attachment',
+      'attachments', 'media', 'image', 'video', 'file', 'gif', 'audio_url', 'sticker'];
+    if (mediaFields.some(f => body[f] !== undefined && body[f] !== null && body[f] !== ''))
+      return fail(400, 'A conversa do clube é só de texto: sem fotos, vídeos, arquivos ou GIFs.');
+    const text = esc(body.text).trim().slice(0, 2000);
+    if (/data:(image|video|audio|application)\//i.test(text)
+        || /!\[[^\]]*\]\(/.test(text) || /<(img|video|audio|iframe)\b/i.test(text))
+      return fail(400, 'A conversa do clube é só de texto: sem fotos, vídeos, arquivos ou GIFs.');
+    const kind = String(body.kind || 'mensagem').trim().toLowerCase();
+    if (!['mensagem', 'comunicado'].includes(kind))
+      return fail(400, 'Tipo de mensagem inválido.');
+    if (kind === 'comunicado' && !ctx.canModerateChat)
+      return fail(403, 'Só admins e moderadores do clube podem publicar comunicados oficiais.');
+    let book = null;
+    if (+body.book_id) {
+      const check = await validClubBook(+body.book_id, user);
+      if (check.error) return fail(400, check.error);
+      book = check.book;
+    }
+    if (!text && !book) return fail(400, 'Escreva uma mensagem ou compartilhe um livro do catálogo.');
+    let replyTo = null;
+    if (+body.reply_to_id) {
+      replyTo = await dbGet('SELECT id FROM club_posts WHERE id=? AND club_id=?',
+        +body.reply_to_id, clubId);
+      if (!replyTo) return fail(400, 'A mensagem respondida não está neste clube.');
+    }
+    let clubBookId = null;
+    if (+body.club_book_id) {
+      const row = await dbGet('SELECT id FROM club_books WHERE id=? AND club_id=?',
+        +body.club_book_id, clubId);
+      if (!row) return fail(400, 'Essa leitura não está neste clube.');
+      clubBookId = row.id;
+    }
+    const clientMsgId = /^[A-Za-z0-9-]{8,80}$/.test(String(body.client_msg_id || ''))
+      ? String(body.client_msg_id) : '';
+    const existingPost = async () => clientMsgId
+      ? dbGet('SELECT id FROM club_posts WHERE club_id=? AND user_id=? AND client_msg_id=?',
+          clubId, user.id, clientMsgId) : null;
+    const dup = await existingPost();
+    if (dup) {
+      const { posts } = await fetchClubPosts(ctx, { exactId: dup.id, limit: 1 });
+      return send(res, 200, { ok: true, duplicate: true,
+        message: posts.find(p => p.id === dup.id) || null }), true;
+    }
+    let info;
+    try {
+      info = await dbRun(`INSERT INTO club_posts(club_id,user_id,text,kind,is_spoiler,
+          is_pinned,pinned_by,pinned_at,reply_to_id,book_id,club_book_id,
+          client_msg_id,mod_status)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'aprovado')`,
+        clubId, user.id, text, kind, body.is_spoiler ? 1 : 0,
+        kind === 'comunicado' ? 1 : 0,
+        kind === 'comunicado' ? user.id : null,
+        kind === 'comunicado' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : '',
+        replyTo?.id || null, book?.id || null, clubBookId, clientMsgId);
+    } catch (e) {
+      const raced = await existingPost();
+      if (raced) {
+        const { posts } = await fetchClubPosts(ctx, { exactId: raced.id, limit: 1 });
+        return send(res, 200, { ok: true, duplicate: true,
+          message: posts.find(p => p.id === raced.id) || null }), true;
+      }
+      throw e;
+    }
+    const postId = Number(info.lastInsertRowid);
+    if (kind === 'comunicado')
+      await notifyClubPeople(clubId, user.id,
+        `Comunicado no clube “${club.name}”: ${text.slice(0, 120)}`,
+        link + '?aba=conversa');
+    const { posts } = await fetchClubPosts(ctx, { exactId: postId, limit: 1 });
+    return send(res, 201, { ok: true,
+      message: posts.find(p => p.id === postId) || null }), true;
+  }
+  const postMatch = rest.match(/^posts\/(\d+)(?:\/(react|pin|report))?$/);
+  if (postMatch) {
+    if (needAuth()) return true;
+    if (!ctx.canViewChat)
+      return fail(403, 'A conversa do clube só aparece para quem participa dele.');
+    const postId = +postMatch[1];
+    const post = await dbGet('SELECT * FROM club_posts WHERE id=? AND club_id=?', postId, clubId);
+    if (!post) return fail(404, 'Mensagem não encontrada neste clube.');
+    const action = postMatch[2] || '';
+    if (action === 'react' && method === 'POST') {
+      if (post.is_deleted) return fail(400, 'Essa mensagem foi removida.');
+      const emoji = String(body.emoji || '');
+      if (!CLUB_REACTIONS.includes(emoji)) return fail(400, 'Reação inválida.');
+      const existing = await dbGet(
+        'SELECT emoji FROM club_post_reactions WHERE post_id=? AND user_id=?', postId, user.id);
+      let result;
+      if (existing && existing.emoji === emoji) {
+        await dbRun('DELETE FROM club_post_reactions WHERE post_id=? AND user_id=?', postId, user.id);
+        result = 'removed';
+      } else {
+        await dbRun(`INSERT INTO club_post_reactions(post_id,user_id,emoji) VALUES(?,?,?)
+          ON CONFLICT(post_id,user_id) DO UPDATE SET emoji=excluded.emoji,
+            created_at=datetime('now')`, postId, user.id, emoji);
+        result = existing ? 'changed' : 'added';
+      }
+      const { posts } = await fetchClubPosts(ctx, { exactId: postId, limit: 1 });
+      const message = posts.find(p => p.id === postId);
+      return send(res, 200, { ok: true, action: result,
+        reactions: message?.reactions || [], my_reaction: message?.my_reaction || '' }), true;
+    }
+    if (action === 'pin' && method === 'POST') {
+      if (!ctx.canModerateChat)
+        return fail(403, 'Só admins e moderadores do clube podem fixar mensagens.');
+      if (post.is_deleted) return fail(400, 'Essa mensagem foi removida.');
+      const pinned = body.pinned === undefined ? !post.is_pinned : !!body.pinned;
+      await dbRun(`UPDATE club_posts SET is_pinned=?, pinned_by=?,
+        pinned_at=CASE WHEN ?=1 THEN datetime('now') ELSE '' END WHERE id=?`,
+        pinned ? 1 : 0, pinned ? user.id : null, pinned ? 1 : 0, postId);
+      return send(res, 200, { ok: true, pinned }), true;
+    }
+    if (action === 'report' && method === 'POST') {
+      if (post.user_id === user.id)
+        return fail(400, 'Você não precisa denunciar a própria mensagem; pode excluí-la.');
+      const reason = esc(body.reason).trim().slice(0, 500) || 'Mensagem denunciada no clube';
+      const open = await dbGet(`SELECT id FROM reports WHERE reporter_id=?
+        AND target_kind='club_post' AND target_id=? AND status='aberta'`, user.id, postId);
+      if (!open) {
+        await dbRun(`INSERT INTO reports(reporter_id,target_kind,target_id,reason)
+          VALUES(?,'club_post',?,?)`, user.id, postId, reason);
+        await notifyAdmins(user, 'Denúncia em clube',
+          `${club.name}: ${reason}`, '#/admin', 'Nova denúncia em clube');
+        await notifyClubPeople(clubId, user.id,
+          `Uma mensagem do clube “${club.name}” foi denunciada.`,
+          link + '?aba=conversa', ['admin', 'moderador']);
+      }
+      return send(res, 201, { ok: true, already: !!open,
+        note: 'Denúncia registrada. Admins do clube e a equipe do Biblibooks foram avisados.' }), true;
+    }
+    if (!action && method === 'DELETE') {
+      if (!(post.user_id === user.id || ctx.canModerateChat))
+        return fail(403, 'Só quem escreveu, admins/moderadores do clube ou a equipe do Biblibooks podem excluir esta mensagem.');
+      await dbRun(`UPDATE club_posts SET text='', book_id=NULL, is_deleted=1,
+        deleted_by=?, is_pinned=0, pinned_by=NULL, pinned_at='' WHERE id=?`,
+        user.id, postId);
+      return send(res, 200, { ok: true, deleted: true }), true;
+    }
+    return fail(405, 'Método não permitido.');
+  }
+
+  /* ----- biblioteca coletiva, progresso e cronograma ----- */
+  if (rest === 'books' && method === 'GET') {
+    if (!ctx.canViewContent)
+      return fail(403, 'As leituras de um clube privado só aparecem para quem participa dele.');
+    const rows = await dbAll(`${CLUB_BOOKS_SQL} WHERE cb.club_id=?
+      ORDER BY CASE cb.status WHEN 'atual' THEN 0 WHEN 'proxima' THEN 1 ELSE 2 END,
+        CASE WHEN cb.scheduled_date='' THEN '9999' ELSE cb.scheduled_date END,
+        cb.sort_order, cb.id`, user?.id || 0, clubId);
+    return send(res, 200, { books: rows.map(r => clubBookRowView(r, user, ctx.member)) }), true;
+  }
+  if (rest === 'books' && method === 'POST') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem gerenciar as leituras do clube.');
+    const check = await validClubBook(+body.book_id, user);
+    if (check.error) return fail(400, check.error);
+    const status = String(body.status || 'proxima').trim().toLowerCase();
+    if (!CLUB_BOOK_STATUSES.includes(status))
+      return fail(400, 'Escolha se é a leitura atual, uma próxima leitura ou um livro já lido.');
+    const scheduled = clubDateOpt(body.scheduled_date);
+    const start = clubDateOpt(body.start_date);
+    const end = clubDateOpt(body.end_date);
+    if (scheduled === null || start === null || end === null)
+      return fail(400, 'Confira as datas da leitura.');
+    if (start && end && end < start)
+      return fail(400, 'A data de fim precisa ser depois da data de início.');
+    const totalChapters = Math.max(0, Math.min(10000, +body.total_chapters || 0));
+    const existing = await dbGet('SELECT * FROM club_books WHERE club_id=? AND book_id=?',
+      clubId, check.book.id);
+    let clubBookId;
+    if (existing) {
+      clubBookId = existing.id;
+      await dbRun(`UPDATE club_books SET scheduled_date=?, start_date=?, end_date=?,
+        total_chapters=? WHERE id=?`,
+        scheduled || existing.scheduled_date || '', start || existing.start_date || '',
+        end || existing.end_date || '',
+        totalChapters || existing.total_chapters || 0, clubBookId);
+    } else {
+      const info = await dbRun(`INSERT INTO club_books(club_id,book_id,status,
+          scheduled_date,start_date,end_date,total_chapters,added_by)
+        VALUES(?,?,?,?,?,?,?,?)`, clubId, check.book.id, 'proxima',
+        scheduled, start, end, totalChapters, user.id);
+      clubBookId = Number(info.lastInsertRowid);
+    }
+    await setClubBookStatus(clubId, clubBookId, status);
+    const row = await dbGet(`${CLUB_BOOKS_SQL} WHERE cb.id=?`, user.id, clubBookId);
+    return send(res, existing ? 200 : 201,
+      { ok: true, book: clubBookRowView(row, user, ctx.member) }), true;
+  }
+
+  const clubBookMatch = rest.match(/^books\/(\d+)(?:\/(progress))?$/);
+  if (clubBookMatch) {
+    const clubBookId = +clubBookMatch[1];
+    const row = await dbGet(`${CLUB_BOOKS_SQL} WHERE cb.id=? AND cb.club_id=?`,
+      user?.id || 0, clubBookId, clubId);
+    if (!row) return fail(404, 'Leitura não encontrada neste clube.');
+    if (!clubBookMatch[2] && method === 'GET') {
+      if (!ctx.canViewContent)
+        return fail(403, 'As leituras de um clube privado só aparecem para quem participa dele.');
+      const [goals, progressRows, discussion] = await Promise.all([
+        dbAll(`SELECT * FROM club_goals WHERE club_book_id=?
+          ORDER BY CASE WHEN COALESCE(NULLIF(starts_at,''), due_date)=''
+            THEN '9999' ELSE COALESCE(NULLIF(starts_at,''), due_date) END,
+            sort_order, id`, clubBookId),
+        ctx.member || ctx.isPlatformAdmin ? dbAll(`SELECT p.*, u.name, u.username,
+            u.is_admin, u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS},
+            m.role AS club_role
+          FROM club_progress p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
+          LEFT JOIN club_members m ON m.club_id=? AND m.user_id=p.user_id
+          WHERE p.club_book_id=? ORDER BY p.percent DESC, u.name`, clubId, clubBookId)
+          : Promise.resolve([]),
+        ctx.canViewChat
+          ? fetchClubPosts(ctx, { clubBookId, limit: 100 })
+          : Promise.resolve({ posts: [], pinned: [] }),
+      ]);
+      return send(res, 200, {
+        book: clubBookRowView(row, user, ctx.member),
+        schedule: goals,
+        progress: progressRows.map(p => ({
+          user_id: p.user_id, name: p.name, username: p.username,
+          role: p.role, is_founder: p.is_founder || 0,
+          is_verified: p.is_verified || 0,
+          avatar_kind: p.avatar_kind, avatar_biblo_key: p.avatar_biblo_key,
+          avatar_biblo_name: p.avatar_biblo_name,
+          avatar_biblo_rarity: p.avatar_biblo_rarity,
+          avatar_version: p.avatar_version,
+          club_role: p.user_id === club.owner_id ? 'criador' : (p.club_role || null),
+          pages_read: p.pages_read || 0, chapters_read: p.chapters_read || 0,
+          percent: p.percent || 0, status: p.status, updated_at: p.updated_at || '',
+        })),
+        discussion: discussion.posts,
+      }), true;
+    }
+    if (!clubBookMatch[2] && method === 'PUT') {
+      if (needAuth()) return true;
+      if (!ctx.canManage)
+        return fail(403, 'Só admins do clube podem gerenciar as leituras do clube.');
+      const scheduled = body.scheduled_date === undefined
+        ? (row.scheduled_date || '') : clubDateOpt(body.scheduled_date);
+      const start = body.start_date === undefined
+        ? (row.start_date || '') : clubDateOpt(body.start_date);
+      const end = body.end_date === undefined
+        ? (row.end_date || '') : clubDateOpt(body.end_date);
+      if (scheduled === null || start === null || end === null)
+        return fail(400, 'Confira as datas da leitura.');
+      if (start && end && end < start)
+        return fail(400, 'A data de fim precisa ser depois da data de início.');
+      const totalChapters = body.total_chapters === undefined
+        ? (row.total_chapters || 0)
+        : Math.max(0, Math.min(10000, +body.total_chapters || 0));
+      await dbRun(`UPDATE club_books SET scheduled_date=?, start_date=?, end_date=?,
+        total_chapters=? WHERE id=?`, scheduled, start, end, totalChapters, clubBookId);
+      if (body.status !== undefined) {
+        const status = String(body.status).trim().toLowerCase();
+        if (!CLUB_BOOK_STATUSES.includes(status))
+          return fail(400, 'Escolha se é a leitura atual, uma próxima leitura ou um livro já lido.');
+        await setClubBookStatus(clubId, clubBookId, status);
+      }
+      if (totalChapters !== (row.total_chapters || 0)) {
+        const progresses = await dbAll(
+          'SELECT * FROM club_progress WHERE club_book_id=?', clubBookId);
+        for (const p of progresses)
+          await dbRun('UPDATE club_progress SET percent=? WHERE club_book_id=? AND user_id=?',
+            clubProgressPercent(p.pages_read, p.chapters_read, row.pages, totalChapters, p.status),
+            clubBookId, p.user_id);
+      }
+      const fresh = await dbGet(`${CLUB_BOOKS_SQL} WHERE cb.id=?`, user.id, clubBookId);
+      return send(res, 200, { ok: true, book: clubBookRowView(fresh, user, ctx.member) }), true;
+    }
+    if (!clubBookMatch[2] && method === 'DELETE') {
+      if (needAuth()) return true;
+      if (!ctx.canManage)
+        return fail(403, 'Só admins do clube podem remover livros da lista do clube.');
+      await dbRun('UPDATE club_posts SET club_book_id=NULL WHERE club_book_id=?', clubBookId);
+      await dbRun('DELETE FROM club_books WHERE id=?', clubBookId);
+      await syncClubCurrent(clubId);
+      return send(res, 200, { ok: true, removed: true }), true;
+    }
+    if (clubBookMatch[2] === 'progress' && method === 'PUT') {
+      if (needAuth()) return true;
+      if (!ctx.member)
+        return fail(403, 'Entre no clube para registrar seu progresso nesta leitura.');
+      if (body.user_id !== undefined && +body.user_id !== user.id)
+        return fail(403, 'Cada pessoa só edita o próprio progresso.');
+      const status = String(body.status || 'lendo').trim().toLowerCase();
+      if (!['nao-iniciado', 'lendo', 'concluido'].includes(status))
+        return fail(400, 'Escolha o status: não iniciado, lendo ou concluído.');
+      let pages = Math.max(0, Math.min(100000, Math.round(+body.pages_read || 0)));
+      let chapters = Math.max(0, Math.min(10000, Math.round(+body.chapters_read || 0)));
+      if (row.pages > 0) pages = Math.min(pages, row.pages);
+      if (row.total_chapters > 0) chapters = Math.min(chapters, row.total_chapters);
+      if (status === 'nao-iniciado') { pages = 0; chapters = 0; }
+      const percent = clubProgressPercent(pages, chapters, row.pages,
+        row.total_chapters, status);
+      const finalStatus = percent >= 100 ? 'concluido' : status;
+      await dbRun(`INSERT INTO club_progress(club_book_id,user_id,pages_read,
+          chapters_read,percent,status,started_at,finished_at,updated_at)
+        VALUES(?,?,?,?,?,?,CASE WHEN ?='nao-iniciado' THEN '' ELSE datetime('now') END,
+          CASE WHEN ?='concluido' THEN datetime('now') ELSE '' END,datetime('now'))
+        ON CONFLICT(club_book_id,user_id) DO UPDATE SET
+          pages_read=excluded.pages_read, chapters_read=excluded.chapters_read,
+          percent=excluded.percent, status=excluded.status,
+          started_at=CASE WHEN excluded.status='nao-iniciado' THEN ''
+            WHEN club_progress.started_at='' OR club_progress.started_at IS NULL
+              THEN datetime('now') ELSE club_progress.started_at END,
+          finished_at=CASE WHEN excluded.status='concluido' THEN datetime('now') ELSE '' END,
+          updated_at=datetime('now')`,
+        clubBookId, user.id, pages, chapters, percent, finalStatus, finalStatus, finalStatus);
+      await dbRun(`INSERT INTO club_progress_history(club_book_id,user_id,pages_read,
+          chapters_read,percent,status) VALUES(?,?,?,?,?,?)`,
+        clubBookId, user.id, pages, chapters, percent, finalStatus);
+      return send(res, 200, { ok: true, progress: {
+        pages_read: pages, chapters_read: chapters, percent, status: finalStatus } }), true;
+    }
+    if (clubBookMatch[2] === 'progress' && method === 'GET') {
+      if (needAuth()) return true;
+      if (!ctx.canManage && !ctx.member)
+        return fail(403, 'O progresso desta leitura só aparece para quem participa do clube.');
+      const rows = await dbAll(`SELECT p.*, u.name, u.username
+        FROM club_progress p JOIN users u ON u.id=p.user_id
+        WHERE p.club_book_id=? ${ctx.canManage ? '' : 'AND p.user_id=?'}
+        ORDER BY p.percent DESC, u.name`,
+        ...(ctx.canManage ? [clubBookId] : [clubBookId, user.id]));
+      const agg = await dbGet(`SELECT COUNT(*) AS participants,
+          COALESCE(AVG(percent),0) AS avg_percent,
+          COALESCE(SUM(CASE WHEN status='concluido' THEN 1 ELSE 0 END),0) AS completed
+        FROM club_progress WHERE club_book_id=?`, clubBookId);
+      return send(res, 200, { progress: rows,
+        summary: { participants: agg.participants || 0,
+          avg_percent: agg.avg_percent ? Math.round(agg.avg_percent) : 0,
+          completed: agg.completed || 0 } }), true;
+    }
+    return fail(405, 'Método não permitido.');
+  }
+
+  if (rest === 'schedule' && method === 'GET') {
+    if (!ctx.canViewContent)
+      return fail(403, 'O cronograma de um clube privado só aparece para quem participa dele.');
+    const [books, goals] = await Promise.all([
+      dbAll(`${CLUB_BOOKS_SQL} WHERE cb.club_id=?
+        ORDER BY CASE cb.status WHEN 'atual' THEN 0 WHEN 'proxima' THEN 1 ELSE 2 END,
+          CASE WHEN cb.scheduled_date='' THEN '9999' ELSE cb.scheduled_date END, cb.id`,
+        user?.id || 0, clubId),
+      dbAll(`SELECT g.*, b.title AS book_title
+        FROM club_goals g JOIN club_books cb ON cb.id=g.club_book_id
+        JOIN books b ON b.id=cb.book_id WHERE g.club_id=?
+        ORDER BY CASE WHEN COALESCE(NULLIF(g.starts_at,''), g.due_date)=''
+          THEN '9999' ELSE COALESCE(NULLIF(g.starts_at,''), g.due_date) END,
+          g.sort_order, g.id`, clubId),
+    ]);
+    return send(res, 200, {
+      books: books.map(r => clubBookRowView(r, user, ctx.member)),
+      schedule: goals,
+    }), true;
+  }
+  const goalCreate = rest.match(/^books\/(\d+)\/schedule$/);
+  if (goalCreate && method === 'POST') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem gerenciar o cronograma.');
+    const clubBookId = +goalCreate[1];
+    if (!(await dbGet('SELECT 1 FROM club_books WHERE id=? AND club_id=?', clubBookId, clubId)))
+      return fail(404, 'Leitura não encontrada neste clube.');
+    const kind = String(body.kind || 'meta').trim().toLowerCase();
+    if (!CLUB_GOAL_KINDS.includes(kind)) return fail(400, 'Escolha um tipo válido para o cronograma.');
+    const title = esc(body.title).trim().slice(0, 200);
+    if (!title) return fail(400, 'Dê um título para esta meta, discussão ou encontro.');
+    const due = clubDateOpt(body.due_date);
+    const starts = clubDateTimeOpt(body.starts_at);
+    if (due === null || starts === null) return fail(400, 'Confira a data e a hora.');
+    const linkUrl = validHttpUrl(body.link);
+    if (linkUrl === null)
+      return fail(400, 'O link do encontro precisa começar com http:// ou https://.');
+    const info = await dbRun(`INSERT INTO club_goals(club_id,club_book_id,kind,title,
+        description,range_text,due_date,starts_at,link,created_by)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, clubId, clubBookId, kind, title,
+      esc(body.description).trim().slice(0, 1000),
+      esc(body.range_text).trim().slice(0, 200), due, starts, linkUrl, user.id);
+    const goal = await dbGet('SELECT * FROM club_goals WHERE id=?', Number(info.lastInsertRowid));
+    return send(res, 201, { ok: true, goal }), true;
+  }
+  const goalMatch = rest.match(/^schedule\/(\d+)$/);
+  if (goalMatch && (method === 'PUT' || method === 'DELETE')) {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem gerenciar o cronograma.');
+    const goal = await dbGet('SELECT * FROM club_goals WHERE id=? AND club_id=?',
+      +goalMatch[1], clubId);
+    if (!goal) return fail(404, 'Item do cronograma não encontrado.');
+    if (method === 'DELETE') {
+      await dbRun('DELETE FROM club_goals WHERE id=?', goal.id);
+      return send(res, 200, { ok: true, removed: true }), true;
+    }
+    const kind = body.kind === undefined ? goal.kind : String(body.kind).trim().toLowerCase();
+    if (!CLUB_GOAL_KINDS.includes(kind)) return fail(400, 'Escolha um tipo válido para o cronograma.');
+    const title = body.title === undefined ? goal.title : esc(body.title).trim().slice(0, 200);
+    if (!title) return fail(400, 'Dê um título para esta meta, discussão ou encontro.');
+    const due = body.due_date === undefined ? (goal.due_date || '') : clubDateOpt(body.due_date);
+    const starts = body.starts_at === undefined ? (goal.starts_at || '') : clubDateTimeOpt(body.starts_at);
+    if (due === null || starts === null) return fail(400, 'Confira a data e a hora.');
+    const linkUrl = body.link === undefined ? (goal.link || '') : validHttpUrl(body.link);
+    if (linkUrl === null)
+      return fail(400, 'O link do encontro precisa começar com http:// ou https://.');
+    await dbRun(`UPDATE club_goals SET kind=?, title=?, description=?, range_text=?,
+        due_date=?, starts_at=?, link=? WHERE id=?`, kind, title,
+      body.description === undefined ? (goal.description || '')
+        : esc(body.description).trim().slice(0, 1000),
+      body.range_text === undefined ? (goal.range_text || '')
+        : esc(body.range_text).trim().slice(0, 200),
+      due, starts, linkUrl, goal.id);
+    const fresh = await dbGet('SELECT * FROM club_goals WHERE id=?', goal.id);
+    return send(res, 200, { ok: true, goal: fresh }), true;
+  }
+
+  /* ----- votações do clube ----- */
+  async function pollsView() {
+    const [polls, options] = await Promise.all([
+      dbAll(`SELECT p.*, u.name AS creator_name, u.username AS creator_username
+        FROM club_polls p LEFT JOIN users u ON u.id=p.created_by
+        WHERE p.club_id=? ORDER BY CASE WHEN p.status='aberta' THEN 0 ELSE 1 END, p.id DESC
+        LIMIT 50`, clubId),
+      dbAll(`SELECT o.*, b.title AS book_title, b.author AS book_author,
+          b.cover_url AS book_cover, b.pages AS book_pages,
+          b.age_rating AS book_age_rating,
+          COUNT(v.user_id) AS votes,
+          MAX(CASE WHEN v.user_id=? THEN 1 ELSE 0 END) AS mine
+        FROM club_poll_options o
+        JOIN club_polls p ON p.id=o.poll_id AND p.club_id=?
+        LEFT JOIN books b ON b.id=o.book_id
+        LEFT JOIN club_poll_votes v ON v.option_id=o.id
+        GROUP BY o.id, b.title, b.author, b.cover_url, b.pages, b.age_rating
+        ORDER BY o.sort_order, o.id`, user?.id || 0, clubId),
+    ]);
+    const minor = user && ageOf(user) < 18;
+    const byPoll = new Map();
+    for (const o of options) {
+      if (!byPoll.has(o.poll_id)) byPoll.set(o.poll_id, []);
+      const restricted = minor && ['18', 'Adulto'].includes(String(o.book_age_rating || ''));
+      byPoll.get(o.poll_id).push({
+        id: o.id, label: restricted ? 'Livro 18+' : o.label,
+        book_id: o.book_id || null, votes: o.votes || 0, mine: !!o.mine && o.mine !== 'f',
+        book: o.book_id && o.book_title ? { id: o.book_id,
+          title: restricted ? 'Livro 18+' : o.book_title,
+          author: restricted ? '' : (o.book_author || ''),
+          cover_url: restricted ? '' : (o.book_cover || ''),
+          pages: o.book_pages || 0, restricted: !!restricted } : null,
+      });
+    }
+    return polls.map(p => {
+      const opts = byPoll.get(p.id) || [];
+      const total = opts.reduce((s, o) => s + o.votes, 0);
+      const winner = opts.length
+        ? [...opts].sort((a, b) => b.votes - a.votes || a.id - b.id)[0] : null;
+      return { id: p.id, club_id: p.club_id, title: p.title,
+        description: p.description || '', kind: p.kind, status: p.status,
+        created_by: p.created_by, creator_name: p.creator_name || '',
+        creator_username: p.creator_username || '', ends_at: p.ends_at || '',
+        closed_at: p.closed_at || '', created_at: p.created_at,
+        options: opts, total_votes: total,
+        my_option_id: opts.find(o => o.mine)?.id || null,
+        winner_option_id: p.status === 'encerrada' && winner && total > 0 ? winner.id : null,
+        leading_option_id: winner && total > 0 ? winner.id : null };
+    });
+  }
+  if (rest === 'polls' && method === 'GET') {
+    if (!ctx.canViewContent)
+      return fail(403, 'As votações de um clube privado só aparecem para quem participa dele.');
+    return send(res, 200, { polls: await pollsView() }), true;
+  }
+  if (rest === 'polls' && method === 'POST') {
+    if (needAuth()) return true;
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem criar votações.');
+    const title = esc(body.title).trim().slice(0, 200);
+    if (!title) return fail(400, 'Dê um título para a votação.');
+    const kind = String(body.kind || 'texto').trim().toLowerCase();
+    if (!['texto', 'livro'].includes(kind)) return fail(400, 'Escolha votação de texto ou de livros.');
+    const rawOptions = Array.isArray(body.options) ? body.options : [];
+    if (rawOptions.length < 2 || rawOptions.length > 10)
+      return fail(400, 'A votação precisa de 2 a 10 opções.');
+    const ends = clubDateTimeOpt(body.ends_at);
+    if (ends === null) return fail(400, 'Confira a data de encerramento.');
+    const options = [];
+    const seen = new Set();
+    for (const raw of rawOptions) {
+      const item = typeof raw === 'string' ? { label: raw } : (raw || {});
+      if (kind === 'livro') {
+        const check = await validClubBook(+item.book_id, user);
+        if (check.error) return fail(400, check.error);
+        if (seen.has('book:' + check.book.id))
+          return fail(400, 'Não repita o mesmo livro na votação.');
+        seen.add('book:' + check.book.id);
+        options.push({ label: esc(item.label).trim().slice(0, 200) || check.book.title,
+          book_id: check.book.id });
+      } else {
+        const label = esc(item.label ?? item.text).trim().slice(0, 200);
+        if (!label) return fail(400, 'Escreva todas as opções da votação.');
+        if (seen.has('text:' + label.toLowerCase()))
+          return fail(400, 'Não repita a mesma opção na votação.');
+        seen.add('text:' + label.toLowerCase());
+        options.push({ label, book_id: null });
+      }
+    }
+    const info = await dbRun(`INSERT INTO club_polls(club_id,title,description,kind,
+        status,created_by,ends_at) VALUES(?,?,?,?,'aberta',?,?)`,
+      clubId, title, esc(body.description).trim().slice(0, 1000), kind, user.id, ends);
+    const pollId = Number(info.lastInsertRowid);
+    for (let i = 0; i < options.length; i++)
+      await dbRun(`INSERT INTO club_poll_options(poll_id,label,book_id,sort_order)
+        VALUES(?,?,?,?)`, pollId, options[i].label, options[i].book_id, i);
+    await notifyClubPeople(clubId, user.id,
+      `Nova votação no clube “${club.name}”: ${title}`,
+      link + '?aba=votacoes');
+    const polls = await pollsView();
+    return send(res, 201, { ok: true, poll: polls.find(p => p.id === pollId) }), true;
+  }
+  const pollMatch = rest.match(/^polls\/(\d+)\/(vote|close|schedule-winner)$/);
+  if (pollMatch && method === 'POST') {
+    if (needAuth()) return true;
+    const poll = await dbGet('SELECT * FROM club_polls WHERE id=? AND club_id=?',
+      +pollMatch[1], clubId);
+    if (!poll) return fail(404, 'Votação não encontrada neste clube.');
+    const action = pollMatch[2];
+    if (action === 'vote') {
+      if (!ctx.member)
+        return fail(403, 'Entre no clube para votar.');
+      if (poll.status !== 'aberta')
+        return fail(400, 'Essa votação já foi encerrada e não aceita mais votos.');
+      const option = await dbGet(
+        'SELECT * FROM club_poll_options WHERE id=? AND poll_id=?',
+        +body.option_id, poll.id);
+      if (!option) return fail(400, 'Escolha uma opção válida da votação.');
+      await dbRun(`INSERT INTO club_poll_votes(poll_id,user_id,option_id)
+        VALUES(?,?,?) ON CONFLICT(poll_id,user_id) DO UPDATE SET
+          option_id=excluded.option_id, updated_at=datetime('now')`,
+        poll.id, user.id, option.id);
+      const polls = await pollsView();
+      return send(res, 200, { ok: true, poll: polls.find(p => p.id === poll.id) }), true;
+    }
+    if (!ctx.canManage)
+      return fail(403, 'Só admins do clube podem encerrar votações e programar a leitura vencedora.');
+    if (action === 'close') {
+      if (poll.status !== 'aberta')
+        return fail(400, 'Essa votação já foi encerrada.');
+      await dbRun(`UPDATE club_polls SET status='encerrada',
+        closed_at=datetime('now') WHERE id=?`, poll.id);
+      const polls = await pollsView();
+      return send(res, 200, { ok: true, poll: polls.find(p => p.id === poll.id) }), true;
+    }
+    if (action === 'schedule-winner') {
+      if (poll.kind !== 'livro')
+        return fail(400, 'Só votação de livros pode virar a próxima leitura.');
+      if (poll.status !== 'encerrada')
+        return fail(400, 'Encerre a votação antes de programar o livro vencedor.');
+      const winner = await dbGet(`SELECT o.*, COUNT(v.user_id) AS votes
+        FROM club_poll_options o LEFT JOIN club_poll_votes v ON v.option_id=o.id
+        WHERE o.poll_id=? GROUP BY o.id ORDER BY votes DESC, o.id LIMIT 1`, poll.id);
+      if (!winner || !winner.book_id || !winner.votes)
+        return fail(400, 'Essa votação terminou sem votos, então não há livro vencedor.');
+      const scheduled = clubDateOpt(body.scheduled_date);
+      if (scheduled === null) return fail(400, 'Confira a data programada.');
+      const existing = await dbGet('SELECT * FROM club_books WHERE club_id=? AND book_id=?',
+        clubId, winner.book_id);
+      let clubBookId;
+      if (existing) {
+        clubBookId = existing.id;
+        if (existing.status !== 'atual') {
+          await dbRun('UPDATE club_books SET scheduled_date=? WHERE id=?',
+            scheduled || existing.scheduled_date || '', clubBookId);
+          await setClubBookStatus(clubId, clubBookId, 'proxima');
+        } else if (scheduled) {
+          await dbRun('UPDATE club_books SET scheduled_date=? WHERE id=?', scheduled, clubBookId);
+        }
+      } else {
+        const info = await dbRun(`INSERT INTO club_books(club_id,book_id,status,
+            scheduled_date,added_by) VALUES(?,?,'proxima',?,?)`,
+          clubId, winner.book_id, scheduled, user.id);
+        clubBookId = Number(info.lastInsertRowid);
+      }
+      const row = await dbGet(`${CLUB_BOOKS_SQL} WHERE cb.id=?`, user.id, clubBookId);
+      return send(res, 200, { ok: true,
+        book: clubBookRowView(row, user, ctx.member),
+        note: existing?.status === 'atual'
+          ? 'O livro vencedor já é a leitura atual do clube.'
+          : 'Livro vencedor programado como próxima leitura.' }), true;
+    }
+  }
+
+  return fail(404, 'Rota do clube não encontrada.');
+}
+
 /* ---------- API ---------- */
 async function api(req, res, url) {
   const user = await currentUser(req);
@@ -2603,6 +3920,15 @@ async function api(req, res, url) {
         'DELETE FROM room_members WHERE user_id=?',
         'DELETE FROM room_posts WHERE user_id=?',
         'DELETE FROM poll_votes WHERE user_id=?',
+        'DELETE FROM club_post_reactions WHERE user_id=?',
+        'DELETE FROM club_progress_history WHERE user_id=?',
+        'DELETE FROM club_progress WHERE user_id=?',
+        'DELETE FROM club_poll_votes WHERE user_id=?',
+        'DELETE FROM club_join_requests WHERE user_id=?',
+        'DELETE FROM club_members WHERE user_id=?',
+        'UPDATE club_polls SET created_by=NULL WHERE created_by=?',
+        'UPDATE club_books SET added_by=NULL WHERE added_by=?',
+        'UPDATE club_goals SET created_by=NULL WHERE created_by=?',
         'DELETE FROM user_companions WHERE user_id=?',
         'DELETE FROM reading_positions WHERE user_id=?',
         'DELETE FROM chapter_reads WHERE user_id=?',
@@ -2639,7 +3965,7 @@ async function api(req, res, url) {
   async function ensureOfficialClub(ownerId) {
     if (!(await dbGet('SELECT 1 FROM clubs WHERE is_official=1'))) {
       const info = (await dbRun(`INSERT INTO clubs(name,description,owner_id,schedule,is_official) VALUES(?,?,?,?,1)`, 'Clube dos Encalhados','Clube oficial do Biblibooks: vamos desencalhar aqueles livros parados na estante, um por mês.',ownerId,'Um livro encalhado por mês, com conversa no clube.'));
-      (await dbRun('INSERT OR IGNORE INTO club_members VALUES(?,?)', Number(info.lastInsertRowid), ownerId));
+      (await dbRun("INSERT OR IGNORE INTO club_members(club_id,user_id,role,joined_at) VALUES(?,?,'admin',datetime('now'))", Number(info.lastInsertRowid), ownerId));
     }
   }
   async function startSession(res2, userId) { await ensureOfficialClub(userId);
@@ -2991,6 +4317,9 @@ async function api(req, res, url) {
       "DELETE FROM reports WHERE target_kind IN ('book','livro') AND target_id=?",
       'UPDATE posts SET book_id=NULL WHERE book_id=?',
       'UPDATE clubs SET current_book_id=NULL WHERE current_book_id=?',
+      'UPDATE club_posts SET book_id=NULL WHERE book_id=?',
+      'UPDATE club_poll_options SET book_id=NULL WHERE book_id=?',
+      'DELETE FROM club_books WHERE book_id=?',
       'UPDATE rooms SET book_id=NULL WHERE book_id=?',
       'UPDATE poll_options SET book_id=NULL WHERE book_id=?',
       'UPDATE map_pins SET book_id=NULL WHERE book_id=?',
@@ -3517,58 +4846,11 @@ async function api(req, res, url) {
       achievements: ach });
   }
 
-  /* clubes de leitura */
-  if (route === 'clubs' && method === 'GET') {
-    const rows = (await dbAll(`SELECT c.*, u.name AS owner_name, u.username AS owner_username, ${AVATAR_COLS},
-      b.title AS book_title, b.cover_url AS book_cover,
-      (SELECT COUNT(*) FROM club_members m WHERE m.club_id=c.id) AS members FROM clubs c
-      JOIN users u ON u.id=c.owner_id ${AVATAR_JOIN} LEFT JOIN books b ON b.id=c.current_book_id
-      WHERE c.mod_status='aprovado' OR c.owner_id=? OR ?=1
-      ORDER BY c.is_official DESC, c.id DESC`, user?.id || 0, user?.is_admin ? 1 : 0));
-    const joinedSet = new Set(user && rows.length
-      ? (await dbAll(`SELECT club_id FROM club_members WHERE user_id=?
-          AND club_id IN (${rows.map(() => '?').join(',')})`,
-          user.id, ...rows.map(c => c.id))).map(r => r.club_id) : []);
-    return send(res, 200, { clubs: rows.map(c => ({ ...c, joined: joinedSet.has(c.id) })) });
-  }
-  if (route === 'clubs' && method === 'POST') {
-    if (needAuth()) return;
-    const name = esc(body.name).trim(); if (!name) return send(res, 400, { error: 'Dê um nome ao clube.' });
-    const info = (await dbRun('INSERT INTO clubs(name,description,owner_id,current_book_id,schedule,mod_status) VALUES(?,?,?,?,?,?)', name, esc(body.description), user.id, +body.current_book_id || null, esc(body.schedule), modStatusFor(user, 'club')));
-    (await dbRun('INSERT INTO club_members VALUES(?,?)', Number(info.lastInsertRowid), user.id));
-    const pending = await submitForApproval(user, 'club', Number(info.lastInsertRowid), name);
-    return send(res, 201, { id: Number(info.lastInsertRowid), pending, note: pending ? PENDING_NOTE : '' });
-  }
-  const clubJoin = route.match(/^clubs\/(\d+)\/join$/);
-  if (clubJoin && method === 'POST') {
-    if (needAuth()) return;
-    const club = (await dbGet('SELECT * FROM clubs WHERE id=?', +clubJoin[1]));
-    if (!club || (club.mod_status !== 'aprovado' && club.owner_id !== user.id && !user.is_admin))
-      return send(res, 404, { error: 'Clube não encontrado.' });
-    const has = (await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', club.id, user.id));
-    if (has) (await dbRun('DELETE FROM club_members WHERE club_id=? AND user_id=?', club.id, user.id));
-    else (await dbRun('INSERT INTO club_members VALUES(?,?)', club.id, user.id));
-    return send(res, 200, { joined: !has });
-  }
-  const clubPosts = route.match(/^clubs\/(\d+)\/posts$/);
-  if (clubPosts && method === 'GET') {
-    const club = await dbGet('SELECT * FROM clubs WHERE id=?', +clubPosts[1]);
-    if (!club || (club.mod_status !== 'aprovado' && club.owner_id !== user?.id && !user?.is_admin))
-      return send(res, 404, { error: 'Clube não encontrado.' });
-    const rows = (await dbAll(`SELECT cp.*, u.name, u.username, ${BADGE_COLS}, ${AVATAR_COLS} FROM club_posts cp JOIN users u ON u.id=cp.user_id ${AVATAR_JOIN}
-      WHERE cp.club_id=? AND (cp.mod_status='aprovado' OR cp.user_id=? OR ?=1) ORDER BY cp.id DESC LIMIT 100`,
-      +clubPosts[1], user?.id || 0, user?.is_admin ? 1 : 0));
-    return send(res, 200, { posts: rows });
-  }
-  if (clubPosts && method === 'POST') {
-    if (needAuth()) return;
-    if (!(await dbGet('SELECT 1 FROM club_members WHERE club_id=? AND user_id=?', +clubPosts[1], user.id)))
-      return send(res, 403, { error: 'Entre no clube para participar da conversa.' });
-    const text = esc(body.text).trim(); if (!text) return send(res, 400, { error: 'Escreva uma mensagem.' });
-    const info = (await dbRun('INSERT INTO club_posts(club_id,user_id,text,mod_status) VALUES(?,?,?,?)',
-      +clubPosts[1], user.id, text, modStatusFor(user, 'club_post')));
-    const pending = await submitForApproval(user, 'club_post', Number(info.lastInsertRowid), text);
-    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
+  /* clubes de leitura completos (v78): abas, chat só de texto,
+     biblioteca coletiva, progresso, cronograma e votações.
+     Todas as permissões são impostas em handleClubs. */
+  if (route === 'clubs' || route.startsWith('clubs/')) {
+    if (await handleClubs(req, res, url, route, method, body, user, needAuth)) return;
   }
 
   /* radar, busca geral, notificações, salvos, denúncias */
@@ -3651,8 +4933,11 @@ async function api(req, res, url) {
       books: await mapBooks((await dbAll(`SELECT * FROM books WHERE (title LIKE ? OR author LIKE ?)${adultBookFilter(user)}${hiddenTriggerFilter(user)}
         AND (mod_status='aprovado' OR created_by=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)), user?.id),
       users: (await dbAll(`SELECT u.id,u.name,u.username,u.bio,u.role,u.is_admin,u.is_chief_admin,u.is_founder,u.is_verified, ${AVATAR_COLS} FROM users u ${AVATAR_JOIN} WHERE u.name LIKE ? OR u.username LIKE ? LIMIT 20`, q, q)),
-      clubs: (await dbAll(`SELECT * FROM clubs WHERE (name LIKE ? OR description LIKE ?)
-        AND (mod_status='aprovado' OR owner_id=? OR ?=1) LIMIT 20`, q, q, user?.id || 0, user?.is_admin ? 1 : 0)),
+      clubs: (await dbAll(`SELECT id,name,description,privacy,is_official,owner_id,current_book_id
+        FROM clubs WHERE (name LIKE ? OR description LIKE ?)
+        AND (mod_status='aprovado' OR owner_id=? OR ?=1)
+        AND (?=1 OR privacy='publico') LIMIT 20`,
+        q, q, user?.id || 0, user?.is_admin ? 1 : 0, user ? 1 : 0)),
       posts: await mapPosts((await dbAll(`SELECT p.*, u.name, u.username, u.is_admin,u.is_chief_admin, ${BADGE_COLS}, ${AVATAR_COLS} FROM posts p JOIN users u ON u.id=p.user_id ${AVATAR_JOIN}
         WHERE p.text LIKE ? ORDER BY p.id DESC LIMIT 20`, q)), user?.id),
     });
