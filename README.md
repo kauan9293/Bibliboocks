@@ -14,6 +14,15 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Crédito do criador no rodapé de todas as páginas (v84)
+
+O rodapé global, no fim do conteúdo de todas as telas, traz o crédito
+**"Biblibooks — desenvolvido por Kauan Lima · @kauan_.lds"**, com o @
+clicável para o Instagram. O rodapé fica no fluxo da página (aparece ao
+rolar até o fim, nunca flutuando por cima) e some apenas onde atrapalharia:
+leitura imersiva/Kindle, livro/Biblo em 360° em tela cheia, mensagem de
+Natal e conversa aberta do chat (privado ou do clube).
+
 ## Quem está online no Painel ADM (v82)
 
 O Painel ADM mostra **quem está online agora**: contagem e lista com foto,

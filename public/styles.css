@@ -2996,8 +2996,20 @@ body.natal-open{overflow:hidden}
 .online-handle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .online-ago{flex:none;white-space:nowrap}
 
-/* Crédito do criador (v83) */
+/* Crédito do criador no rodapé global (v84) */
 .creator-credit{margin:1.4rem auto 0;text-align:center;color:var(--muted);font-size:.875rem;line-height:1.5;overflow-wrap:anywhere}
 .creator-credit a{color:var(--blue-600);font-weight:600;text-decoration:none;white-space:nowrap}
 .creator-credit a:hover{text-decoration:underline}
 html[data-theme="dark"] .creator-credit a{color:var(--sky-300)}
+
+/* Rodapé global (v84): no fluxo da página, dentro da área de conteúdo
+   (a .shell já fica à direita da sidebar). Some nas telas imersivas e
+   na conversa aberta, onde atrapalharia a leitura/digitação. */
+.footer-credit{margin-top:1rem;font-size:.875rem}
+body:has(.chat-shell.show-thread) .footer,
+body:has(.club-chat-card) .footer,
+body:has(.reader-overlay) .footer,
+body:has(.kindle-overlay) .footer,
+body:has(.book360-overlay) .footer,
+body:has(.biblo3d-overlay) .footer,
+body:has(.natal-overlay) .footer{display:none}

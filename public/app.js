@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v83';
+const APP_VERSION = 'v84';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -1682,8 +1682,7 @@ function startNotifPolling() {
    Ativação só por toque no botão (nunca popup automático). A
    assinatura deste aparelho fica guardada no servidor; com o
    Biblibooks fechado, o aviso chega na barra de notificações. */
-/* Crédito do criador (v83): discreto, no login, no Sobre e nas Configurações. */
-const creatorCreditHtml = () => `<p class="creator-credit">Biblibooks — desenvolvido por Kauan Lima · <a href="https://instagram.com/kauan_.lds" target="_blank" rel="noopener noreferrer">@kauan_.lds</a></p>`;
+/* Crédito do criador: rodapé global em public/index.html (v84). */
 /* Permissão de notificação negada (v83): a instrução certa vem primeiro
    conforme o modo — no app instalado não existe cadeado. */
 const pushDeniedHelp = () => isStandaloneApp()
@@ -5935,8 +5934,7 @@ async function viewSettings(params) {
           <button class="btn danger">Excluir conta definitivamente</button></form>
       </div>
     </section>
-  </div>
-  ${creatorCreditHtml()}`;
+  </div>`;
 
   /* aparência */
   app.querySelectorAll('[data-seg]').forEach(btn => btn.onclick = async () => {
@@ -6715,7 +6713,7 @@ function viewInstitutional() {
     <p>Suas anotações pessoais do diário são privadas. Você pode baixar um backup completo dos seus dados
     a qualquer momento em Configurações.</p>
     <h2>Quem faz o Biblibooks</h2>
-    ${creatorCreditHtml()}</div>`;
+    <p>O Biblibooks é criado e mantido por Kauan Lima.</p></div>`;
 }
 function viewAuth() {
   const switching = location.hash.includes('trocar=1');
@@ -6744,8 +6742,7 @@ function viewAuth() {
       <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required autocomplete="username"></div>
       <div class="field"><label>Senha</label><input name="password" type="password" required autocomplete="current-password"></div>
       <button class="btn">Entrar</button>
-      <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>
-    ${creatorCreditHtml()}`;
+      <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>`;
   const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!');
     let pending = null;
     try { pending = sessionStorage.getItem('bb-pending-hash');
