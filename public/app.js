@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v82';
+const APP_VERSION = 'v83';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -1682,6 +1682,13 @@ function startNotifPolling() {
    Ativação só por toque no botão (nunca popup automático). A
    assinatura deste aparelho fica guardada no servidor; com o
    Biblibooks fechado, o aviso chega na barra de notificações. */
+/* Crédito do criador (v83): discreto, no login, no Sobre e nas Configurações. */
+const creatorCreditHtml = () => `<p class="creator-credit">Biblibooks — desenvolvido por Kauan Lima · <a href="https://instagram.com/kauan_.lds" target="_blank" rel="noopener noreferrer">@kauan_.lds</a></p>`;
+/* Permissão de notificação negada (v83): a instrução certa vem primeiro
+   conforme o modo — no app instalado não existe cadeado. */
+const pushDeniedHelp = () => isStandaloneApp()
+  ? 'segure o ícone do Biblibooks na tela inicial → Informações do app → Notificações → Permitir (ou Configurações do celular → Aplicativos → Biblibooks → Notificações). Se estiver no navegador: cadeado ao lado do endereço → Permissões → Notificações → Permitir.'
+  : 'toque no cadeado (ou nos ajustes) ao lado do endereço → Permissões → Notificações → Permitir. Se estiver no aplicativo instalado: segure o ícone do Biblibooks → Informações do app → Notificações → Permitir.';
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window
   && 'Notification' in window;
 if ('serviceWorker' in navigator)
@@ -1707,7 +1714,7 @@ async function enablePush() {
   }
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
-    toast('Permissão negada. Para liberar: toque no cadeado ao lado do endereço e permita Notificações.');
+    toast('Permissão negada. Para liberar: ' + pushDeniedHelp() + ' Depois volte aqui e toque em Ativar.');
     return false;
   }
   try {
@@ -1739,7 +1746,7 @@ async function paintPushBox(box) {
     return;
   }
   if (Notification.permission === 'denied') {
-    box.innerHTML = `<p class="muted small">${icon('bell','icon icon-sm')} As notificações estão <strong>bloqueadas neste navegador</strong>. Para liberar: toque no cadeado (ou nos três pontos) ao lado do endereço, abra as permissões do site e permita <strong>Notificações</strong>. Depois volte aqui.</p>`;
+    box.innerHTML = `<p class="muted small">${icon('bell','icon icon-sm')} As notificações estão <strong>bloqueadas neste aparelho</strong>. Para liberar: ${pushDeniedHelp()} Depois volte aqui e toque em <strong>Ativar</strong>.</p>`;
     return;
   }
   const sub = await pushSubscription();
@@ -5928,7 +5935,8 @@ async function viewSettings(params) {
           <button class="btn danger">Excluir conta definitivamente</button></form>
       </div>
     </section>
-  </div>`;
+  </div>
+  ${creatorCreditHtml()}`;
 
   /* aparência */
   app.querySelectorAll('[data-seg]').forEach(btn => btn.onclick = async () => {
@@ -6705,7 +6713,9 @@ function viewInstitutional() {
     <p>Novidades, manutenções e decisões de moderação relevantes são publicadas na <a href="#/suporte">Central de Suporte</a>.</p>
     <h2>Privacidade</h2>
     <p>Suas anotações pessoais do diário são privadas. Você pode baixar um backup completo dos seus dados
-    a qualquer momento em Configurações.</p></div>`;
+    a qualquer momento em Configurações.</p>
+    <h2>Quem faz o Biblibooks</h2>
+    ${creatorCreditHtml()}</div>`;
 }
 function viewAuth() {
   const switching = location.hash.includes('trocar=1');
@@ -6734,7 +6744,8 @@ function viewAuth() {
       <div class="field"><label>Usuário ou e-mail</label><input name="identifier" required autocomplete="username"></div>
       <div class="field"><label>Senha</label><input name="password" type="password" required autocomplete="current-password"></div>
       <button class="btn">Entrar</button>
-      <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>`;
+      <p class="auth-alt"><a href="#/esqueci-senha">Esqueci minha senha</a></p></form></div></div>
+    ${creatorCreditHtml()}`;
   const after = user => { me = user; rememberAccount(me); adoptAccountAppearance(me); toast('Olá, ' + user.name + '!');
     let pending = null;
     try { pending = sessionStorage.getItem('bb-pending-hash');

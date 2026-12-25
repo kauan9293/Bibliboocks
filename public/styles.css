@@ -2995,3 +2995,9 @@ body.natal-open{overflow:hidden}
 .online-name .badge{flex:none}
 .online-handle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .online-ago{flex:none;white-space:nowrap}
+
+/* Crédito do criador (v83) */
+.creator-credit{margin:1.4rem auto 0;text-align:center;color:var(--muted);font-size:.875rem;line-height:1.5;overflow-wrap:anywhere}
+.creator-credit a{color:var(--blue-600);font-weight:600;text-decoration:none;white-space:nowrap}
+.creator-credit a:hover{text-decoration:underline}
+html[data-theme="dark"] .creator-credit a{color:var(--sky-300)}
