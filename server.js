@@ -1964,6 +1964,28 @@ async function migrateAnnouncementsV81() {
   await dbRun("UPDATE comments SET mod_status='aprovado' WHERE mod_status='pendente'");
 }
 
+/* ---------- quem está online no Painel ADM (v82) ----------
+   Presença leve: o polling de notificações (12s, só com a aba
+   visível) marca last_seen_at no máximo 1x por minuto por pessoa
+   (trava em memória + UPDATE condicional), sem requisição nova e
+   sem martelar o banco. Online = sinal nos últimos 3 minutos.
+   Só admin vê a lista; last_seen_at nunca sai em perfil/busca/me. */
+const PRESENCE_WINDOW_S = 180;
+const presenceTouchedAt = new Map();
+async function migratePresenceV82() {
+  try { await dbRun('ALTER TABLE users ADD COLUMN last_seen_at INTEGER DEFAULT 0'); } catch {}
+  await dbRun('CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen_at)');
+}
+function touchPresence(userId) {
+  if (!userId) return Promise.resolve();
+  const now = Math.floor(Date.now() / 1000);
+  if (now - (presenceTouchedAt.get(userId) || 0) < 55) return Promise.resolve();
+  presenceTouchedAt.set(userId, now);
+  if (presenceTouchedAt.size > 5000) presenceTouchedAt.clear();
+  return dbRun('UPDATE users SET last_seen_at=? WHERE id=? AND COALESCE(last_seen_at,0)<?',
+    now, userId, now - 55).catch(() => {});
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -1991,6 +2013,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
   await migrateRadarV77();
   await migrateClubsV78();
   await migrateAnnouncementsV81();
+  await migratePresenceV82();
 }
 
 /* ---------- utilidades ---------- */
@@ -2106,7 +2129,7 @@ async function currentUser(req) {
 }
 function publicUser(u) {
   if (!u) return null;
-  const { pass_hash, ...rest } = u;
+  const { pass_hash, last_seen_at, ...rest } = u;
   return { ...rest, ...avatarFields(u), age: ageOf(u), needs_birthdate: needsBirthdate(u) };
 }
 async function userWithAvatar(userId) {
@@ -5058,6 +5081,7 @@ async function api(req, res, url) {
   }
   if (route === 'notifications' && method === 'GET') {
     if (needAuth()) return;
+    touchPresence(user.id); /* sinal de vida p/ "quem está online" (v82) */
     /* after_id: polling leve do aviso na tela — só o que chegou
        depois do último id visto, sem repetir aviso. Sem after_id:
        a central de notificações (50 mais recentes). */
@@ -5336,6 +5360,23 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true });
     }
     return send(res, 405, { error: 'Método não suportado.' });
+  }
+
+  /* quem está online (v82): só admin, só contas logadas com sinal
+     nos últimos 3 minutos; nome/@/foto/tempo, nada de IP/página. */
+  if (route === 'admin/online' && method === 'GET') {
+    if (needAuth()) return;
+    if (!user.is_admin) return send(res, 403, { error: 'Apenas administradores.' });
+    await touchPresence(user.id);
+    const now = Math.floor(Date.now() / 1000);
+    const rows = await dbAll(`SELECT u.id,u.name,u.username,u.is_admin,u.is_chief_admin,
+      u.last_seen_at, ${BADGE_COLS}, ${AVATAR_COLS}
+      FROM users u ${AVATAR_JOIN}
+      WHERE COALESCE(u.last_seen_at,0) >= ?
+      ORDER BY u.last_seen_at DESC, u.id LIMIT 200`, now - PRESENCE_WINDOW_S);
+    return send(res, 200, { online: rows.map(r => ({ ...r,
+      seconds_ago: Math.max(0, now - (r.last_seen_at || now)) })),
+      count: rows.length, window_seconds: PRESENCE_WINDOW_S });
   }
 
   /* painel administrativo */

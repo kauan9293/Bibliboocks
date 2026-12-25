@@ -14,6 +14,19 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Quem está online no Painel ADM (v82)
+
+O Painel ADM mostra **quem está online agora**: contagem e lista com foto,
+nome, @usuário, selo de admin quando for e há quanto tempo a pessoa foi
+vista ("agora", "há 2 min"), atualizando sozinha a cada 30 segundos enquanto
+o painel está aberto. Online é quem mandou sinal de vida nos **últimos
+3 minutos** — o sinal aproveita o polling de notificações que já existe
+(aba visível) e grava no banco no máximo uma vez por minuto por pessoa, sem
+pesar. Só administradores veem a lista (rota protegida no servidor);
+visitante deslogado não entra, e nenhum IP, localização, aparelho ou página
+visitada é mostrado. O último acesso nunca aparece em perfil, busca ou
+`/me` para usuário comum.
+
 ## Comunicado que avisa todo mundo + comentário direto (v81)
 
 Publicar um **comunicado oficial** no Painel ADM agora notifica todos os

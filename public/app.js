@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v81';
+const APP_VERSION = 'v82';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -6460,6 +6460,39 @@ async function paintAdminTerms(box) {
   });
   paint();
 }
+/* ---------- quem está online (v82, só Painel ADM) ----------
+   Lista quem mandou sinal de vida nos últimos 3 minutos; atualiza
+   sozinha a cada 30s enquanto o painel está aberto. */
+let adminOnlineTimer = null;
+function stopAdminOnlinePolling() {
+  if (adminOnlineTimer) { clearInterval(adminOnlineTimer); adminOnlineTimer = null; }
+}
+const onlineAgoLabel = sec => sec < 45 ? 'agora'
+  : sec < 90 ? 'há 1 min' : `há ${Math.round(sec / 60)} min`;
+async function paintAdminOnline(box) {
+  if (!box || !box.isConnected) return;
+  try {
+    const d = await api('/admin/online');
+    if (!box.isConnected) return;
+    const list = d.online || [];
+    const onlyMe = list.length <= 1;
+    box.innerHTML = `<p class="online-count"><span class="online-dot" aria-hidden="true"></span>
+      <strong>${list.length} online agora</strong>
+      <span class="muted small">· sinal nos últimos 3 minutos · atualiza sozinho</span></p>
+      ${onlyMe ? '<p class="muted" style="margin:.4rem 0 0">Ninguém online agora além de você.</p>' : ''}
+      <div class="online-list">${list.map(u => `
+        <div class="online-row">
+          <span class="online-avatar">${avatarHtml(u, 42)}<span class="online-dot online-dot-sm" aria-hidden="true"></span></span>
+          <span class="online-main">
+            <span class="online-name"><span class="name-with-badges">${userLink(u)}${profileBadgesHtml(u)}${adminBadge(u)}</span>${me && u.id === me.id ? ' <span class="badge">você</span>' : ''}</span>
+            <span class="muted small online-handle">@${esc(u.username)}</span>
+          </span>
+          <span class="muted small online-ago">${onlineAgoLabel(u.seconds_ago || 0)}</span>
+        </div>`).join('')}</div>`;
+  } catch (e) {
+    if (box.isConnected) box.innerHTML = `<p class="muted small">Não foi possível carregar quem está online agora. ${esc(e.message || '')}</p>`;
+  }
+}
 async function viewAdmin() {
   if (!me) return viewAuth();
   try {
@@ -6471,6 +6504,8 @@ async function viewAdmin() {
       <div class="grid">${Object.entries(d.counts).map(([k, v]) =>
         `<div class="card"><h3 style="text-transform:capitalize">${esc(k.replace('_', ' '))}</h3>
         <p style="font-size:1.8rem;margin:.2rem 0">${v}</p></div>`).join('')}</div>
+      <h2 class="section">${icon('users','icon icon-sm')} Quem está online</h2>
+      <div class="card" id="adminOnline"><p class="muted" style="margin:0">Carregando quem está online…</p></div>
       <div class="card" style="margin-top:1rem"><h3>${icon('inbox','icon icon-sm')} E-mail de recuperação de senha</h3>
       ${d.email && d.email.configured
         ? `<p><strong>Ativo</strong> (${esc(d.email.transport === 'resend' ? 'Resend' : d.email.transport === 'smtp' ? 'SMTP' : d.email.transport)})${d.email.from ? ' · remetente: ' + esc(d.email.from) : ''}. Quem esquecer a senha recebe o link por e-mail.</p>`
@@ -6551,6 +6586,13 @@ async function viewAdmin() {
           <td>@${esc(u.username)}</td><td>${esc(u.role)}</td>
           <td>${adminRoleActionHtml(u)}</td><td>${esc((u.created_at || '').slice(0, 10))}</td>
           <td>${u.avatar_kind ? `<button class="btn small danger" data-admin-remove-avatar="${u.id}" data-username="${esc(u.username)}">${icon('trash','icon icon-sm')} Remover foto</button>` : '<span class="muted small">iniciais</span>'}</td></tr>`).join('')}</table></div></div>`;
+    paintAdminOnline(document.getElementById('adminOnline'));
+    stopAdminOnlinePolling();
+    adminOnlineTimer = setInterval(() => {
+      const box = document.getElementById('adminOnline');
+      if (!box || !box.isConnected) { stopAdminOnlinePolling(); return; }
+      if (!document.hidden) paintAdminOnline(box);
+    }, 30000);
     paintAdminRadar(document.getElementById('adminRadar'));
     paintAdminTerms(document.getElementById('adminTerms'));
     /* Aprovar/Recusar: clique tratado por delegação no documento
@@ -8838,6 +8880,7 @@ async function viewSupport(params){let tickets=[];const annFocus=params?.get('co
   await api('/support/'+f.dataset.supReply,{method:'PUT',body:{reply:f.reply.value,status:'respondido'}});render();});}
 
 async function render() {
+  stopAdminOnlinePolling();
   stopChatPolling();
   stopClubPolling();
   nav(); paintBadges();

@@ -2977,3 +2977,21 @@ body.natal-open{overflow:hidden}
 .comment-actions{display:inline-flex;gap:.7rem;margin-top:.15rem}
 .link-btn{background:none;border:0;padding:0;font:inherit;font-size:.78rem;color:var(--muted);cursor:pointer;text-decoration:underline}
 .link-btn.danger{color:var(--danger,#dc2626)}
+
+/* Quem está online no Painel ADM (v82) */
+.online-count{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:0}
+.online-dot{width:11px;height:11px;border-radius:50%;background:#22c55e;flex:none;
+  box-shadow:0 0 0 3px color-mix(in srgb,#22c55e 25%,transparent)}
+.online-list{margin-top:.6rem;display:flex;flex-direction:column}
+.online-row{display:flex;align-items:center;gap:.7rem;padding:.5rem 0;min-width:0;
+  border-top:1px solid var(--border)}
+.online-row:first-child{border-top:0}
+.online-avatar{position:relative;flex:none;display:inline-flex}
+.online-dot-sm{position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;
+  border:2px solid var(--surface);box-shadow:none}
+.online-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.online-name{display:flex;align-items:center;gap:.35rem;min-width:0}
+.online-name .name-with-badges{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.online-name .badge{flex:none}
+.online-handle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.online-ago{flex:none;white-space:nowrap}
