@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v84';
+const APP_VERSION = 'v85';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -964,7 +964,7 @@ function showBirthdateGate() {
       <button type="button" class="btn secondary" id="birthdateGateLogout" style="margin-top:.7rem">Sair / trocar de conta</button>
     </div></div>`);
   const gate = document.getElementById('birthdateGate');
-  gate.querySelector('input').focus();
+  gate.querySelector('input').focus({ preventScroll: true });
   document.getElementById('birthdateGateLogout').onclick = async () => { gate.remove(); await doLogout(true); };
   document.getElementById('birthdateGateForm').onsubmit = async e => {
     e.preventDefault();
@@ -6571,7 +6571,7 @@ async function viewAdmin() {
             <div class="muted small">por ${i.author_id
               ? `<a class="user-link" href="#/perfil/${i.author_id}">${esc(i.author_name || '')}</a> @${esc(i.author_username || '')}`
               : 'equipe'} · ${esc((i.created_at || '').slice(0, 16))}</div></div></div>
-          ${i.image_url ? `<img src="${esc(i.image_url)}" alt="" style="max-width:220px;border-radius:10px;margin:.5rem 0" onerror="this.remove()">` : ''}
+          ${i.image_url ? `<img class="mod-item-img" src="${esc(i.image_url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
           ${i.preview && i.preview !== i.title ? `<p class="small">${linkify(i.preview)}</p>` : ''}
           <div class="actions">
             <button type="button" class="btn small" data-mod-decide="${i.kind}:${i.id}:aprovado">${icon('check','icon icon-sm')} Aprovar</button>
@@ -6929,7 +6929,11 @@ async function refreshChatList() {
   try {
     const { conversations } = await api('/conversations');
     chatState.conversations = conversations;
+    /* Polling nunca mexe na rolagem (v85): repintar a lista não pode
+       puxar a pessoa de onde ela está lendo. */
+    const y = window.scrollY;
     paintChatList();
+    if (Math.abs(window.scrollY - y) > 1) scrollWindowInstant(y);
   } catch { /* mantém a lista atual */ }
 }
 const CHAT_REACTIONS = ['❤️','😂','😮','😢','😡','👍'];
@@ -7333,7 +7337,7 @@ async function viewPolls(){const [{polls},{books}]=await Promise.all([api('/poll
   <span class="badge">${esc(p.kind)}</span> <strong>${esc(p.title)}</strong>${pendingBadge(p)}
   <span class="muted small">por <span class="name-with-badges">${userLink(p, '@' + p.username)}${profileBadgesHtml(p)}</span>${p.ends_at?' · até '+esc(p.ends_at):''} · ${total} votos</span>
   ${p.options.map(o=>`<div class="row" style="align-items:center;margin:.5rem 0">
-   <div style="flex:none;width:200px">${o.cover_url?`<img src="${esc(o.cover_url)}" style="width:28px;vertical-align:middle" onerror="this.remove()"> `:''}${esc(o.label)}</div>
+   <div style="flex:none;width:200px">${o.cover_url?`<img class="cover-mini" src="${esc(o.cover_url)}" alt="" loading="lazy" onerror="this.remove()"> `:''}${esc(o.label)}</div>
    <div class="progress"><div style="width:${total?Math.round(o.votes/total*100):0}%"></div></div>
    <div style="flex:none">${o.votes} (${total?Math.round(o.votes/total*100):0}%)</div>
    ${me?`<button class="btn small ${p.my_vote===o.id?'':'secondary'}" data-vote="${p.id}:${o.id}" style="flex:none">${p.my_vote===o.id?icon('check','icon icon-sm')+' seu voto':'Votar'}</button>`:''}
@@ -8887,6 +8891,41 @@ async function viewSupport(params){let tickets=[];const annFocus=params?.get('co
  app.querySelectorAll('[data-sup-reply]').forEach(f=>f.onsubmit=async e=>{e.preventDefault();
   await api('/support/'+f.dataset.supReply,{method:'PUT',body:{reply:f.reply.value,status:'respondido'}});render();});}
 
+/* ---------- rolagem estável (v85) ----------
+   Bug relatado: "ao rolar a tela para baixo, ela sobe sozinha".
+   Causa: render() terminava com window.scrollTo(0, 0) em TODA
+   renderização e o CSS tem scroll-behavior:smooth — qualquer ação
+   que re-renderiza a mesma tela (curtir, comentar, seguir, aprovar,
+   votar…) ou a reconexão ('online' após abrir offline) fazia a
+   página deslizar sozinha até o topo.
+   Correção: re-renderizar a MESMA tela preserva e restaura a posição;
+   só trocar de tela de verdade volta ao topo, e de forma instantânea
+   (sem deslizar). Se a pessoa rolar com o dedo durante a
+   re-renderização, a posição dela vence — nada puxa de volta. */
+let lastRenderedPath = null;
+let userScrolledAt = 0;
+for (const ev of ['touchmove', 'wheel'])
+  window.addEventListener(ev, () => { userScrolledAt = performance.now(); },
+    { passive: true });
+window.addEventListener('keydown', e => {
+  if (['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' ']
+    .includes(e.key)) userScrolledAt = performance.now();
+});
+try { history.scrollRestoration = 'manual'; } catch {}
+function scrollWindowInstant(y) {
+  /* behavior:'instant' vence o scroll-behavior:smooth do CSS; o
+     estilo inline fica até o próximo quadro porque o navegador só
+     lê o comportamento da rolagem no frame seguinte — restaurar na
+     hora fazia a página deslizar até o topo do mesmo jeito. */
+  const root = document.documentElement;
+  const prev = root.style.scrollBehavior;
+  root.style.scrollBehavior = 'auto';
+  try { window.scrollTo({ top: y, left: 0, behavior: 'instant' }); }
+  catch { window.scrollTo(0, y); }
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => { root.style.scrollBehavior = prev; }));
+}
+
 async function render() {
   stopAdminOnlinePolling();
   stopChatPolling();
@@ -8895,6 +8934,9 @@ async function render() {
   if (me && !me.offline) startNotifPolling();
   const [path, query] = location.hash.replace(/^#/, '').split('?');
   const params = new URLSearchParams(query || '');
+  const sameScreen = lastRenderedPath !== null && path === lastRenderedPath;
+  const keepY = window.scrollY;
+  const renderStartedAt = performance.now();
   const seg = path.split('/').filter(Boolean);
   try {
     if (!seg.length || seg[0] === 'inicio') await viewHome();
@@ -8949,7 +8991,24 @@ async function render() {
           <button type="button" class="btn small secondary" onclick="location.reload()">Tentar de novo</button></p></div>`
       : `<div class="empty">${icon('face-anxious','icon icon-sm')} ${esc(e.message)}</div>`;
   }
-  nav(); paintBadges(); window.scrollTo(0, 0); showBirthdateGate();
+  nav(); paintBadges();
+  lastRenderedPath = path;
+  if (sameScreen) {
+    /* Mesma tela: a pessoa fica onde estava. Restaura já e de novo no
+       próximo quadro (conteúdo/imagens assentando), a menos que ela
+       mesma tenha rolado durante a re-renderização. Âncoras próprias
+       da tela (comunicado destacado, item de moderação, foto em
+       Configurações) rodam depois e continuam levando ao item. */
+    const restore = () => {
+      if (userScrolledAt > renderStartedAt) return;
+      if (Math.abs(window.scrollY - keepY) > 1) scrollWindowInstant(keepY);
+    };
+    restore();
+    requestAnimationFrame(() => requestAnimationFrame(restore));
+  } else {
+    scrollWindowInstant(0);
+  }
+  showBirthdateGate();
 }
 
 /* ---------- mensagem animada de Natal 2026 (v80) ----------
@@ -9036,14 +9095,14 @@ function maybeShowNatal() {
     setTimeout(() => {
       overlay.remove();
       document.body.classList.remove('natal-open');
-      if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus();
+      if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus({ preventScroll: true });
     }, reduced ? 0 : 420);
   };
   const onKey = e => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
   overlay.querySelector('#natalGo').addEventListener('click', close);
   overlay.querySelector('#natalClose').addEventListener('click', close);
-  overlay.querySelector('#natalGo').focus();
+  overlay.querySelector('#natalGo').focus({ preventScroll: true });
 }
 
 maybeShowNatal();

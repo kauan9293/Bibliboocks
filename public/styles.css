@@ -3013,3 +3013,16 @@ body:has(.kindle-overlay) .footer,
 body:has(.book360-overlay) .footer,
 body:has(.biblo3d-overlay) .footer,
 body:has(.natal-overlay) .footer{display:none}
+
+/* Rolagem estável (v85): conteúdo que entra depois (filas do painel,
+   missões, quem está online) e imagens carregando não podem deslocar
+   o que a pessoa está lendo. O navegador segura a posição pelo
+   scroll anchoring; capas/avatares já têm altura reservada
+   (aspect-ratio/tamanho fixo) e os banners são position:fixed, ou
+   seja, flutuam sem empurrar o conteúdo. As duas imagens que ainda
+   não reservavam espaço ganham caixa própria aqui. */
+html,body{overflow-anchor:auto}
+.mod-item-img{display:block;width:min(220px,100%);aspect-ratio:4/3;object-fit:contain;
+  background:var(--sky-50);border-radius:10px;margin:.5rem 0}
+.cover-mini{width:28px;aspect-ratio:2/3;object-fit:cover;border-radius:3px;
+  vertical-align:middle}

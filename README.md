@@ -14,6 +14,19 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Rolagem estável — a tela não sobe mais sozinha (v85)
+
+Correção do bug "ao rolar a tela para baixo, ela sobe sozinha": toda
+re-renderização terminava rolando ao topo (e, com a rolagem suave do
+CSS, a página deslizava para cima sozinha após curtir, comentar,
+seguir, aprovar ou reconectar). Agora re-renderizar a **mesma tela**
+preserva a posição de rolagem; só trocar de tela de verdade começa no
+topo, de forma instantânea. Pollings (notificações, chat, quem está
+online) nunca mexem na rolagem, imagens têm altura reservada e o
+navegador segura a posição quando conteúdo entra depois
+(scroll anchoring). Chat continua abrindo na última mensagem e o
+comunicado destacado continua rolando até o item.
+
 ## Crédito do criador no rodapé de todas as páginas (v84)
 
 O rodapé global, no fim do conteúdo de todas as telas, traz o crédito
