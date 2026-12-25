@@ -424,7 +424,7 @@ async function apiFetch(path, opts = {}) {
    - "Continuar lendo" retoma na posição salva (conta + aparelho)
      no modo que a pessoa usa (folheio ou Kindle)
    ============================================================ */
-const APP_VERSION = 'v79';
+const APP_VERSION = 'v81';
 window.__BB_VERSION = APP_VERSION;
 const READER_MODE_KEY = 'bb-reader-mode';
 function readerModePref() {
@@ -1538,9 +1538,18 @@ function bindPosts(root = document) {
   root.querySelectorAll('[data-comments]').forEach(btn => btn.onclick = async () => {
     const box = document.getElementById('comments-' + btn.dataset.comments);
     const { comments } = await api(`/posts/${btn.dataset.comments}/comments`);
-    box.innerHTML = comments.map(c => `<div class="comment-row">${avatarHtml(c, 30)}<p class="small"><span class="name-with-badges"><strong>${userLink(c)}</strong>${profileBadgesHtml(c)}</span> <span class="muted">@${esc(c.username)}</span>${pendingBadge(c)}<br>${linkify(c.text)}</p></div>`).join('')
+    box.innerHTML = comments.map(c => `<div class="comment-row">${avatarHtml(c, 30)}<p class="small"><span class="name-with-badges"><strong>${userLink(c)}</strong>${profileBadgesHtml(c)}</span> <span class="muted">@${esc(c.username)}</span>${pendingBadge(c)}<br>${linkify(c.text)}${me ? `<br><span class="comment-actions">${me.id !== c.user_id ? `<button type="button" class="link-btn" data-report-comment="${c.id}">Denunciar</button>` : ''}${me.id === c.user_id || me.is_admin ? `<button type="button" class="link-btn danger" data-del-comment="${btn.dataset.comments}:${c.id}">Apagar</button>` : ''}</span>` : ''}</p></div>`).join('')
       + (me ? `<form data-comment-form="${btn.dataset.comments}" class="row" style="margin-top:.5rem">
           <input name="text" placeholder="Escreva um comentário…" required><button class="btn small" style="flex:none">Comentar</button></form>` : '');
+    box.querySelectorAll('[data-del-comment]').forEach(b => b.onclick = async () => {
+      if (!confirm('Apagar este comentário?')) return;
+      const [pid, cid] = b.dataset.delComment.split(':');
+      try { await api(`/posts/${pid}/comments/${cid}`, { method: 'DELETE' }); toast('Comentário apagado.'); render(); }
+      catch (e) { toast(e.message); } });
+    box.querySelectorAll('[data-report-comment]').forEach(b => b.onclick = async () => {
+      const reason = prompt('Motivo da denúncia:'); if (!reason) return;
+      await api('/reports', { method: 'POST', body: { target_kind: 'comentario', target_id: +b.dataset.reportComment, reason } });
+      toast('Denúncia enviada para a moderação. Obrigado!'); });
     const form = box.querySelector('form');
     if (form) form.onsubmit = async ev => { ev.preventDefault();
       try { const r = await api(`/posts/${btn.dataset.comments}/comments`, { method: 'POST', body: { text: form.text.value } });
@@ -3846,8 +3855,9 @@ async function viewCommunity() {
       <button class="btn">Publicar ${icon('heart','icon icon-sm')}</button></form></div>`
     : me ? `<div class="card feed-note"><p class="small" style="margin:0">${icon('shield','icon icon-sm')}
       <strong>No feed, só a equipe do Biblibooks publica.</strong>
-      Você pode curtir e comentar aqui — comentários e publicações nas outras áreas
-      (clubes, salas, galeria, resenhas…) passam pela aprovação do administrador antes de aparecer.</p></div>`
+      Você pode curtir e comentar aqui — o comentário aparece na hora.
+      Publicações nas outras áreas (clubes, salas, galeria, resenhas…)
+      passam pela aprovação do administrador antes de aparecer.</p></div>`
     : '<div class="empty"><a href="#/entrar">Entre</a> para curtir e comentar.</div>'}
     <h2 class="section">${icon('newspaper','icon icon-sm')} Feed</h2>
     ${posts.length ? posts.map(postCard).join('') : '<div class="empty"><img class="logo-img empty-logo" alt="">O feed está quietinho por enquanto.</div>'}
@@ -6565,9 +6575,11 @@ async function viewAdmin() {
        <button class="btn small">Publicar comunicado</button></form></div>`);
       app.querySelectorAll('[data-verif]').forEach(b=>b.onclick=async()=>{const [id,st]=b.dataset.verif.split(':');
        await api(`/admin/verifications/${id}`,{method:'PUT',body:{status:st}});render();});
-      const af=document.getElementById('annForm');if(af)af.onsubmit=async e=>{e.preventDefault();
-       await api('/announcements',{method:'POST',body:Object.fromEntries(new FormData(af))});
-       toast('Comunicado publicado!');render();};
+      const af=document.getElementById('annForm');if(af){af.dataset.clientKey=crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+Math.random().toString(16).slice(2);
+       af.onsubmit=async e=>{e.preventDefault();const btn=af.querySelector('button');if(btn?.disabled)return;if(btn)btn.disabled=true;
+        try{const r=await api('/announcements',{method:'POST',body:{...Object.fromEntries(new FormData(af)),client_key:af.dataset.clientKey}});
+         toast(`Comunicado publicado e enviado para ${r.notified??0} pessoa${r.notified===1?'':'s'}!`);render();}
+        catch(err){if(btn)btn.disabled=false;toast(err.message);}};}
     }catch(e){}
     app.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
       await api('/admin/reports/' + b.dataset.resolve, { method: 'PUT', body: { status: 'resolvida' } }); render(); });
@@ -8800,12 +8812,12 @@ async function viewMaterials(){const [{materials},{books}]=await Promise.all([ap
   const body=Object.fromEntries(new FormData(f));body.book_id=+body.book_id||null;
   try{const r=await api('/materials',{method:'POST',body});toast(r.note||'Material publicado!');render();}
   catch(err){toast(err.message);}};}
-async function viewSupport(){let tickets=[];
+async function viewSupport(params){let tickets=[];const annFocus=params?.get('comunicado')||'';
  if(me){try{tickets=(await api('/support')).tickets;}catch{}}
  const {announcements}=await api('/announcements').catch(()=>({announcements:[]}));
  app.innerHTML=`<h1>${icon('lifebuoy','icon icon-sm')} Central de Suporte</h1>${subnav()}
  ${announcements.length?`<h2 class="section">${icon('speaker','icon icon-sm')} Comunicados oficiais</h2>${announcements.map(a=>
-  `<div class="card" style="margin-bottom:.7rem"><strong>${esc(a.title)}</strong>
+  `<div class="card${String(a.id)===annFocus?' announcement-highlight':''}" id="comunicado-${a.id}" style="margin-bottom:.7rem"><strong>${esc(a.title)}</strong>
   <span class="muted small">${esc((a.created_at||'').slice(0,10))}</span><p>${esc(a.body)}</p></div>`).join('')}`:''}
  <div class="card"><h2 style="margin-top:0">Falar com a equipe</h2><form id="supForm">
   <div class="field"><label>Assunto*</label><input name="subject" required></div>
@@ -8818,6 +8830,7 @@ async function viewSupport(){let tickets=[];
   <p>${esc(t.message)}</p>${t.reply?`<p><strong>Resposta da equipe:</strong> ${esc(t.reply)}</p>`:''}
   ${me&&me.is_admin?`<form data-sup-reply="${t.id}" class="row"><input name="reply" placeholder="Responder…">
    <button class="btn small" style="flex:none">Responder</button></form>`:''}</div>`).join('')}`:''}`;
+ if(annFocus)setTimeout(()=>document.getElementById('comunicado-'+annFocus)?.scrollIntoView({behavior:'smooth',block:'center'}),80);
  document.getElementById('supForm').onsubmit=async e=>{e.preventDefault();
   try{await api('/support',{method:'POST',body:Object.fromEntries(new FormData(e.target))});
    toast('Chamado enviado!');render();}catch(err){toast(err.message);}};
@@ -8870,7 +8883,7 @@ async function render() {
     else if (seg[0] === 'calendario') await viewCalendar();
     else if (seg[0] === 'salvos') await viewSaved();
     else if (seg[0] === 'oportunidades') await viewOpportunities();
-    else if (seg[0] === 'suporte') await viewSupport();
+    else if (seg[0] === 'suporte') await viewSupport(params);
     else if (seg[0] === 'materiais') await viewMaterials();
     else if (seg[0] === 'entrar') viewAuth();
     else if (seg[0] === 'esqueci-senha') viewForgotPassword();
@@ -8947,7 +8960,7 @@ function maybeShowNatal() {
   }
   overlay.innerHTML = `
     <div class="natal-card">
-      <img class="natal-art" src="/natal-2026.webp?v=80" alt="Yumi, a raposinha do Biblibooks, de gorro de Papai Noel e cachecol, sentada sobre um livro gigante numa biblioteca decorada para o Natal">
+      <img class="natal-art" src="/natal-2026.webp?v=81" alt="Yumi, a raposinha do Biblibooks, de gorro de Papai Noel e cachecol, sentada sobre um livro gigante numa biblioteca decorada para o Natal">
       <div class="natal-shade" aria-hidden="true"></div>
       <div class="natal-snow" aria-hidden="true">${snow}</div>
       <div class="natal-sparkles" aria-hidden="true">${sparkles}</div>

@@ -2971,3 +2971,9 @@ body.natal-open{overflow:hidden}
   .natal-snow,.natal-sparkles{display:none}
   .natal-overlay.natal-leaving{transition:none}
 }
+
+/* Comunicado oficial aberto pela notificação (v81): destaque visível */
+.announcement-highlight{border-color:var(--blue-600);box-shadow:0 0 0 2px var(--blue-600)}
+.comment-actions{display:inline-flex;gap:.7rem;margin-top:.15rem}
+.link-btn{background:none;border:0;padding:0;font:inherit;font-size:.78rem;color:var(--muted);cursor:pointer;text-decoration:underline}
+.link-btn.danger{color:var(--danger,#dc2626)}

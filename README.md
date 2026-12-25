@@ -14,6 +14,23 @@ Adamastor, Faded Page, Internet Archive), são guardados no banco na primeira ca
 a tradução em português ainda tem direitos do tradutor, entra o texto original com o idioma
 sinalizado. Livros protegidos nunca têm o miolo servido.
 
+## Comunicado que avisa todo mundo + comentário direto (v81)
+
+Publicar um **comunicado oficial** no Painel ADM agora notifica todos os
+usuários cadastrados na mesma hora (menos quem publicou e quem desligou as
+notificações de sistema): aviso na tela para quem está com o site aberto,
+notificação na barra do PC/celular para quem ativou e item não lido na central
+de notificações, com link que abre o comunicado destacado na Central de
+Suporte. O painel confirma quantas pessoas receberam, e clique duplo não
+duplica o comunicado nem o aviso.
+
+**Comentário em publicação do feed entra direto**, sem aprovação, visível para
+todos na hora, e o autor da publicação é notificado. Comentários antigos que
+estavam presos na fila foram aprovados na subida da v81. A moderação continua
+depois: dá para denunciar comentário e o admin pode apagar. As outras
+aprovações (livro, clube, Radar, galeria, resenha…) não mudaram, e no feed
+continua publicando só a equipe.
+
 ## Mensagem animada de Natal (v80)
 
 Em **24 e 25 de dezembro de 2026** (data de São Paulo), ao abrir o site aparece

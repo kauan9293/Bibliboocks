@@ -1943,6 +1943,27 @@ async function withTermSuggestions(payload, book, user) {
   return payload;
 }
 
+/* ---------- comunicado oficial notifica todo mundo (v81) ----------
+   announcements ganha author_id, notified_count (para o toast do
+   Painel ADM mostrar quantas pessoas receberam) e client_key
+   idempotente: clique duplo/Enter repetido/retry com a mesma chave
+   devolve o comunicado já publicado em vez de duplicar e notificar
+   duas vezes (mesmo padrão do client_msg_id do chat). */
+async function migrateAnnouncementsV81() {
+  for (const col of ['author_id INTEGER', 'notified_count INTEGER DEFAULT 0',
+                     "client_key TEXT DEFAULT ''"]) {
+    try { await dbRun(`ALTER TABLE announcements ADD COLUMN ${col}`); } catch {}
+  }
+  await dbRun(`CREATE UNIQUE INDEX IF NOT EXISTS announcements_client_key_idx
+    ON announcements(client_key) WHERE client_key<>''`);
+  /* Comentário direto (v81, pedido do Kauan): comentários antigos
+     presos na fila de aprovação viram visíveis na subida da versão,
+     sem notificar retroativamente. Comentário novo já nasce
+     aprovado (rota de comentários); a moderação continua depois,
+     com denúncia e exclusão pelo admin. */
+  await dbRun("UPDATE comments SET mod_status='aprovado' WHERE mod_status='pendente'");
+}
+
 async function initDb() {
   openDatabase();
   await dbExec(SCHEMA_1);
@@ -1969,6 +1990,7 @@ if(!(await dbGet('SELECT COUNT(*) c FROM encyclopedia')).c){
   await migrateTermsV75();
   await migrateRadarV77();
   await migrateClubsV78();
+  await migrateAnnouncementsV81();
 }
 
 /* ---------- utilidades ---------- */
@@ -2108,6 +2130,49 @@ async function notify(userId, text, link = '', kind = 'sistema', extra = {}) {
     url: link || '#/notificacoes',
     tag: 'bb-notif-' + Number(info.lastInsertRowid),
   }).catch(e => console.error('Push:', e.message));
+}
+
+/* Notifica todos os usuários de uma vez (comunicado oficial, v81):
+   1 consulta para listar quem recebe (respeitando a preferência
+   'sistema' de cada um, como o notify), inserções em lote de 200
+   e Web Push em paralelo com limite — nada de centenas de consultas
+   sequenciais travando a publicação. Falha de push de uma pessoa
+   nunca derruba as demais nem a publicação. Retorna quantas
+   pessoas foram notificadas na central. */
+async function notifyEveryone(authorId, text, link, announcementId) {
+  const rows = await dbAll('SELECT id,prefs FROM users WHERE id<>?', authorId);
+  const targets = rows.filter(r => {
+    const prefs = userPrefs(r);
+    return !(prefs.notifications && prefs.notifications.sistema === false);
+  }).map(r => r.id);
+  for (let i = 0; i < targets.length; i += 200) {
+    const chunk = targets.slice(i, i + 200);
+    const values = chunk.map(() => '(?,?,?,?,?,?)').join(',');
+    const params = [];
+    for (const id of chunk) params.push(id, text, link, 'sistema', authorId, null);
+    await dbRun(`INSERT INTO notifications(user_id,text,link,kind,actor_id,conv_id) VALUES${values}`, ...params);
+  }
+  /* Push na barra do PC/celular para quem ativou: busca as
+     assinaturas em lote e dispara sem travar a resposta. */
+  (async () => {
+    const subs = [];
+    for (let i = 0; i < targets.length; i += 200) {
+      const chunk = targets.slice(i, i + 200);
+      if (!chunk.length) continue;
+      const ph = chunk.map(() => '?').join(',');
+      subs.push(...await dbAll(`SELECT * FROM push_subscriptions WHERE user_id IN (${ph})`, ...chunk));
+    }
+    const payload = { title: 'Comunicado oficial — Biblibooks', body: text,
+      url: link, tag: 'bb-comunicado-' + announcementId };
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(10, subs.length) }, async () => {
+      while (next < subs.length) {
+        const sub = subs[next++];
+        await sendPushToSubs([sub], payload).catch(e => console.error('Push:', e.message));
+      }
+    }));
+  })().catch(e => console.error('Push comunicado:', e.message));
+  return targets.length;
 }
 
 /* ---------- moderação de conteúdo público (v65) ----------
@@ -2334,6 +2399,9 @@ function encryptPushPayload(sub, plaintext) {
 }
 async function sendPushToUser(userId, payload) {
   const subs = await dbAll('SELECT * FROM push_subscriptions WHERE user_id=?', userId);
+  return sendPushToSubs(subs, payload);
+}
+async function sendPushToSubs(subs, payload) {
   if (!subs.length) return { sent: 0 };
   const body = JSON.stringify(payload);
   let sent = 0;
@@ -4714,7 +4782,7 @@ async function api(req, res, url) {
   }
   if (route === 'posts' && method === 'POST') {
     if (needAuth()) return;
-    if (!user.is_admin) return send(res, 403, { error: 'No feed, só a equipe do Biblibooks publica. Você pode curtir, comentar (com aprovação) e publicar nas outras áreas, que passam pela aprovação do administrador.' });
+    if (!user.is_admin) return send(res, 403, { error: 'No feed, só a equipe do Biblibooks publica. Você pode curtir, comentar direto e publicar nas outras áreas, que passam pela aprovação do administrador.' });
     const text = esc(body.text).trim(); if (!text) return send(res, 400, { error: 'Escreva algo para publicar.' });
     const kind = ['post','resenha','quote','ilustracao'].includes(body.kind) ? body.kind : 'post';
     const info = (await dbRun('INSERT INTO posts(user_id,kind,text,book_id,repost_of) VALUES(?,?,?,?,?)', user.id, kind, text, +body.book_id || null, +body.repost_of || null));
@@ -4743,13 +4811,23 @@ async function api(req, res, url) {
     const post = (await dbGet('SELECT * FROM posts WHERE id=?', +commentMatch[1]));
     const text = esc(body.text).trim();
     if (!post || !text) return send(res, 400, { error: 'Comentário inválido.' });
+    /* Comentário entra direto, sem aprovação (v81): nasce aprovado,
+       visível para todos na hora, e o autor do post é notificado.
+       Moderação é depois: denúncia e exclusão pelo admin. */
     const info = (await dbRun('INSERT INTO comments(post_id,user_id,text,mod_status) VALUES(?,?,?,?)',
-      post.id, user.id, text, modStatusFor(user, 'comment')));
-    const pending = await submitForApproval(user, 'comment', Number(info.lastInsertRowid), text);
-    if (!pending && post.user_id !== user.id)
+      post.id, user.id, text, 'aprovado'));
+    if (post.user_id !== user.id)
       await notify(post.user_id, `${user.name} comentou na sua publicação.`, '#/comunidade', 'comentarios',
         { actor_id: user.id });
-    return send(res, 201, { ok: true, pending, note: pending ? PENDING_NOTE : '' });
+    return send(res, 201, { ok: true, id: Number(info.lastInsertRowid), pending: false, note: '' });
+  }
+  const commentDelMatch = route.match(/^posts\/(\d+)\/comments\/(\d+)$/);
+  if (commentDelMatch && method === 'DELETE') {
+    if (needAuth()) return;
+    const info = await dbRun('DELETE FROM comments WHERE id=? AND post_id=? AND (user_id=? OR ?=1)',
+      +commentDelMatch[2], +commentDelMatch[1], user.id, user.is_admin ? 1 : 0);
+    if (!info.changes) return send(res, 403, { error: 'Você não pode apagar este comentário.' });
+    return send(res, 200, { ok: true });
   }
   const postMatch = route.match(/^posts\/(\d+)$/);
   if (postMatch && method === 'DELETE') {
@@ -5909,7 +5987,22 @@ async function api(req, res, url) {
     send(res,200,{ok:true});}))return;
   if(route==='announcements'&&method==='GET'){return send(res,200,{announcements:(await dbAll('SELECT * FROM announcements ORDER BY id DESC LIMIT 20'))});}
   if(route==='announcements'&&method==='POST'){if(needAuth())return;if(!user.is_admin)return send(res,403,{error:'Apenas administradores.'});
-    (await dbRun('INSERT INTO announcements(title,body) VALUES(?,?)', esc(body.title),esc(body.body)));return send(res,201,{ok:true});}
+    const title=esc(body.title).trim(), annBody=esc(body.body).trim();
+    if(!title)return send(res,400,{error:'Informe o título do comunicado.'});
+    const clientKey=/^[A-Za-z0-9-]{8,80}$/.test(String(body.client_key||''))?String(body.client_key):'';
+    if(clientKey){const ex=(await dbGet('SELECT id,notified_count FROM announcements WHERE client_key=?',clientKey));
+      if(ex)return send(res,200,{ok:true,duplicated:true,announcement_id:ex.id,notified:ex.notified_count||0});}
+    let info;
+    try{info=(await dbRun('INSERT INTO announcements(title,body,author_id,client_key) VALUES(?,?,?,?)',title,annBody,user.id,clientKey));}
+    catch(e){if(clientKey){const ex=(await dbGet('SELECT id,notified_count FROM announcements WHERE client_key=?',clientKey));
+      if(ex)return send(res,200,{ok:true,duplicated:true,announcement_id:ex.id,notified:ex.notified_count||0});}throw e;}
+    const annId=Number(info.lastInsertRowid);
+    const excerpt=annBody.replace(/\s+/g,' ');
+    let text='Comunicado oficial: '+title;
+    if(excerpt)text+=' — '+(excerpt.length>110?excerpt.slice(0,107).trimEnd()+'…':excerpt);
+    const notified=await notifyEveryone(user.id,text,'#/suporte?comunicado='+annId,annId);
+    await dbRun('UPDATE announcements SET notified_count=? WHERE id=?',notified,annId);
+    return send(res,201,{ok:true,announcement_id:annId,notified});}
 
   // estatísticas profissionais e admin completo
   if(route==='pro-stats'&&method==='GET'){if(needAuth())return;
